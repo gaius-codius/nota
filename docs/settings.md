@@ -138,8 +138,8 @@ such a candidate.
 On by default: on the bench it changed no fix and saved about a fifth of
 the decider's questions. Without the key, without the `[clean_up]` table,
 or without a settings file, it's on; `false` turns it off. If the settings
-file can't be used, it's off, so every candidate is asked about, and the
-engines screen says what's wrong with the file.
+file can't be used, the clean-up job doesn't start the decider at all, and
+the engines screen says what's wrong with the file.
 
 ## When the decider isn't set up
 

@@ -127,8 +127,9 @@ pub(crate) enum Setup {
 /// pre-check, before asking about them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Precheck {
-    /// Every new candidate is asked about: what nota does until test 3
-    /// says otherwise.
+    /// Every new candidate is asked about: what `[clean_up]
+    /// similarity_precheck = false` asks for, and the bench's default
+    /// (`--precheck`).
     #[default]
     Off,
     /// A candidate C1 scores below the gate's minimum, with nothing else

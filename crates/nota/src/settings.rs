@@ -237,10 +237,12 @@ pub(crate) fn local_decider(env: &Environment) -> LocalDecider {
 ///
 /// With no settings file (or no home directory to hold one) it's on, as
 /// it is with no key. It has no way to report a problem, so a file that
-/// can't be read or isn't usable leaves it off: then every candidate is
-/// asked about, which can't lose a fix the user's own setting would have
-/// kept. The engines screen reports that file through [`local_decider`],
-/// which reads it the same way.
+/// can't be read or isn't usable leaves it off. The clean-up job never
+/// gets that far with such a file: it reads [`local_decider`] first, which
+/// reads the file the same way and finds the decider unavailable, and the
+/// engines screen says why. Only a file that changes between the two
+/// reads reaches the pre-check, and off asks about every candidate, so it
+/// can't lose a fix the user's own setting would have kept.
 pub(crate) fn precheck(env: &Environment) -> Precheck {
     match load(env) {
         Ok(Some(settings)) => settings.precheck,

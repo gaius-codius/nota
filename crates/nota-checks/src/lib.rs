@@ -11,7 +11,7 @@
 //! - C1, letter similarity: [`letter_similarity`].
 //! - C2, the candidate gate: [`gate()`], whose [`AppliedFix`] is the only way
 //!   a fix is applied.
-//! - C3, the similarity pre-check (proposed): [`precheck()`], whose
+//! - C3, the similarity pre-check: [`precheck()`], whose
 //!   [`Skipped`] is the only way a candidate goes unasked.
 //! - C4, the term lookup: [`Lookup`], with a [`Language`]'s rules
 //!   ([`English`]).
