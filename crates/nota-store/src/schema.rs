@@ -1126,9 +1126,11 @@ BEGIN SELECT RAISE(ABORT, 'a proposal is never reviewed twice'); END;
 /// stays a card. The `outcome` column's check is in the table, so
 /// `proposal` is rebuilt as V16 rebuilt it, its rows kept as they are,
 /// with the new name in the list; its index and triggers are made again,
-/// `proposal_ranked_once` with the new move. The migration supersedes no
-/// card itself: a card stored before it on words a fix changed is
-/// superseded at the next clean-up run's end.
+/// `proposal_ranked_once` with the new move. Then every card stored
+/// before this version that nobody reviewed, whose words an applied fix's
+/// words share in the same chunk, is superseded, as a run's end would do
+/// ([`crate::Outcome::Superseded`]): a session whose clean-up is done may
+/// never run it again. Every other row keeps what it had.
 pub(crate) const V17: &str = "
 CREATE TABLE proposal_v17 (
     id INTEGER PRIMARY KEY,
@@ -1233,6 +1235,13 @@ BEGIN SELECT RAISE(ABORT, 'the revision that applied a proposal is never changed
 CREATE TRIGGER proposal_reviewed_once BEFORE UPDATE OF review ON proposal
 WHEN OLD.review IS NOT NULL
 BEGIN SELECT RAISE(ABORT, 'a proposal is never reviewed twice'); END;
+
+UPDATE proposal SET outcome = 'superseded'
+WHERE outcome = 'card' AND review IS NULL AND EXISTS (
+    SELECT 1 FROM proposal AS fix
+    WHERE fix.session_id = proposal.session_id AND fix.track = proposal.track
+        AND fix.start_sample = proposal.start_sample AND fix.outcome = 'applied'
+        AND fix.first_word <= proposal.last_word AND proposal.first_word <= fix.last_word);
 ";
 
 #[cfg(test)]

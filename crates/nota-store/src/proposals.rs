@@ -292,10 +292,11 @@ pub enum Outcome {
     /// A yes the gate refused that isn't a card: it ranked past the card
     /// cap, or is on words an applied fix changed. Logged.
     OverCap,
-    /// A card the user hadn't reviewed when a fix applied over its words
-    /// (by a later run) was found at a run's end: it asks about text that
-    /// no longer reads that way, so it is no longer shown as a card and
-    /// takes no place under the cap. Kept, and listed with the rest.
+    /// A card the user hadn't reviewed when a run's end found a fix applied
+    /// over its words (in practice by a later run; any applied fix
+    /// counts): it asks about text that no longer reads that way, so it is
+    /// no longer shown as a card and takes no place under the cap. Kept,
+    /// and listed with the rest.
     Superseded,
 }
 
@@ -791,16 +792,26 @@ fn move_outcome(
     }
 }
 
-/// Moves card `id` of session `key` to superseded, or fails with
-/// [`StoreError::NoProposal`] if it isn't the session's card, isn't there,
-/// or has been reviewed: a reviewed card stays a card.
+/// Moves card `id` of session `key` to superseded, unless it has been
+/// reviewed: a reviewed card stays a card, so a review that came after the
+/// placing was worked out leaves it as the user answered it. Fails with
+/// [`StoreError::NoProposal`] if it isn't the session's card, or isn't
+/// there.
 fn supersede(conn: &Connection, key: i64, id: ProposalId) -> Result<(), StoreError> {
     let changed = conn.execute(
         "UPDATE proposal SET outcome = 'superseded' WHERE id = ?1 AND session_id = ?2 \
          AND outcome = 'card' AND review IS NULL",
         params![id.0, key],
     )?;
-    if changed == 1 {
+    let reviewed = || -> Result<bool, StoreError> {
+        Ok(conn.query_row(
+            "SELECT count(*) FROM proposal WHERE id = ?1 AND session_id = ?2 \
+             AND outcome = 'card' AND review IS NOT NULL",
+            params![id.0, key],
+            |r| r.get::<_, i64>(0),
+        )? == 1)
+    };
+    if changed == 1 || reviewed()? {
         Ok(())
     } else {
         Err(StoreError::NoProposal(id.0))
@@ -860,22 +871,21 @@ impl Store {
 
     /// Writes the end of a clean-up run, in one transaction committed
     /// before returning: `placing`'s cards and over-cap proposals take
-    /// those outcomes, its superseded cards become superseded, and its
-    /// changes become a new revision whose parent is the session's newest,
-    /// which applies its applied proposals. With no changes, no revision
-    /// is made. Gives the new revision, if any.
+    /// those outcomes, its superseded cards not reviewed since become
+    /// superseded (a reviewed one stays a card), and its changes become a
+    /// new revision whose parent is the session's newest, which applies
+    /// its applied proposals. With no changes, no revision is made. Gives
+    /// the new revision, if any.
     ///
     /// # Errors
     ///
     /// [`StoreError::NoProposal`] if a card or over-cap proposal isn't the
-    /// session's to rank, a superseded one isn't the session's card or has
-    /// been reviewed (a review that came after `placing` was worked out:
-    /// the next run places again), or an applied one isn't the session's,
-    /// applied and not yet written; [`StoreError::NoRevision`] if the
-    /// session has no revision to be the parent; [`StoreError::NoWords`]
-    /// if a change names words its chunk doesn't have; and
-    /// [`StoreError::Sqlite`] for any SQLite failure, including two changes
-    /// that share a word. Nothing changes then.
+    /// session's to rank, a superseded one isn't the session's card, or an
+    /// applied one isn't the session's, applied and not yet written;
+    /// [`StoreError::NoRevision`] if the session has no revision to be the
+    /// parent; [`StoreError::NoWords`] if a change names words its chunk
+    /// doesn't have; and [`StoreError::Sqlite`] for any SQLite failure,
+    /// including two changes that share a word. Nothing changes then.
     pub fn place_proposals(
         &mut self,
         session: SessionId,

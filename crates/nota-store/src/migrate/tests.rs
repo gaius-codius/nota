@@ -1265,6 +1265,28 @@ fn proposal_rows(path: &Path) -> Vec<Vec<rusqlite::types::Value>> {
         .unwrap()
 }
 
+/// `rows`, from [`proposal_rows`] of the library at `path`, with proposal
+/// `id`'s outcome read as `outcome`.
+fn with_outcome(
+    path: &Path,
+    mut rows: Vec<Vec<rusqlite::types::Value>>,
+    id: i64,
+    outcome: &str,
+) -> Vec<Vec<rusqlite::types::Value>> {
+    let conn = raw(path);
+    let column = conn
+        .prepare("SELECT * FROM proposal")
+        .unwrap()
+        .column_index("outcome")
+        .unwrap();
+    let row = rows
+        .iter_mut()
+        .find(|r| r[0] == rusqlite::types::Value::Integer(id))
+        .unwrap();
+    row[column] = rusqlite::types::Value::Text(outcome.to_owned());
+    rows
+}
+
 /// One proposal row per rule and outcome an old library can hold, as SQL
 /// values for [`OLD_COLUMNS`]: a no, a chunk given up on, an applied yes,
 /// one covered, refused yeses to rank by every old gate rule, as a card and
@@ -1345,6 +1367,8 @@ fn version_15_upgrades_to_16_keeping_its_proposals_unchanged() {
     let before = proposal_rows(&dir.db());
     let mut store = Store::open(&dir.db()).unwrap();
     assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
+    // Row 6, a card on the applied row 3's words, is superseded by V17.
+    let before = with_outcome(&dir.db(), before, 6, "superseded");
     assert_eq!(proposal_rows(&dir.db()), before);
     // A yes refused for reading twice goes in beside them and reads back.
     let one = SessionId::new(1);
@@ -1371,7 +1395,7 @@ fn version_15_upgrades_to_16_keeping_its_proposals_unchanged() {
     for sql in [
         "DELETE FROM proposal",
         "UPDATE proposal SET gate = 'reads-twice' WHERE gate = 'dissimilar'",
-        "UPDATE proposal SET outcome = 'applied' WHERE outcome = 'card'",
+        "UPDATE proposal SET outcome = 'applied' WHERE id = 6",
         "INSERT INTO proposal SELECT * FROM proposal WHERE id = 1",
         "UPDATE proposal SET applied_in = NULL WHERE id = 3",
         "UPDATE proposal SET review = 'rejected' WHERE id = 3",
@@ -1388,33 +1412,38 @@ fn version_15_upgrades_to_16_keeping_its_proposals_unchanged() {
     assert_eq!(index, 1);
 }
 
-/// A version 16 library keeps every proposal row exactly as it was when
-/// the proposal table is rebuilt to take a superseded card, and supersedes
-/// none of them; an unreviewed card can then be superseded through the
-/// store, and the rebuilt table's keys and guards hold, the new move's
-/// among them.
+/// A version 16 library keeps every proposal row as it was when the
+/// proposal table is rebuilt to take a superseded card, but for the
+/// unreviewed card on an applied fix's words, which is superseded and kept;
+/// a reviewed card on those words, and a card in another chunk, stay
+/// cards. The rebuilt table's keys and guards hold, the new move's among
+/// them.
 #[test]
-fn version_16_upgrades_to_17_keeping_its_proposals_unchanged() {
+fn version_16_upgrades_to_17_superseding_cards_on_fixed_words() {
     let dir = TestDir::new("v16");
     old_library_with_proposals(&dir.db(), 16);
+    raw(&dir.db())
+        .execute_batch(
+            "INSERT INTO final_text VALUES (1, 0, 100, 200, 'amylo diping', 'e', 'm');
+             INSERT INTO final_word VALUES (1, 0, 100, 0, 'amylo', 100, 150, NULL), \
+                 (1, 0, 100, 1, 'diping', 150, 200, NULL);
+             CREATE TEMP TABLE copied AS SELECT * FROM proposal WHERE id = 6;
+             UPDATE copied SET id = 100, start_sample = 100;
+             INSERT INTO proposal SELECT * FROM copied;
+             UPDATE copied SET id = 101, start_sample = 0, review = 'accepted';
+             INSERT INTO proposal SELECT * FROM copied;",
+        )
+        .unwrap();
     let before = proposal_rows(&dir.db());
-    let mut store = Store::open(&dir.db()).unwrap();
+    let store = Store::open(&dir.db()).unwrap();
     assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
+    let before = with_outcome(&dir.db(), before, 6, "superseded");
     assert_eq!(proposal_rows(&dir.db()), before);
-    let one = SessionId::new(1);
-    let read = store.proposals(one).unwrap();
-    assert!(read.iter().all(|p| p.outcome != crate::Outcome::Superseded));
-    // Row 6 is the card.
-    assert_eq!(read[5].outcome, crate::Outcome::Card);
-    let placing = crate::Placing {
-        superseded: vec![read[5].id],
-        ..crate::Placing::default()
-    };
-    store.place_proposals(one, &placing).unwrap();
-    assert_eq!(
-        store.proposals(one).unwrap()[5].outcome,
-        crate::Outcome::Superseded
-    );
+    let read = store.proposals(SessionId::new(1)).unwrap();
+    let outcome = |id: i64| read.iter().find(|p| p.id.get() == id).unwrap().outcome;
+    assert_eq!(outcome(6), crate::Outcome::Superseded);
+    assert_eq!(outcome(100), crate::Outcome::Card);
+    assert_eq!(outcome(101), crate::Outcome::Card);
     drop(store);
     let conn = raw(&dir.db());
     let broken: i64 = conn

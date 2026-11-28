@@ -329,9 +329,11 @@ fn a_placing_that_fails_changes_nothing() {
 }
 
 /// A card the user hasn't reviewed can be superseded once, at a run's
-/// end, and is kept as it was recorded; a reviewed card, a proposal that
-/// isn't a card, and another session's card can't be, and a failed
-/// placing changes nothing. A superseded card can still be reviewed.
+/// end, and is kept as it was recorded; a card reviewed since the placing
+/// was worked out stays a card without failing the placing; a proposal
+/// that isn't a card, and another session's card, can't be superseded,
+/// and a failed placing changes nothing. A superseded card can still be
+/// reviewed.
 #[test]
 fn only_a_card_not_reviewed_is_superseded() {
     let (_dir, mut store, chunk) = store("proposals-superseded");
@@ -349,11 +351,7 @@ fn only_a_card_not_reviewed_is_superseded() {
         superseded: ids,
         ..Placing::default()
     };
-    for (ids, session) in [
-        (vec![kept, reviewed], S1),
-        (vec![applied], S1),
-        (vec![kept], S2),
-    ] {
+    for (ids, session) in [(vec![kept, applied], S1), (vec![kept], S2)] {
         let placing = supersede(ids);
         assert!(
             matches!(
@@ -364,7 +362,9 @@ fn only_a_card_not_reviewed_is_superseded() {
         );
         assert_eq!(store.proposals(S1).unwrap(), before, "{placing:?}");
     }
-    store.place_proposals(S1, &supersede(vec![kept])).unwrap();
+    store
+        .place_proposals(S1, &supersede(vec![kept, reviewed]))
+        .unwrap();
     let after = store.proposals(S1).unwrap();
     let mut was = before[1].clone();
     was.outcome = Outcome::Superseded;
