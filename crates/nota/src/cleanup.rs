@@ -6,8 +6,9 @@
 //! candidate), **gate** (C2 checks every yes), and store every candidate
 //! as a proposal with its outcome ([`chunk`]). A chunk's proposals are
 //! committed together. At the end, the yeses the gate refused are ranked
-//! as "to check" cards up to the cap, and the applied fixes become one new
-//! revision, together in one transaction ([`cards`]).
+//! as "to check" cards up to the cap, leaving out those on words an
+//! applied fix changed, and the applied fixes become one new revision,
+//! together in one transaction ([`cards`]).
 //!
 //! **Two sources of candidates.** C4's lookup offers terms from the
 //! session's packs and the learned pairs. Then the hotword diff compares

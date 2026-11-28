@@ -123,9 +123,10 @@ fn applied(first: u32, last: u32, text: &str) -> NewProposal {
     p
 }
 
-/// Each to-rank proposal's term, best first.
+/// Each to-rank proposal's term that can be a card, best first.
 fn terms(proposals: &[Proposal]) -> Vec<String> {
-    ranked(proposals)
+    to_rank(proposals)
+        .0
         .iter()
         .map(|p| p.proposed.term.clone())
         .collect()
@@ -287,4 +288,102 @@ fn applied_fixes_become_one_change_per_run_of_words() {
         store.revisions(SESSION).unwrap(),
         [RevisionNumber::FINAL, store.revisions(SESSION).unwrap()[1]]
     );
+}
+
+/// Acceptance: a refused yes on words an applied fix changed is no card
+/// and takes no place under the cap, and is stored as refused; a yes on
+/// other words is ranked and capped as before.
+#[test]
+fn a_yes_on_words_a_fix_changed_is_no_card() {
+    let (_dir, mut store) = library("changed-words");
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                applied(4, 5, "glycated haemoglobin"),
+                refused(5, "glycate", Some(0.9), None, None),
+                refused(8, "next", Some(0.8), None, None),
+                refused(9, "last", Some(0.7), None, None),
+            ],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let [fix, changed, next, last] = [0, 1, 2, 3].map(|i| proposals[i].id);
+    assert_eq!(terms(&proposals), ["next", "last"]);
+    // Ten minutes allows one card: the best yes on words no fix changed.
+    let placing = placing(&proposals, Duration::from_secs(600));
+    assert_eq!(placing.cards, [next]);
+    assert_eq!(placing.over_cap, [last, changed]);
+    assert_eq!(placing.applied, [fix]);
+    store.place_proposals(SESSION, &placing).unwrap();
+    let stored = store.proposals(SESSION).unwrap();
+    assert_eq!(stored[1].outcome, Outcome::OverCap);
+    assert!(matches!(stored[1].decided, Decided::Refused { .. }));
+    assert_eq!(stored[2].outcome, Outcome::Card);
+}
+
+/// Only a shared word leaves a yes out: one on the word just past a fix
+/// is ranked.
+#[test]
+fn a_yes_next_to_a_fix_is_ranked() {
+    let (_dir, mut store) = library("next-to-fix");
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                refused(3, "before", Some(0.9), None, None),
+                applied(4, 5, "inhaler"),
+                refused(4, "first-word", Some(0.9), None, None),
+                refused(6, "after", Some(0.8), None, None),
+            ],
+        )
+        .unwrap();
+    assert_eq!(
+        terms(&store.proposals(SESSION).unwrap()),
+        ["before", "after"]
+    );
+}
+
+/// A fix in another chunk leaves out no yes on the same word numbers.
+#[test]
+fn a_fix_in_another_chunk_leaves_no_yes_out() {
+    let (_dir, mut store) = library("other-chunk");
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                applied(4, 5, "inhaler"),
+                refused(5, "inhale", Some(0.9), None, None),
+            ],
+        )
+        .unwrap();
+    let mut proposals = store.proposals(SESSION).unwrap();
+    proposals[0].proposed.chunk = ChunkKey {
+        track: TrackId::new(1),
+        start: SampleIndex::new(0),
+    };
+    let placing = placing(&proposals, Duration::from_secs(600));
+    assert_eq!(placing.cards, [proposals[1].id]);
+    assert_eq!(placing.over_cap, []);
+}
+
+/// A fix an earlier run wrote still leaves out a later yes on its words.
+/// The job offers nothing there, so this keeps the rule from resting on
+/// that.
+#[test]
+fn a_fix_written_by_an_earlier_run_leaves_a_yes_out() {
+    let (_dir, mut store) = library("earlier-fix");
+    store
+        .add_proposals(SESSION, &[applied(4, 5, "inhaler")])
+        .unwrap();
+    let first = placing(&store.proposals(SESSION).unwrap(), Duration::ZERO);
+    store.place_proposals(SESSION, &first).unwrap();
+    store
+        .add_proposals(SESSION, &[refused(4, "inhale", Some(0.9), None, None)])
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    assert!(matches!(proposals[0].outcome, Outcome::Applied(Some(_))));
+    let placing = placing(&proposals, Duration::from_secs(600));
+    assert_eq!(placing.cards, []);
+    assert_eq!(placing.over_cap, [proposals[1].id]);
 }
