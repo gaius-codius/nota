@@ -280,7 +280,8 @@ pub enum Outcome {
     ToRank,
     /// A "to check" card.
     Card,
-    /// A yes the gate refused that ranked past the card cap: logged.
+    /// A yes the gate refused that isn't a card: it ranked past the card
+    /// cap, or is on words an applied fix changed. Logged.
     OverCap,
 }
 
@@ -330,7 +331,8 @@ impl Proposal {
 pub struct Placing {
     /// Yeses the gate refused that become cards.
     pub cards: Vec<ProposalId>,
-    /// Yeses the gate refused that ranked past the cap.
+    /// Yeses the gate refused that aren't cards: ranked past the cap, or
+    /// on words an applied fix changed.
     pub over_cap: Vec<ProposalId>,
     /// The changes the applied proposals make, none sharing a word.
     pub changes: Vec<Change>,
