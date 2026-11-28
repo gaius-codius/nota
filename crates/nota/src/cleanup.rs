@@ -36,8 +36,8 @@
 //! **No fix without the model's yes**: only a yes reaches the gate, and
 //! only the gate places a fix, whichever source offered it.
 //!
-//! **C3, the similarity pre-check** (off unless the settings turn it on,
-//! until test 3 decides whether it's adopted, #168): a candidate C1 scores
+//! **C3, the similarity pre-check** (on unless the settings turn it off;
+//! test 3 adopted it, #168): a candidate C1 scores
 //! below the gate's minimum is rejected and logged without being asked
 //! about, unless a low log-probability marks its span (its words among
 //! the recording's lowest [`LOW_LOG_PROB_PERCENT`]), since a yes on it
