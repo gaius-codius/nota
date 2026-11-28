@@ -871,11 +871,11 @@ impl Store {
     /// session's to rank, a superseded one isn't the session's card or has
     /// been reviewed (a review that came after `placing` was worked out:
     /// the next run places again), or an applied one isn't the session's,
-    /// applied and not yet written; [`StoreError::NoRevision`] if the session has
-    /// no revision to be the parent; [`StoreError::NoWords`] if a change
-    /// names words its chunk doesn't have; and [`StoreError::Sqlite`] for
-    /// any SQLite failure, including two changes that share a word.
-    /// Nothing changes then.
+    /// applied and not yet written; [`StoreError::NoRevision`] if the
+    /// session has no revision to be the parent; [`StoreError::NoWords`]
+    /// if a change names words its chunk doesn't have; and
+    /// [`StoreError::Sqlite`] for any SQLite failure, including two changes
+    /// that share a word. Nothing changes then.
     pub fn place_proposals(
         &mut self,
         session: SessionId,
