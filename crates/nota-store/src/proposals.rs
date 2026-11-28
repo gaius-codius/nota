@@ -13,12 +13,16 @@
 //! with what its chunk's decisions made of it: applied, rejected and
 //! logged (a candidate the similarity pre-check skipped among them), or
 //! to be ranked (a yes the gate refused). The run's end
-//! ([`Store::place_proposals`]) places those as "to check" cards or as over
-//! the cap (ranked past it, or on words an applied fix changed), and writes the applied ones' changes as one new revision, all
-//! in one transaction, so a run killed before it leaves its proposals to
-//! be placed by the next. A review, by the user, is set once
-//! ([`Store::review_proposal`]). The schema's triggers (versions 12 and 13, made again by 14 and 16) refuse
-//! anything else.
+//! ([`Store::place_proposals`]) places those as "to check" cards or as
+//! over the cap (ranked past it, or on words an applied fix changed), and
+//! writes the applied ones' changes as one new revision, all in one
+//! transaction, so a run killed before it leaves its proposals to be
+//! placed by the next. **A card moves once more** if a later run's end
+//! finds a fix applied over its words before the user reviewed it: it is
+//! superseded by the fix ([`Outcome::Superseded`]). A review, by the user,
+//! is set once ([`Store::review_proposal`]). The schema's triggers
+//! (versions 12 and 13, made again by 14, 16 and 17) refuse anything
+//! else.
 
 use nota_core::decide::{Place, Probability};
 use nota_core::{LogProb, SampleIndex, SessionId};
@@ -288,6 +292,11 @@ pub enum Outcome {
     /// A yes the gate refused that isn't a card: it ranked past the card
     /// cap, or is on words an applied fix changed. Logged.
     OverCap,
+    /// A card the user hadn't reviewed when a fix applied over its words
+    /// (by a later run) was found at a run's end: it asks about text that
+    /// no longer reads that way, so it is no longer shown as a card and
+    /// takes no place under the cap. Kept, and listed with the rest.
+    Superseded,
 }
 
 /// The user's review of a proposal.
@@ -339,6 +348,9 @@ pub struct Placing {
     /// Yeses the gate refused that aren't cards: ranked past the cap, or
     /// on words an applied fix changed.
     pub over_cap: Vec<ProposalId>,
+    /// Cards, not reviewed, that a fix applied over their words
+    /// supersedes.
+    pub superseded: Vec<ProposalId>,
     /// The changes the applied proposals make, none sharing a word.
     pub changes: Vec<Change>,
     /// The applied proposals those changes come from.
@@ -740,6 +752,7 @@ impl RawDecision {
             (Decided::Refused { .. }, "to-rank") => Outcome::ToRank,
             (Decided::Refused { .. }, "card") => Outcome::Card,
             (Decided::Refused { .. }, "over-cap") => Outcome::OverCap,
+            (Decided::Refused { .. }, "superseded") => Outcome::Superseded,
             (_, "rejected") => Outcome::Rejected,
             _ => return None,
         };
@@ -770,6 +783,22 @@ fn move_outcome(
     let changed = conn.execute(
         "UPDATE proposal SET outcome = ?4 WHERE id = ?1 AND session_id = ?2 AND outcome = ?3",
         params![id.0, key, from, to],
+    )?;
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::NoProposal(id.0))
+    }
+}
+
+/// Moves card `id` of session `key` to superseded, or fails with
+/// [`StoreError::NoProposal`] if it isn't the session's card, isn't there,
+/// or has been reviewed: a reviewed card stays a card.
+fn supersede(conn: &Connection, key: i64, id: ProposalId) -> Result<(), StoreError> {
+    let changed = conn.execute(
+        "UPDATE proposal SET outcome = 'superseded' WHERE id = ?1 AND session_id = ?2 \
+         AND outcome = 'card' AND review IS NULL",
+        params![id.0, key],
     )?;
     if changed == 1 {
         Ok(())
@@ -831,15 +860,18 @@ impl Store {
 
     /// Writes the end of a clean-up run, in one transaction committed
     /// before returning: `placing`'s cards and over-cap proposals take
-    /// those outcomes, and its changes become a new revision whose parent
-    /// is the session's newest, which applies its applied proposals. With
-    /// no changes, no revision is made. Gives the new revision, if any.
+    /// those outcomes, its superseded cards become superseded, and its
+    /// changes become a new revision whose parent is the session's newest,
+    /// which applies its applied proposals. With no changes, no revision
+    /// is made. Gives the new revision, if any.
     ///
     /// # Errors
     ///
     /// [`StoreError::NoProposal`] if a card or over-cap proposal isn't the
-    /// session's to rank, or an applied one isn't the session's, applied
-    /// and not yet written; [`StoreError::NoRevision`] if the session has
+    /// session's to rank, a superseded one isn't the session's card or has
+    /// been reviewed (a review that came after `placing` was worked out:
+    /// the next run places again), or an applied one isn't the session's,
+    /// applied and not yet written; [`StoreError::NoRevision`] if the session has
     /// no revision to be the parent; [`StoreError::NoWords`] if a change
     /// names words its chunk doesn't have; and [`StoreError::Sqlite`] for
     /// any SQLite failure, including two changes that share a word.
@@ -858,6 +890,9 @@ impl Store {
         }
         for &id in &placing.over_cap {
             move_outcome(&tx, key, id, "to-rank", "over-cap")?;
+        }
+        for &id in &placing.superseded {
+            supersede(&tx, key, id)?;
         }
         let revision = if placing.changes.is_empty() {
             None

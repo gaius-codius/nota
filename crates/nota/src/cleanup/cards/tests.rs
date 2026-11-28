@@ -4,7 +4,7 @@ use nota_core::decide::{Place, Probability};
 use nota_core::{LogProb, SampleIndex, SampleRange, SessionId, TrackId};
 use nota_store::{
     ChunkKey, DecidedBy, FinalText, FinalWord, Found, HeardBy, NewProposal, NewSession, Origin,
-    Proposed, Refusal, RevisionNumber, Store, WordSpan,
+    ProposalId, Proposed, Refusal, Reviewed, RevisionNumber, Store, WordSpan,
 };
 
 use super::*;
@@ -125,7 +125,7 @@ fn applied(first: u32, last: u32, text: &str) -> NewProposal {
 
 /// Each to-rank proposal's term that can be a card, best first.
 fn terms(proposals: &[Proposal]) -> Vec<String> {
-    to_rank(proposals)
+    to_rank(proposals, &applied_fixes(proposals))
         .0
         .iter()
         .map(|p| p.proposed.term.clone())
@@ -417,4 +417,101 @@ fn a_fix_written_by_an_earlier_run_leaves_a_yes_out() {
     let placing = placing(&proposals, Duration::from_secs(600));
     assert_eq!(placing.cards, []);
     assert_eq!(placing.over_cap, [proposals[1].id]);
+}
+
+/// Acceptance (#319): a shown card the user hasn't reviewed, whose words
+/// a later run's fix changed, is superseded and stays stored; it takes no
+/// place under the cap, so the run's own yes takes the card. A card in
+/// another chunk, or on words next to the fix, stays shown.
+#[test]
+fn a_card_on_words_a_later_fix_changed_is_superseded() {
+    let (_dir, mut store) = library("superseded");
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                refused(5, "glycate", Some(0.9), None, None),
+                refused(6, "beside", Some(0.9), None, None),
+            ],
+        )
+        .unwrap();
+    let first = placing(&store.proposals(SESSION).unwrap(), Duration::from_mins(20));
+    store.place_proposals(SESSION, &first).unwrap();
+    // A later run applies a fix over the first card's words, and has a
+    // yes of its own the gate refused.
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                applied(4, 5, "glycated haemoglobin"),
+                refused(9, "new", Some(0.5), None, None),
+            ],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let [card, beside, fix, new] = [0, 1, 2, 3].map(|i| proposals[i].id);
+    assert_eq!(proposals[0].outcome, Outcome::Card);
+    let placing = placing(&proposals, Duration::from_mins(20));
+    assert_eq!(placing.superseded, [card]);
+    assert_eq!(placing.cards, [new]);
+    assert_eq!(placing.over_cap, []);
+    assert_eq!(placing.applied, [fix]);
+    store.place_proposals(SESSION, &placing).unwrap();
+    let stored = store.proposals(SESSION).unwrap();
+    let outcomes: Vec<(ProposalId, Outcome)> = stored.iter().map(|p| (p.id, p.outcome)).collect();
+    assert!(matches!(stored[0].decided, Decided::Refused { .. }));
+    assert_eq!(outcomes[0], (card, Outcome::Superseded));
+    assert_eq!(outcomes[1], (beside, Outcome::Card));
+    assert_eq!(outcomes[3], (new, Outcome::Card));
+    // Once superseded, nothing more is placed for it.
+    let again = super::placing(&stored, Duration::from_mins(20));
+    assert_eq!(again, Placing::default());
+}
+
+/// A reviewed card stays a card under a fix on its words, and keeps its
+/// place under the cap: the user has answered it.
+#[test]
+fn a_reviewed_card_is_never_superseded() {
+    let (_dir, mut store) = library("reviewed-superseded");
+    store
+        .add_proposals(SESSION, &[refused(5, "glycate", Some(0.9), None, None)])
+        .unwrap();
+    let first = placing(&store.proposals(SESSION).unwrap(), Duration::from_mins(10));
+    store.place_proposals(SESSION, &first).unwrap();
+    let card = store.proposals(SESSION).unwrap()[0].id;
+    store.review_proposal(card, Reviewed::Rejected).unwrap();
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                applied(4, 5, "glycated haemoglobin"),
+                refused(9, "new", Some(0.5), None, None),
+            ],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let placing = placing(&proposals, Duration::from_mins(10));
+    assert_eq!(placing.superseded, []);
+    assert_eq!(placing.cards, []);
+    assert_eq!(placing.over_cap, [proposals[2].id]);
+}
+
+/// A card in another chunk from the fix's isn't superseded.
+#[test]
+fn a_fix_in_another_chunk_supersedes_no_card() {
+    let (_dir, mut store) = library("superseded-other-chunk");
+    store
+        .add_proposals(SESSION, &[refused(5, "inhale", Some(0.9), None, None)])
+        .unwrap();
+    let first = placing(&store.proposals(SESSION).unwrap(), Duration::from_mins(10));
+    store.place_proposals(SESSION, &first).unwrap();
+    store
+        .add_proposals(SESSION, &[applied(4, 5, "inhaler")])
+        .unwrap();
+    let mut proposals = store.proposals(SESSION).unwrap();
+    proposals[1].proposed.chunk = ChunkKey {
+        track: TrackId::new(1),
+        start: SampleIndex::new(0),
+    };
+    assert_eq!(placing(&proposals, Duration::from_mins(10)).superseded, []);
 }

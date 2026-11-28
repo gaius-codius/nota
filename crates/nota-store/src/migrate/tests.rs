@@ -41,7 +41,7 @@ fn a_new_file_gets_the_current_schema() {
     let dir = TestDir::new("fresh");
     let store = Store::open(&dir.db()).unwrap();
     assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
-    assert_eq!(STEPS.len(), 15);
+    assert_eq!(STEPS.len(), 16);
     assert_eq!(STEPS.len(), usize::try_from(VERSION - FIRST + 1).unwrap());
     // Opening again changes nothing.
     drop(store);
@@ -1289,10 +1289,10 @@ const OLD_ROWS: &[&str] = &[
 const OLD_COLUMNS: &str = "source, matched, score, sounds, trigrams, jaro_winkler, bar, answer, \
     no_answer, gave_up, gate, outcome, rule";
 
-/// A version 15 library at `path` with one session's chunk and a proposal
-/// row for each rule and outcome an old library can hold.
-fn version_15_with_proposals(path: &Path) {
-    let conn = crate::tests::library_at(path, 15);
+/// A library at `version` at `path` with one session's chunk and a
+/// proposal row for each rule and outcome an old library can hold.
+fn old_library_with_proposals(path: &Path, version: usize) {
+    let conn = crate::tests::library_at(path, version);
     conn.execute_batch(
         "INSERT INTO session (id, state, language) VALUES (1, 'stopped', 'en');
          INSERT INTO job (session_id, kind, state) VALUES (1, 'final-pass', 'done'), \
@@ -1341,7 +1341,7 @@ fn version_15_with_proposals(path: &Path) {
 #[test]
 fn version_15_upgrades_to_16_keeping_its_proposals_unchanged() {
     let dir = TestDir::new("v15");
-    version_15_with_proposals(&dir.db());
+    old_library_with_proposals(&dir.db(), 15);
     let before = proposal_rows(&dir.db());
     let mut store = Store::open(&dir.db()).unwrap();
     assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
@@ -1372,6 +1372,63 @@ fn version_15_upgrades_to_16_keeping_its_proposals_unchanged() {
         "DELETE FROM proposal",
         "UPDATE proposal SET gate = 'reads-twice' WHERE gate = 'dissimilar'",
         "UPDATE proposal SET outcome = 'applied' WHERE outcome = 'card'",
+        "INSERT INTO proposal SELECT * FROM proposal WHERE id = 1",
+        "UPDATE proposal SET applied_in = NULL WHERE id = 3",
+        "UPDATE proposal SET review = 'rejected' WHERE id = 3",
+    ] {
+        assert!(refused(&conn, sql), "{sql}");
+    }
+    let index: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'proposal_by_session'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(index, 1);
+}
+
+/// A version 16 library keeps every proposal row exactly as it was when
+/// the proposal table is rebuilt to take a superseded card, and supersedes
+/// none of them; an unreviewed card can then be superseded through the
+/// store, and the rebuilt table's keys and guards hold, the new move's
+/// among them.
+#[test]
+fn version_16_upgrades_to_17_keeping_its_proposals_unchanged() {
+    let dir = TestDir::new("v16");
+    old_library_with_proposals(&dir.db(), 16);
+    let before = proposal_rows(&dir.db());
+    let mut store = Store::open(&dir.db()).unwrap();
+    assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
+    assert_eq!(proposal_rows(&dir.db()), before);
+    let one = SessionId::new(1);
+    let read = store.proposals(one).unwrap();
+    assert!(read.iter().all(|p| p.outcome != crate::Outcome::Superseded));
+    // Row 6 is the card.
+    assert_eq!(read[5].outcome, crate::Outcome::Card);
+    let placing = crate::Placing {
+        superseded: vec![read[5].id],
+        ..crate::Placing::default()
+    };
+    store.place_proposals(one, &placing).unwrap();
+    assert_eq!(
+        store.proposals(one).unwrap()[5].outcome,
+        crate::Outcome::Superseded
+    );
+    drop(store);
+    let conn = raw(&dir.db());
+    let broken: i64 = conn
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(broken, 0);
+    for sql in [
+        "DELETE FROM proposal",
+        "UPDATE proposal SET outcome = 'card' WHERE id = 6",
+        "UPDATE proposal SET outcome = 'superseded' WHERE outcome = 'to-rank'",
+        "UPDATE proposal SET outcome = 'superseded' WHERE outcome = 'over-cap'",
+        "UPDATE proposal SET outcome = 'applied' WHERE id = 6",
         "INSERT INTO proposal SELECT * FROM proposal WHERE id = 1",
         "UPDATE proposal SET applied_in = NULL WHERE id = 3",
         "UPDATE proposal SET review = 'rejected' WHERE id = 3",

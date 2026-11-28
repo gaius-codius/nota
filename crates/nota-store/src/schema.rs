@@ -19,7 +19,7 @@
 //! | `epoch` | each epoch's first sample, rate, session-time anchor and drift (V7) ([`Store::insert_epoch`](crate::Store::insert_epoch)) | the recorder's publish step, before each segment row |
 //! | `utterance`, `word` | the heard text, as the engine confirmed it, with word times and log-probabilities (V11; unknown before); never changed (V4's triggers) | `nota record`'s live text ([`crate::transcript`]) |
 //! | `revision`, `revision_text` | the displayed text: revision 0 is the final pass's text, each later one a new row holding only what it changes, as runs of a chunk's words; never changed (V8) | revision 0 with the first final-text row, later ones by term clean-up ([`crate::revisions`]) |
-//! | `proposal` | each candidate term clean-up offered for a run of a chunk's words (from the lookup, or the hotword pass's difference, V14): where its term came from, the decider's answer, the gate's rule and scores, its outcome and its review (V12; V8's table, which nothing wrote, is kept closed as `proposal_v8`), and whether clean-up gave up asking about its chunk (V13); rebuilt by V16 to take the gate's read-twice refusal; only its outcome's ranking, the revision that applied it and its review are ever changed, once each | term clean-up ([`crate::proposals`]) |
+//! | `proposal` | each candidate term clean-up offered for a run of a chunk's words (from the lookup, or the hotword pass's difference, V14): where its term came from, the decider's answer, the gate's rule and scores, its outcome and its review (V12; V8's table, which nothing wrote, is kept closed as `proposal_v8`), and whether clean-up gave up asking about its chunk (V13); rebuilt by V16 to take the gate's read-twice refusal, and by V17 to take a card superseded by a fix; only its outcome's ranking (and an unreviewed card's superseding), the revision that applied it and its review are ever changed, once each | term clean-up ([`crate::proposals`]) |
 //! | `heard_revision`, `heard_revision_text`, `heard_proposal` | the heard text's revisions and proposals from before V8, kept as they were and never added to | nothing since V8 |
 //! | `mark`, `note` | marks and notes made while recording, in session time | `nota record`, as each is made ([`crate::annotations`]) |
 //! | `job` | work queued after a stop: its kind, state, progress and what it waits for (V5), and its runs in a row that ended with the engine down (V15) | the job queue ([`crate::jobs`]) |
@@ -1107,6 +1107,125 @@ BEGIN SELECT RAISE(ABORT, 'what a proposal records is never changed'); END;
 CREATE TRIGGER proposal_ranked_once BEFORE UPDATE OF outcome ON proposal
 WHEN NEW.outcome IS NOT OLD.outcome
     AND NOT (OLD.outcome = 'to-rank' AND NEW.outcome IN ('card', 'over-cap'))
+BEGIN SELECT RAISE(ABORT, 'a proposal''s outcome is never changed'); END;
+CREATE TRIGGER proposal_applied_once BEFORE UPDATE OF applied_in ON proposal
+WHEN NEW.applied_in IS NOT OLD.applied_in AND OLD.applied_in IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'the revision that applied a proposal is never changed'); END;
+CREATE TRIGGER proposal_reviewed_once BEFORE UPDATE OF review ON proposal
+WHEN OLD.review IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'a proposal is never reviewed twice'); END;
+";
+
+/// Version 17: a shown card superseded by a fix (#319). A "to check" card
+/// the user hasn't reviewed, whose words a fix the run's end finds applied
+/// changed, moves from `card` to `superseded`: it asks about text that no
+/// longer reads that way. It stays stored, isn't shown as a card, and
+/// takes no place under the cap ([`crate::Outcome::Superseded`]). That is
+/// the one move an outcome makes after its ranking, and only while
+/// neither the old row nor the new one has a review, so a reviewed card
+/// stays a card. The `outcome` column's check is in the table, so
+/// `proposal` is rebuilt as V16 rebuilt it, its rows kept as they are,
+/// with the new name in the list; its index and triggers are made again,
+/// `proposal_ranked_once` with the new move. The migration supersedes no
+/// card itself: a card stored before it on words a fix changed is
+/// superseded at the next clean-up run's end.
+pub(crate) const V17: &str = "
+CREATE TABLE proposal_v17 (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    track INTEGER NOT NULL,
+    start_sample INTEGER NOT NULL,
+    first_word INTEGER NOT NULL,
+    last_word INTEGER NOT NULL CHECK (last_word >= first_word),
+    offered_first INTEGER NOT NULL,
+    offered_last INTEGER NOT NULL CHECK (offered_last >= offered_first),
+    heard TEXT NOT NULL,
+    term TEXT NOT NULL,
+    replacement TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('lookup', 'hotword')),
+    pack_name TEXT,
+    pack_version TEXT,
+    pack_digest BLOB CHECK (pack_digest IS NULL OR length(pack_digest) = 32),
+    matched TEXT NOT NULL CHECK (matched IN ('alias', 'scored', 'diff')),
+    score REAL,
+    sounds REAL,
+    trigrams REAL,
+    jaro_winkler REAL,
+    bar TEXT CHECK (bar IS NULL OR bar IN ('usual', 'rare')),
+    decider TEXT NOT NULL,
+    decider_model TEXT NOT NULL,
+    decider_place TEXT NOT NULL CHECK (decider_place IN ('local', 'cloud')),
+    answer TEXT NOT NULL CHECK (answer IN ('yes', 'no', 'none')),
+    no_answer TEXT,
+    yes_probability REAL CHECK (yes_probability IS NULL OR yes_probability BETWEEN 0 AND 1),
+    gate TEXT CHECK (gate IS NULL OR gate IN ('applied', 'empty-span', 'span-not-found',
+        'too-long', 'dissimilar', 'not-offered', 'window-elsewhere', 'already-changed',
+        'reads-twice')),
+    similarity REAL CHECK (similarity IS NULL OR similarity BETWEEN 0 AND 1),
+    log_prob REAL CHECK (log_prob IS NULL OR log_prob <= 0),
+    outcome TEXT NOT NULL
+        CHECK (outcome IN ('applied', 'rejected', 'to-rank', 'card', 'over-cap',
+            'superseded')),
+    rule TEXT CHECK (rule IS NULL OR rule IN ('no', 'no-answer', 'no-change', 'covered')),
+    applied_in INTEGER,
+    review TEXT CHECK (review IS NULL OR review IN ('accepted', 'rejected')),
+    thresholds TEXT NOT NULL,
+    log_version INTEGER NOT NULL CHECK (log_version >= 1),
+    gave_up INTEGER NOT NULL DEFAULT 0
+        CHECK (gave_up IN (0, 1) AND (gave_up = 0 OR rule IS 'no-answer')),
+    CHECK ((pack_name IS NULL) = (pack_version IS NULL)
+        AND (pack_name IS NULL) = (pack_digest IS NULL)),
+    CHECK ((matched = 'scored') = (score IS NOT NULL) AND (score IS NULL) = (sounds IS NULL)
+        AND (score IS NULL) = (trigrams IS NULL) AND (score IS NULL) = (jaro_winkler IS NULL)
+        AND (score IS NULL) = (bar IS NULL)),
+    CHECK ((source = 'hotword') = (matched = 'diff')),
+    CHECK ((answer = 'none') = (no_answer IS NOT NULL)),
+    CHECK ((answer = 'yes') = (gate IS NOT NULL)),
+    CHECK ((outcome = 'rejected') = (rule IS NOT NULL)),
+    CHECK (applied_in IS NULL OR outcome = 'applied'),
+    CHECK (CASE outcome
+        WHEN 'applied' THEN answer IS 'yes' AND gate IS 'applied'
+        WHEN 'rejected' THEN (rule IS 'no' AND answer IS 'no')
+            OR (rule IS 'no-answer' AND answer IS 'none')
+            OR (rule IN ('no-change', 'covered') AND gate IS 'applied')
+        ELSE answer IS 'yes' AND gate IS NOT 'applied' END),
+    FOREIGN KEY (session_id, revision) REFERENCES revision(session_id, number),
+    FOREIGN KEY (session_id, applied_in) REFERENCES revision(session_id, number),
+    FOREIGN KEY (session_id, track, start_sample, first_word)
+        REFERENCES final_word(session_id, track, start_sample, position),
+    FOREIGN KEY (session_id, track, start_sample, last_word)
+        REFERENCES final_word(session_id, track, start_sample, position),
+    FOREIGN KEY (session_id, track, start_sample, offered_first)
+        REFERENCES final_word(session_id, track, start_sample, position),
+    FOREIGN KEY (session_id, track, start_sample, offered_last)
+        REFERENCES final_word(session_id, track, start_sample, position)
+) STRICT;
+
+INSERT INTO proposal_v17 SELECT * FROM proposal;
+DROP TABLE proposal;
+ALTER TABLE proposal_v17 RENAME TO proposal;
+
+CREATE INDEX proposal_by_session ON proposal (session_id);
+
+CREATE TRIGGER proposal_never_deleted BEFORE DELETE ON proposal
+BEGIN SELECT RAISE(ABORT, 'a proposal is never deleted'); END;
+CREATE TRIGGER proposal_never_replaced BEFORE INSERT ON proposal
+WHEN EXISTS (SELECT 1 FROM proposal WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'a proposal is never replaced'); END;
+CREATE TRIGGER proposal_record_never_changed BEFORE UPDATE OF
+    id, session_id, revision, track, start_sample, first_word, last_word, offered_first,
+    offered_last, heard, term,
+    replacement, source, pack_name, pack_version, pack_digest, matched, score, sounds,
+    trigrams, jaro_winkler, bar, decider, decider_model, decider_place, answer, no_answer,
+    yes_probability, gate, similarity, log_prob, rule, thresholds, log_version, gave_up
+    ON proposal
+BEGIN SELECT RAISE(ABORT, 'what a proposal records is never changed'); END;
+CREATE TRIGGER proposal_ranked_once BEFORE UPDATE OF outcome ON proposal
+WHEN NEW.outcome IS NOT OLD.outcome
+    AND NOT (OLD.outcome = 'to-rank' AND NEW.outcome IN ('card', 'over-cap'))
+    AND NOT (OLD.outcome = 'card' AND NEW.outcome = 'superseded'
+        AND OLD.review IS NULL AND NEW.review IS NULL)
 BEGIN SELECT RAISE(ABORT, 'a proposal''s outcome is never changed'); END;
 CREATE TRIGGER proposal_applied_once BEFORE UPDATE OF applied_in ON proposal
 WHEN NEW.applied_in IS NOT OLD.applied_in AND OLD.applied_in IS NOT NULL
