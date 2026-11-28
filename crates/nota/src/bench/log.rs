@@ -218,9 +218,10 @@ pub(super) const REFUSALS: [Refusal; 8] = [
 ];
 
 /// Where `rule` is in [`REFUSALS`]. Its match names every rule, so a rule
-/// nota-store adds is a build error here until it's given a place; the
-/// check below and the bench log's tests hold each listed rule at its
-/// place, so a log never holds a rule it can't read back.
+/// nota-store adds is a build error in the tests until it's given a place,
+/// and the bench log's tests hold each listed rule at its place, so a log
+/// never holds a rule it can't read back.
+#[cfg(test)]
 pub(super) const fn position(rule: Refusal) -> usize {
     match rule {
         Refusal::EmptySpan => 0,
@@ -233,19 +234,6 @@ pub(super) const fn position(rule: Refusal) -> usize {
         Refusal::ReadsTwice => 7,
     }
 }
-
-// Each listed rule is at its place, so none is listed twice and the list
-// can't fall out of step with the match: a build error otherwise.
-const _: () = {
-    let mut i = 0;
-    while i < REFUSALS.len() {
-        assert!(
-            position(REFUSALS[i]) == i,
-            "a rule out of its place in REFUSALS"
-        );
-        i += 1;
-    }
-};
 
 /// The log at `path`.
 ///
