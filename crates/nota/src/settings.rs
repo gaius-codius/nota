@@ -19,10 +19,10 @@
 //!                                     # $XDG_RUNTIME_DIR
 //!
 //! [hotword_pass]
-//! boost = 3.0   # above 0 and at most 10; without it, 3
+//! boost = 2.0   # above 0 and at most 10; without it, 2
 //!
 //! [clean_up]
-//! similarity_precheck = true  # without it, off
+//! similarity_precheck = false  # without it, on
 //! ```
 //!
 //! [`local_decider`] reads them into what the clean-up job and the engines
@@ -34,7 +34,7 @@
 //! It looks at the files each time it's called, so a model installed while
 //! nota is open is seen at the next job. [`hotword_boost`] reads the
 //! hotword pass's boost the same way, at each run. [`precheck`] reads the
-//! clean-up table the same way, and is off unless the file turns it on.
+//! clean-up table the same way, and is on unless the file turns it off.
 //!
 //! The file is the user's own text, so it's parsed at the edge: a key
 //! nota doesn't know, a path that isn't absolute (or `~/…`), or a device
@@ -78,7 +78,7 @@ const KEYS: [&str; 4] = ["program", "model", "device", "socket_dir"];
 /// The table that holds the clean-up job's settings.
 const CLEAN_UP: &str = "clean_up";
 
-/// The clean-up key that turns the similarity pre-check on.
+/// The clean-up key that turns the similarity pre-check on or off.
 const PRECHECK: &str = "similarity_precheck";
 
 /// The keys the clean-up table may hold.
@@ -201,7 +201,7 @@ impl Error for Unavailable {
 struct Settings {
     /// The local decider's table, `[local_decider]`.
     decider: Written,
-    /// `clean_up.similarity_precheck`; off if it isn't set.
+    /// `clean_up.similarity_precheck`; on if it isn't set.
     precheck: Precheck,
 }
 
@@ -230,17 +230,24 @@ pub(crate) fn local_decider(env: &Environment) -> LocalDecider {
 }
 
 /// Whether the clean-up job puts its candidates through the similarity
-/// pre-check, as the settings in `env` say: [`Precheck::Off`] unless the
-/// file sets `clean_up.similarity_precheck = true`.
+/// pre-check, as the settings in `env` say: [`Precheck::On`] unless the
+/// file sets `clean_up.similarity_precheck = false`. Test 3 (#168) adopted
+/// it: on the bench it changed no applied fix and saved a fifth of the
+/// decider's questions.
 ///
-/// It has no way to report a problem, so a settings file that's missing,
-/// can't be read or isn't usable leaves the pre-check off. The engines
-/// screen reports that file through [`local_decider`], which reads it the
-/// same way.
+/// With no settings file (or no home directory to hold one) it's on, as
+/// it is with no key. It has no way to report a problem, so a file that
+/// can't be read or isn't usable leaves it off. The clean-up job never
+/// gets that far with such a file: it reads [`local_decider`] first, which
+/// reads the file the same way and finds the decider unavailable, and the
+/// engines screen says why. Only a file that changes between the two
+/// reads reaches the pre-check, and off asks about every candidate, so it
+/// can't lose a fix the user's own setting would have kept.
 pub(crate) fn precheck(env: &Environment) -> Precheck {
     match load(env) {
         Ok(Some(settings)) => settings.precheck,
-        Ok(None) | Err(_) => Precheck::Off,
+        Ok(None) | Err(Unavailable::NoSettingsFile) => Precheck::On,
+        Err(_) => Precheck::Off,
     }
 }
 
@@ -300,7 +307,7 @@ fn parse(text: &str, home: Option<&Path>) -> Result<Settings, String> {
     let clean_up = table(&file, CLEAN_UP, &CLEAN_UP_KEYS)?;
     Ok(Settings {
         decider: written(decider.unwrap_or(&toml::Table::new()), home)?,
-        precheck: clean_up.map_or(Ok(Precheck::Off), precheck_of)?,
+        precheck: clean_up.map_or(Ok(Precheck::On), precheck_of)?,
     })
 }
 
@@ -338,12 +345,12 @@ fn written(table: &toml::Table, home: Option<&Path>) -> Result<Written, String> 
     })
 }
 
-/// The pre-check the clean-up `table` asks for: off unless
-/// `similarity_precheck` is `true`.
+/// The pre-check the clean-up `table` asks for: on unless
+/// `similarity_precheck` is `false`.
 fn precheck_of(table: &toml::Table) -> Result<Precheck, String> {
     match table.get(PRECHECK) {
-        None | Some(toml::Value::Boolean(false)) => Ok(Precheck::Off),
-        Some(toml::Value::Boolean(true)) => Ok(Precheck::On),
+        None | Some(toml::Value::Boolean(true)) => Ok(Precheck::On),
+        Some(toml::Value::Boolean(false)) => Ok(Precheck::Off),
         Some(_) => Err(format!("{CLEAN_UP}.{PRECHECK} isn't true or false")),
     }
 }

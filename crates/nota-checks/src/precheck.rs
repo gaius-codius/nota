@@ -1,6 +1,6 @@
-//! C3, the similarity pre-check (proposed; test 3 decides whether it's
-//! adopted): before the decider is asked about a candidate, C1 scores its
-//! window against its term. Below [`SIMILARITY_MIN`] the gate refuses any
+//! C3, the similarity pre-check (adopted by test 3, #168): before the
+//! decider is asked about a candidate, C1 scores its window against its
+//! term. Below [`SIMILARITY_MIN`] the gate refuses any
 //! yes on it, so there's nothing for the decider to decide, unless
 //! another signal already marks the span as suspect: then a yes is still
 //! worth having, as one of the signals that make a "to check" card.

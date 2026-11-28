@@ -2,6 +2,8 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use nota_core::{EpochId, SampleRate, SystemClock};
+use nota_recorder::fs::{Fs as _, FsFile as _};
+use nota_recorder::segment::segment_file_name;
 use nota_store::{FinalWord, HeardBy, NewSession, Pack, Proposal, Sha256Digest};
 
 use super::*;
@@ -259,6 +261,12 @@ fn lacks_with(
     lacks(&pass, SESSION)
 }
 
+/// A session with no hotwords and no terms.
+static NO_HOTWORDS: Hotwords = Hotwords {
+    list: Vec::new(),
+    refused: Vec::new(),
+};
+
 /// A boost source that always gives the default.
 const DEFAULT_BOOST: &dyn Fn() -> Result<Boost, String> = &|| Ok(Boost::DEFAULT);
 
@@ -334,12 +342,19 @@ fn confirmed_text_is_stored_per_chunk_with_its_progress() {
         engine_down: &|_| {},
     };
     let boost = Boost::new(2.5).unwrap();
-    let mut sink = Heard::new(fixture.db().clone(), SESSION, boost, &work, &running);
+    let mut sink = Heard::new(
+        fixture.db().clone(),
+        SESSION,
+        boost,
+        &work,
+        &NO_HOTWORDS,
+        &running,
+    );
     sink.confirmed(
         MIC,
         s(100),
         vec![heard(0, 40, "alpha"), heard(40, 90, "beta")],
-        vec![],
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -369,18 +384,19 @@ fn a_confirmation_mid_chunk_commits_nothing_past_the_last_whole_chunk() {
         SESSION,
         Boost::DEFAULT,
         &work,
+        &NO_HOTWORDS,
         &running,
     );
     sink.confirmed(
         MIC,
         s(150),
         vec![heard(0, 90, "one"), heard(100, 140, "two")],
-        vec![],
+        None,
     )
     .unwrap();
     assert_eq!(fixture.texts(), [(MIC, 0, 100, Some("one".to_owned()))]);
     assert_eq!(fixture.progress()[&MIC], s(100));
-    sink.confirmed(MIC, s(200), vec![heard(150, 190, "three")], vec![])
+    sink.confirmed(MIC, s(200), vec![heard(150, 190, "three")], None)
         .unwrap();
     assert_eq!(
         fixture.texts(),
@@ -408,13 +424,19 @@ fn skipped_or_silent_chunks_store_no_text() {
         SESSION,
         Boost::DEFAULT,
         &work,
+        &NO_HOTWORDS,
         &running,
     );
-    sink.confirmed(MIC, s(50), vec![heard(0, 40, "lost")], vec![])
+    sink.confirmed(MIC, s(50), vec![heard(0, 40, "lost")], None)
         .unwrap();
-    sink.confirmed(MIC, s(100), vec![], vec![range(50, 100)])
-        .unwrap();
-    sink.confirmed(MIC, s(200), vec![], vec![]).unwrap();
+    sink.confirmed(
+        MIC,
+        s(100),
+        vec![],
+        Some(Skip::EngineFailed(range(50, 100))),
+    )
+    .unwrap();
+    sink.confirmed(MIC, s(200), vec![], None).unwrap();
     assert_eq!(
         fixture.texts(),
         [(MIC, 0, 100, None), (MIC, 100, 200, None)]
@@ -437,11 +459,12 @@ fn a_run_that_skips_before_hearing_anything_gives_up() {
         SESSION,
         Boost::DEFAULT,
         &work,
+        &NO_HOTWORDS,
         &running,
     );
     let gave_up = sink.gave_up();
     sink.engine_down(Some("exited: can't write the vocabulary"));
-    sink.confirmed(MIC, s(100), vec![], vec![range(0, 100)])
+    sink.confirmed(MIC, s(100), vec![], Some(Skip::EngineFailed(range(0, 100))))
         .unwrap();
     assert!(gave_up.get());
     assert_eq!(
@@ -461,14 +484,200 @@ fn a_run_that_skips_before_hearing_anything_gives_up() {
         SESSION,
         Boost::DEFAULT,
         &work,
+        &NO_HOTWORDS,
         &running,
     );
-    sink.confirmed(MIC, s(100), vec![heard(0, 90, "a")], vec![])
+    sink.confirmed(MIC, s(100), vec![heard(0, 90, "a")], None)
         .unwrap();
-    sink.confirmed(MIC, s(200), vec![], vec![range(100, 200)])
-        .unwrap();
+    sink.confirmed(
+        MIC,
+        s(200),
+        vec![],
+        Some(Skip::EngineFailed(range(100, 200))),
+    )
+    .unwrap();
     assert!(!sink.gave_up().get());
     assert_eq!(end_of(&mut sink, PassEnd::Done), JobEnd::Done);
+}
+
+/// Acceptance: a job whose first fed chunk lies in a segment that fails
+/// its proof (its file was damaged after the final pass heard it) stores
+/// that chunk text-less and goes on, ending done, rather than blaming the
+/// boosted engine, which never got that audio.
+#[test]
+fn a_chunk_that_cant_be_read_is_stored_text_less_and_the_job_done() {
+    let lines = [(0, 100, Some("a")), (100, 200, Some("c"))];
+    let fixture = Fixture::new("unreadable", &lines, &["amlodipine"]);
+    let clean_up = fixture.clean_up(Gives::NotSetUp);
+    let audio = fixture.library.session(SESSION).audio();
+    StdFs
+        .create_dir(&fixture.library.session(SESSION).dir)
+        .unwrap();
+    StdFs.create_dir(&audio).unwrap();
+    // Bytes whose SHA-256 isn't the row's: the first segment fails its
+    // proof. The second has no file at all, so no audio ever reaches the
+    // engine (the stand-in here can't start, which the run never waits to
+    // hear). A unit test has no engine that answers, so a readable chunk
+    // after the unreadable one is shown at the sink instead
+    // (`an_unreadable_chunk_neither_gives_up_nor_counts_as_an_answer`).
+    let name = segment_file_name(MIC, range(0, 100));
+    let mut file = StdFs.create(&audio.join(name)).unwrap();
+    file.write_all(b"not the published audio").unwrap();
+    drop(file);
+    let engine = missing_engine();
+    assert_eq!(
+        run_job(&fixture, &clean_up, Some(&engine), DEFAULT_BOOST, &|| {
+            false
+        }),
+        JobEnd::Done
+    );
+    assert_eq!(
+        fixture.texts(),
+        [(MIC, 0, 100, None), (MIC, 100, 200, None)]
+    );
+    assert_eq!(fixture.progress()[&MIC], s(200));
+}
+
+/// A chunk whose segment couldn't be read, before the engine has heard
+/// anything, is stored text-less without giving the run up or telling the
+/// runner the engine answered; the engine's own confirmation of the next
+/// chunk then does, once, and that chunk keeps its text.
+#[test]
+fn an_unreadable_chunk_neither_gives_up_nor_counts_as_an_answer() {
+    let lines = [(0, 100, Some("a")), (100, 200, Some("c"))];
+    let fixture = Fixture::new("unreadable-goes-on", &lines, &[]);
+    let work = fixture.work();
+    let told = RefCell::new(0);
+    let answered = || *told.borrow_mut() += 1;
+    let running = Running {
+        stop: &|| false,
+        progress: &|_| {},
+        answered: &answered,
+        engine_down: &|_| {},
+    };
+    let mut sink = Heard::new(
+        fixture.db().clone(),
+        SESSION,
+        Boost::DEFAULT,
+        &work,
+        &NO_HOTWORDS,
+        &running,
+    );
+    sink.confirmed(MIC, s(100), vec![], Some(Skip::Unreadable(range(0, 100))))
+        .unwrap();
+    assert!(!sink.gave_up().get());
+    assert_eq!(*told.borrow(), 0);
+    sink.confirmed(MIC, s(200), vec![heard(100, 190, "see")], None)
+        .unwrap();
+    assert_eq!(*told.borrow(), 1);
+    assert_eq!(end_of(&mut sink, PassEnd::Done), JobEnd::Done);
+    assert_eq!(
+        fixture.texts(),
+        [(MIC, 0, 100, None), (MIC, 100, 200, Some("see".to_owned()))]
+    );
+}
+
+/// An unreadable chunk first doesn't stand in for the engine working: if
+/// the engines then keep dying on the next chunk, before any confirmed
+/// audio, the run still gives up with the engine's reason.
+#[test]
+fn an_engine_that_fails_after_an_unreadable_chunk_still_gives_up() {
+    let lines = [(0, 100, Some("a")), (100, 200, Some("c"))];
+    let fixture = Fixture::new("unreadable-then-dies", &lines, &[]);
+    let work = fixture.work();
+    let running = quiet();
+    let mut sink = Heard::new(
+        fixture.db().clone(),
+        SESSION,
+        Boost::DEFAULT,
+        &work,
+        &NO_HOTWORDS,
+        &running,
+    );
+    sink.confirmed(MIC, s(100), vec![], Some(Skip::Unreadable(range(0, 100))))
+        .unwrap();
+    sink.engine_down(Some("exited: no beam search"));
+    sink.confirmed(
+        MIC,
+        s(200),
+        vec![],
+        Some(Skip::EngineFailed(range(100, 200))),
+    )
+    .unwrap();
+    assert!(sink.gave_up().get());
+    assert_eq!(
+        end_of(&mut sink, PassEnd::Stopped),
+        JobEnd::Failed(
+            "the boosted engine failed on the first audio it was given: \
+             exited: no beam search"
+                .to_owned()
+        )
+    );
+}
+
+/// The terms an engine says it left out are stored, after those that
+/// couldn't be hotwords, out of all the session's terms; a term it wasn't
+/// given is passed over, and a later engine's report replaces them.
+#[test]
+fn the_terms_an_engine_left_out_are_stored_out_of_the_sessions_terms() {
+    let fixture = Fixture::new("left-out", &[(0, 100, Some("a"))], &[]);
+    let work = fixture.work();
+    let running = quiet();
+    let hotwords = Hotwords {
+        list: vec![
+            Hotword::new("beta blocker").unwrap(),
+            Hotword::new("Mg2+").unwrap(),
+        ],
+        refused: vec!["TMP/SMX".to_owned()],
+    };
+    let mut sink = Heard::new(
+        fixture.db().clone(),
+        SESSION,
+        Boost::DEFAULT,
+        &work,
+        &hotwords,
+        &running,
+    );
+    let stored = || {
+        fixture
+            .db()
+            .with(|db| db.hotword_left_out(SESSION))
+            .unwrap()
+    };
+    assert_eq!(stored(), None);
+    sink.left_out(vec![
+        Hotword::new("never sent").unwrap(),
+        Hotword::new("Mg2+").unwrap(),
+    ])
+    .unwrap();
+    assert_eq!(
+        stored(),
+        LeftOut::new(3, vec!["TMP/SMX".to_owned(), "Mg2+".to_owned()])
+    );
+    // A restarted engine says again; what it says now is what's kept.
+    sink.left_out(Vec::new()).unwrap();
+    assert_eq!(stored(), LeftOut::new(3, vec!["TMP/SMX".to_owned()]));
+}
+
+/// An engine that names what it left out and then skips its first audio
+/// still gives the run up: the report isn't a sign that it decodes.
+#[test]
+fn an_engine_that_reports_then_skips_still_gives_up() {
+    let fixture = Fixture::new("reports-then-dies", &[(0, 100, Some("a"))], &[]);
+    let work = fixture.work();
+    let running = quiet();
+    let mut sink = Heard::new(
+        fixture.db().clone(),
+        SESSION,
+        Boost::DEFAULT,
+        &work,
+        &NO_HOTWORDS,
+        &running,
+    );
+    sink.left_out(Vec::new()).unwrap();
+    sink.confirmed(MIC, s(100), vec![], Some(Skip::EngineFailed(range(0, 100))))
+        .unwrap();
+    assert!(sink.gave_up().get());
 }
 
 /// A boosted engine that can't start fails the job, with the reason, so
@@ -483,6 +692,7 @@ fn a_boosted_engine_that_cant_start_fails_the_job() {
         SESSION,
         Boost::DEFAULT,
         &work,
+        &NO_HOTWORDS,
         &running,
     );
     assert_eq!(
@@ -518,9 +728,10 @@ fn text_less_chunks_are_stored_without_being_fed() {
         SESSION,
         Boost::DEFAULT,
         &work,
+        &NO_HOTWORDS,
         &running,
     );
-    sink.confirmed(MIC, s(200), vec![heard(100, 180, "bee")], vec![])
+    sink.confirmed(MIC, s(200), vec![heard(100, 180, "bee")], None)
         .unwrap();
     assert_eq!(
         fixture.texts(),
@@ -547,9 +758,10 @@ fn a_run_starts_after_its_stored_progress() {
         SESSION,
         Boost::DEFAULT,
         &work,
+        &NO_HOTWORDS,
         &running,
     );
-    sink.confirmed(MIC, s(100), vec![heard(0, 90, "a")], vec![])
+    sink.confirmed(MIC, s(100), vec![heard(0, 90, "a")], None)
         .unwrap();
     let again = fixture.work();
     assert_eq!(
@@ -594,14 +806,15 @@ fn the_runner_hears_the_engine_answer_once_and_why_its_down() {
         SESSION,
         Boost::DEFAULT,
         &work,
+        &NO_HOTWORDS,
         &running,
     );
-    sink.confirmed(MIC, s(100), vec![], vec![range(0, 100)])
+    sink.confirmed(MIC, s(100), vec![], Some(Skip::EngineFailed(range(0, 100))))
         .unwrap();
     assert_eq!(*told.borrow(), 0);
     sink.engine_down(Some("gone"));
-    sink.confirmed(MIC, s(150), vec![], vec![]).unwrap();
-    sink.confirmed(MIC, s(200), vec![], vec![]).unwrap();
+    sink.confirmed(MIC, s(150), vec![], None).unwrap();
+    sink.confirmed(MIC, s(200), vec![], None).unwrap();
     assert_eq!(*told.borrow(), 1);
     assert_eq!(*downs.borrow(), [Some("gone".to_owned())]);
 }
@@ -622,6 +835,29 @@ fn no_terms_is_done_without_an_engine() {
         JobEnd::Done
     );
     assert_eq!(fixture.texts(), []);
+    let left_out = fixture.db().with(|db| db.hotword_left_out(SESSION));
+    assert_eq!(left_out.unwrap(), None);
+}
+
+/// With only terms that can't be hotwords there's nothing to boost: the
+/// job is done without an engine, and stores them all as left out.
+#[test]
+fn only_terms_that_cant_be_hotwords_are_left_out_without_an_engine() {
+    let fixture = Fixture::new("all-refused", &[(0, 100, Some("a"))], &["TMP/SMX"]);
+    let clean_up = fixture.clean_up(Gives::NotSetUp);
+    assert_eq!(lacks_with(&fixture, &clean_up, None), None);
+    let engine = missing_engine();
+    assert_eq!(
+        run_job(&fixture, &clean_up, Some(&engine), DEFAULT_BOOST, &|| {
+            false
+        }),
+        JobEnd::Done
+    );
+    let left_out = fixture.db().with(|db| db.hotword_left_out(SESSION));
+    assert_eq!(
+        left_out.unwrap(),
+        LeftOut::new(1, vec!["TMP/SMX".to_owned()])
+    );
 }
 
 /// The job waits for its session's final pass, then (with terms to boost)
@@ -785,12 +1021,13 @@ fn play(fixture: &Fixture, work: &Work, cut: Option<usize>) {
         SESSION,
         Boost::DEFAULT,
         work,
+        &NO_HOTWORDS,
         &running,
     );
     for (i, feed) in work.feeds.iter().enumerate() {
         let until = feed.until.unwrap();
         let mid = s(u64::midpoint(feed.from.get(), until.get()));
-        sink.confirmed(feed.track, mid, vec![], vec![]).unwrap();
+        sink.confirmed(feed.track, mid, vec![], None).unwrap();
         if cut == Some(i) {
             return;
         }
@@ -800,8 +1037,7 @@ fn play(fixture: &Fixture, work: &Work, cut: Option<usize>) {
             beam(feed.from),
         )
         .unwrap();
-        sink.confirmed(feed.track, until, vec![text], vec![])
-            .unwrap();
+        sink.confirmed(feed.track, until, vec![text], None).unwrap();
     }
     sink.finish().unwrap();
 }

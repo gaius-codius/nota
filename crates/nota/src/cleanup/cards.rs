@@ -6,6 +6,20 @@
 //! Cards already shown count against it, so a run on a session that has
 //! them adds only what's left.
 //!
+//! **Yeses on changed words.** A refused yes whose words overlap a word
+//! an applied fix changed, in the same chunk (the fix's widened words),
+//! asks about text that no longer reads that way: "glycate" once
+//! "glycated haemoglobin" is in. It is never ranked and never a card, and
+//! takes no place under the cap; it is stored as refused and logged, as a
+//! yes over the cap is. Such a yes comes from the same run as its fix: a
+//! later run offers nothing on an applied fix's words, but a fix an
+//! earlier run applied counts too, so the rule doesn't rest on that.
+//!
+//! **Yeses that read words twice.** A yes the gate refused because it
+//! would make the text read words twice ([`Refusal::ReadsTwice`]) is left
+//! out the same way: its card would offer the doubled reading ("type 2
+//! diabetes" just after "type") that the gate refused.
+//!
 //! **The ranking**, best first, is a total order, so the same proposals
 //! always rank the same way whatever order they're read in: the decider's
 //! yes probability (highest first, none last); then the lowest
@@ -19,7 +33,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use nota_core::decide::Probability;
-use nota_store::{Change, Decided, Outcome, Placing, Proposal};
+use nota_store::{Change, Decided, Outcome, Placing, Proposal, Refusal};
 
 #[cfg(test)]
 mod tests;
@@ -71,33 +85,58 @@ fn rank(a: &Proposal, b: &Proposal) -> Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-/// The proposals still to rank, best first.
-pub(crate) fn ranked(proposals: &[Proposal]) -> Vec<&Proposal> {
-    let mut to_rank: Vec<&Proposal> = proposals
+/// Whether `yes` is on a word one of the applied `fixes` changed.
+fn on_changed_words(yes: &Proposal, fixes: &[&Proposal]) -> bool {
+    fixes.iter().any(|fix| {
+        fix.proposed.chunk == yes.proposed.chunk && fix.proposed.words.overlaps(yes.proposed.words)
+    })
+}
+
+/// Whether the gate refused `yes` because it would read words twice.
+fn reads_twice(yes: &Proposal) -> bool {
+    matches!(
+        yes.decided,
+        Decided::Refused {
+            rule: Refusal::ReadsTwice,
+            ..
+        }
+    )
+}
+
+/// The refused yeses still to rank, split into those that can be cards,
+/// best first, and those left out: on words an applied fix changed, or
+/// reading words twice (the module's docs), in the order they were stored.
+fn to_rank(proposals: &[Proposal]) -> (Vec<&Proposal>, Vec<&Proposal>) {
+    let fixes: Vec<&Proposal> = proposals
+        .iter()
+        .filter(|p| matches!(p.outcome, Outcome::Applied(_)))
+        .collect();
+    let (changed, mut rankable): (Vec<&Proposal>, Vec<&Proposal>) = proposals
         .iter()
         .filter(|p| p.outcome == Outcome::ToRank)
-        .collect();
-    to_rank.sort_by(|a, b| rank(a, b));
-    to_rank
+        .partition(|p| on_changed_words(p, &fixes) || reads_twice(p));
+    rankable.sort_by(|a, b| rank(a, b));
+    (rankable, changed)
 }
 
 /// What the end of a run writes for a session with `proposals` and
-/// `recorded` of recording: its cards up to the cap, the rest over it,
-/// and the change each applied fix not yet written makes (fixes merged
-/// into one change carry the same words and text, so each is written
-/// once).
+/// `recorded` of recording: its cards up to the cap; the rest over it,
+/// after them the yeses on words an applied fix changed, which take no
+/// place under the cap; and the change each applied fix not yet written
+/// makes (fixes merged into one change carry the same words and text, so
+/// each is written once).
 pub(crate) fn placing(proposals: &[Proposal], recorded: Duration) -> Placing {
     let shown = proposals
         .iter()
         .filter(|p| p.outcome == Outcome::Card)
         .count();
     let room = card_cap(recorded).saturating_sub(shown);
-    let ranked = ranked(proposals);
+    let (ranked, changed) = to_rank(proposals);
     let (cards, over) = ranked.split_at(room.min(ranked.len()));
     let mut seen = BTreeSet::new();
     let mut placing = Placing {
         cards: cards.iter().map(|p| p.id).collect(),
-        over_cap: over.iter().map(|p| p.id).collect(),
+        over_cap: over.iter().chain(&changed).map(|p| p.id).collect(),
         ..Placing::default()
     };
     for p in proposals

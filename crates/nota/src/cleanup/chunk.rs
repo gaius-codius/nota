@@ -257,6 +257,7 @@ const fn refusal(rule: Rejection) -> Refusal {
         Rejection::NotOffered => Refusal::NotOffered,
         Rejection::WindowElsewhere => Refusal::WindowElsewhere,
         Rejection::AlreadyChanged => Refusal::AlreadyChanged,
+        Rejection::ReadsTwice => Refusal::ReadsTwice,
     }
 }
 

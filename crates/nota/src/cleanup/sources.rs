@@ -93,9 +93,9 @@ impl Sources for Installed {
     fn precheck(&self) -> Precheck {
         #[cfg(unix)]
         let precheck = settings::precheck(&self.env);
-        // The settings are read on unix only.
+        // The settings are read on unix only; elsewhere it's the default.
         #[cfg(not(unix))]
-        let precheck = Precheck::Off;
+        let precheck = Precheck::On;
         precheck
     }
 }

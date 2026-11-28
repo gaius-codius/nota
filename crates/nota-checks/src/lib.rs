@@ -11,12 +11,16 @@
 //! - C1, letter similarity: [`letter_similarity`].
 //! - C2, the candidate gate: [`gate()`], whose [`AppliedFix`] is the only way
 //!   a fix is applied.
-//! - C3, the similarity pre-check (proposed): [`precheck()`], whose
+//! - C3, the similarity pre-check: [`precheck()`], whose
 //!   [`Skipped`] is the only way a candidate goes unasked.
 //! - C4, the term lookup: [`Lookup`], with a [`Language`]'s rules
 //!   ([`English`]).
 //! - The hotword diff, the second source of candidates:
 //!   [`hotword_candidates`] with a [`HotwordList`].
+//! - Neither source offers a replacement that repeats the words just before
+//!   its span: [`repeats_before`]. The gate refuses a fix that, among the
+//!   chunk's other fixes, reads words twice beside it
+//!   ([`Rejection::ReadsTwice`]).
 //!
 //! ```
 //! use nota_checks::letter_similarity;
@@ -48,6 +52,7 @@ mod language;
 mod lookup;
 mod phonetic;
 mod precheck;
+mod repeat;
 mod similarity;
 mod words;
 
@@ -66,5 +71,6 @@ pub use lookup::{
 };
 pub use phonetic::Sounds;
 pub use precheck::{Asked, LOW_LOG_PROB_PERCENT, LowLogProb, PreCheck, Signal, Skipped, precheck};
+pub use repeat::repeats_before;
 pub use similarity::{MAX_LETTERS, Similarity, TooLong, letter_similarity};
 pub use words::{WordListError, Zipf};

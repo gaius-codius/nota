@@ -27,25 +27,33 @@
 //! order, each once ([`crate::cleanup::CleanUp::hotwords`]); with none,
 //! there's nothing to boost and the job is done without an engine. The
 //! boost is the setting `[hotword_pass] boost`, read at each run.
+//!
+//! **What was left out.** A term the engine can't boost (its vocabulary
+//! can't split it as the model does) is left out of the list, and the
+//! engine says which as soon as it has the list. Each engine's report is
+//! stored in place of the last ([`nota_store::hotword_text::LeftOut`]),
+//! out of all the session's terms, with the terms that couldn't be
+//! hotwords at all, so it records how many of them were never boosted.
 
 use std::cell::Cell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use nota_core::messages::{ToEngine, Transcript};
+use nota_core::messages::{Hotword, ToEngine, Transcript};
 use nota_core::{Clock, SampleIndex, SampleRange, SessionId, TrackId};
 use nota_recorder::engine::EngineCommand;
-use nota_recorder::engine::pass::{PassConfig, PassEnd, PassSink, TrackAudio, transcribe};
+use nota_recorder::engine::pass::{PassConfig, PassEnd, PassSink, Skip, TrackAudio, transcribe};
 use nota_recorder::fs::StdFs;
 use nota_recorder::segment::read_segment;
+use nota_store::hotword_text::LeftOut;
 use nota_store::{
     FinalText, HotwordText, JobEnd, JobKind, JobState, Progress, SegmentRow, StoreError, Wait,
     Writer,
 };
 
-use crate::cleanup::CleanUp;
+use crate::cleanup::{CleanUp, Hotwords};
 use crate::final_pass::{pass_end, stored};
 use crate::jobs::Running;
 use crate::library::Library;
@@ -64,9 +72,10 @@ pub(crate) const VOCAB: &str = "hotword-vocab.txt";
 pub(crate) struct Boost(f64);
 
 impl Boost {
-    /// The boost without a setting: the score the bench measured the pass
-    /// at.
-    pub(crate) const DEFAULT: Self = Self(3.0);
+    /// The boost without a setting: 2.0, which test 3 (#168) chose. On the
+    /// bench the clean-up fixed the same terms at 2.0 as at 3.0, and 3.0
+    /// gave the decider more candidates to turn down.
+    pub(crate) const DEFAULT: Self = Self(2.0);
 
     /// The highest boost taken: the engine's `--boost` takes no more.
     #[cfg_attr(
@@ -176,7 +185,7 @@ pub(crate) fn lacks(pass: &Pass<'_>, session: SessionId) -> Option<Wait> {
     let boosted = pass
         .clean_up
         .hotwords(db, session)
-        .is_ok_and(|hotwords| !hotwords.is_empty());
+        .is_ok_and(|hotwords| !hotwords.list.is_empty());
     (boosted && feeds_left(db, session)).then_some(Wait::Engine)
 }
 
@@ -223,7 +232,7 @@ pub(crate) fn run(pass: &Pass<'_>, session: SessionId, running: &Running<'_>) ->
         Err(e) => return stored(&e),
     }
     let hotwords = match pass.clean_up.hotwords(db, session) {
-        Ok(hotwords) if hotwords.is_empty() => return JobEnd::Done,
+        Ok(hotwords) if hotwords.list.is_empty() => return none_to_boost(db, session, &hotwords),
         Ok(hotwords) => hotwords,
         Err(end) => return end,
     };
@@ -247,7 +256,7 @@ pub(crate) fn run(pass: &Pass<'_>, session: SessionId, running: &Running<'_>) ->
         Ok(boost) => boost,
         Err(why) => return JobEnd::Failed(why),
     };
-    let mut sink = Heard::new(db.clone(), session, boost, &work, running);
+    let mut sink = Heard::new(db.clone(), session, boost, &work, &hotwords, running);
     (running.progress)(sink.progress());
     if work.feeds.is_empty() {
         return finished(&mut sink);
@@ -259,7 +268,7 @@ pub(crate) fn run(pass: &Pass<'_>, session: SessionId, running: &Running<'_>) ->
     let mut config = PassConfig::final_pass(engine.command(boost, &paths.dir.join(VOCAB)));
     // Sent after every hello, so an engine restarted mid-pass is boosted
     // again before it hears anything.
-    config.engine.greeting = vec![ToEngine::Hotwords(hotwords)];
+    config.engine.greeting = vec![ToEngine::Hotwords(hotwords.list.clone())];
     let audio = paths.audio();
     let gave_up = sink.gave_up();
     let stop = || (running.stop)() || gave_up.get();
@@ -274,6 +283,36 @@ pub(crate) fn run(pass: &Pass<'_>, session: SessionId, running: &Running<'_>) ->
     end_of(&mut sink, ended)
 }
 
+/// How a run with no hotwords to give the engine ends: done, with the
+/// session's terms that couldn't be hotwords stored as left out, if it has
+/// any.
+fn none_to_boost(db: &Writer, session: SessionId, hotwords: &Hotwords) -> JobEnd {
+    let Some(left_out) = left_out_of(hotwords, &[]).filter(|_| !hotwords.refused.is_empty()) else {
+        return JobEnd::Done;
+    };
+    match db.with(|db| db.set_hotword_left_out(session, &left_out)) {
+        Ok(()) => JobEnd::Done,
+        Err(e) => stored(&e),
+    }
+}
+
+/// What's left out of the session's `hotwords` when the engine left out
+/// `engine`: the terms that couldn't be hotwords, then those of the list
+/// the engine named, in its order, out of all the session's terms. A term
+/// the engine names that it wasn't given is passed over, so the count
+/// stays true to the list.
+fn left_out_of(hotwords: &Hotwords, engine: &[Hotword]) -> Option<LeftOut> {
+    let named: BTreeSet<&str> = engine.iter().map(Hotword::as_str).collect();
+    let listed = hotwords
+        .list
+        .iter()
+        .map(Hotword::as_str)
+        .filter(|term| named.contains(term))
+        .map(str::to_owned);
+    let terms = hotwords.refused.iter().cloned().chain(listed).collect();
+    LeftOut::new(hotwords.terms(), terms)
+}
+
 /// How a run ends, given how its pass `ended`.
 ///
 /// **The boosted engine is the pass's own, and optional,** so where the
@@ -285,7 +324,9 @@ pub(crate) fn run(pass: &Pass<'_>, session: SessionId, running: &Running<'_>) ->
 ///   that says hello but can't be boosted (its vocabulary can't be written,
 ///   or its beam recognizer can't be built), which would die at every chunk
 ///   in turn: the run stops at the first, rather than skipping them all and
-///   reading as done.
+///   reading as done. Audio skipped because its segment couldn't be read
+///   was never given to the engine, so it doesn't count: its chunk is
+///   stored text-less and the run goes on.
 fn end_of(sink: &mut Heard<'_>, ended: PassEnd<StoreError>) -> JobEnd {
     if sink.gave_up.get() {
         let why = sink
@@ -443,22 +484,28 @@ struct Heard<'a> {
     /// Tells the runner why the engine is down now, or that it's back.
     engine_down: &'a dyn Fn(Option<&str>),
     /// Whether it has been told yet: once is enough. Also whether the
-    /// engine itself has confirmed any audio this run.
+    /// engine itself has confirmed any audio this run; a segment that
+    /// couldn't be read doesn't tell it.
     told: bool,
-    /// Set once audio is skipped (the engines kept dying on it) before any
-    /// engine confirmed audio itself: the run stops then ([`end_of`]).
+    /// Set once the engines kept dying on audio ([`Skip::EngineFailed`])
+    /// before any engine confirmed audio itself: the run stops then
+    /// ([`end_of`]). Audio whose segment couldn't be read never sets it.
     gave_up: Rc<Cell<bool>>,
     /// Why the engine was last down, for the job's reason if it gives up.
     last_down: Option<String>,
+    /// The session's hotwords, which the engine's left-out terms are of.
+    hotwords: &'a Hotwords,
 }
 
 impl<'a> Heard<'a> {
-    /// The sink for `work` in `session`, storing each row at `boost`.
+    /// The sink for `work` in `session`, storing each row at `boost`, and
+    /// what the engine leaves out of `hotwords`.
     fn new(
         db: Writer,
         session: SessionId,
         boost: Boost,
         work: &Work,
+        hotwords: &'a Hotwords,
         running: &'a Running<'a>,
     ) -> Self {
         let pending = work
@@ -493,6 +540,7 @@ impl<'a> Heard<'a> {
             told: false,
             gave_up: Rc::new(Cell::new(false)),
             last_down: None,
+            hotwords,
         }
     }
 
@@ -517,7 +565,7 @@ impl<'a> Heard<'a> {
 
     /// Notes `texts` and `skipped` against the chunks of `track` they fall
     /// in. A text belongs to the chunk its first sample is in.
-    fn note(&mut self, track: TrackId, texts: Vec<Transcript>, skipped: &[SampleRange]) {
+    fn note(&mut self, track: TrackId, texts: Vec<Transcript>, skipped: Option<SampleRange>) {
         let Some(pending) = self.pending.get_mut(&track) else {
             return;
         };
@@ -527,7 +575,7 @@ impl<'a> Heard<'a> {
                 chunk.texts.push(text.into_text());
             }
         }
-        for range in skipped {
+        if let Some(range) = skipped {
             let overlaps = |p: &&mut Pending| {
                 p.chunk.range.start() < range.end() && range.start() < p.chunk.range.end()
             };
@@ -581,15 +629,16 @@ impl PassSink for Heard<'_> {
         track: TrackId,
         up_to: SampleIndex,
         texts: Vec<Transcript>,
-        skipped: Vec<SampleRange>,
+        skipped: Option<Skip>,
     ) -> Result<(), StoreError> {
         // With nothing skipped, the engine itself confirmed this audio:
-        // it works, whatever stopped an earlier run.
-        let engine_answered = skipped.is_empty();
-        if !engine_answered && !self.told {
+        // it works, whatever stopped an earlier run. An unreadable
+        // segment's skip says nothing either way: no engine heard it.
+        let engine_answered = skipped.is_none();
+        if matches!(skipped, Some(Skip::EngineFailed(_))) && !self.told {
             self.gave_up.set(true);
         }
-        self.note(track, texts, &skipped);
+        self.note(track, texts, skipped.map(Skip::range));
         // Only chunks wholly confirmed are stored, so the progress stored
         // is always a chunk's end: a run that stops mid-chunk decodes that
         // chunk again, whole, next time.
@@ -616,5 +665,17 @@ impl PassSink for Heard<'_> {
             self.last_down = Some(why.to_owned());
         }
         (self.engine_down)(why);
+    }
+
+    /// Stores what the engine left out, in place of what an earlier engine
+    /// said. Not a sign the engine works: an engine that reports and then
+    /// dies on its first audio still gives the run up.
+    fn left_out(&mut self, terms: Vec<Hotword>) -> Result<(), StoreError> {
+        // Of the session's terms and nothing else, so it always builds.
+        let Some(left_out) = left_out_of(self.hotwords, &terms) else {
+            return Ok(());
+        };
+        self.db
+            .with(|db| db.set_hotword_left_out(self.session, &left_out))
     }
 }

@@ -41,7 +41,7 @@ fn a_new_file_gets_the_current_schema() {
     let dir = TestDir::new("fresh");
     let store = Store::open(&dir.db()).unwrap();
     assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
-    assert_eq!(STEPS.len(), 13);
+    assert_eq!(STEPS.len(), 15);
     assert_eq!(STEPS.len(), usize::try_from(VERSION - FIRST + 1).unwrap());
     // Opening again changes nothing.
     drop(store);
@@ -1221,4 +1221,169 @@ fn version_13_upgrades_to_14_keeping_its_proposals() {
     ] {
         assert!(refused(&conn, sql), "{sql}");
     }
+}
+
+/// A version 14 library gains the left-out tables empty (no session's
+/// engine has said anything yet, and one can then say) and its jobs no
+/// engine-down runs.
+#[test]
+fn version_14_upgrades_to_15_with_nothing_left_out_or_counted() {
+    let dir = TestDir::new("v14");
+    {
+        let conn = crate::tests::library_at(&dir.db(), 14);
+        conn.execute_batch(
+            "INSERT INTO session (id, state, language) VALUES (1, 'stopped', 'en');
+             INSERT INTO job (session_id, kind, state, detail, waits_for) \
+                 VALUES (1, 'hotword-pass', 'waiting', 'stalled', 'engine');",
+        )
+        .unwrap();
+    }
+    let mut store = Store::open(&dir.db()).unwrap();
+    assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
+    let one = SessionId::new(1);
+    // A job from before keeps its state, with no engine-down runs counted.
+    let jobs = store.session_jobs(one).unwrap();
+    let [job] = &jobs[..] else { panic!("{jobs:?}") };
+    assert_eq!(
+        (&job.state, job.engine_downs),
+        (&JobState::EngineDown("stalled".to_owned()), 0)
+    );
+    assert_eq!(store.hotword_left_out(one).unwrap(), None);
+    let said = crate::hotword_text::LeftOut::new(2, vec!["varicose veins".to_owned()]).unwrap();
+    store.set_hotword_left_out(one, &said).unwrap();
+    assert_eq!(store.hotword_left_out(one).unwrap(), Some(said));
+}
+
+/// Every column of every proposal row in the library at `path`, by id.
+fn proposal_rows(path: &Path) -> Vec<Vec<rusqlite::types::Value>> {
+    let conn = raw(path);
+    let mut stmt = conn.prepare("SELECT * FROM proposal ORDER BY id").unwrap();
+    let columns = stmt.column_count();
+    stmt.query_map([], |r| (0..columns).map(|i| r.get(i)).collect())
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// One proposal row per rule and outcome an old library can hold, as SQL
+/// values for [`OLD_COLUMNS`]: a no, a chunk given up on, an applied yes,
+/// one covered, refused yeses to rank by every old gate rule, as a card and
+/// over the cap, one that changed nothing, a scored match and the hotword
+/// pass's.
+const OLD_ROWS: &[&str] = &[
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'no', NULL, 0, NULL, 'rejected', 'no'",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'none', 'no server', 1, NULL, 'rejected', 'no-answer'",
+    "'lookup', 'scored', 0.8, 0.9, 0.5, 0.7, 'usual', 'yes', NULL, 0, 'applied', 'applied', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'applied', 'rejected', 'covered'",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'dissimilar', 'to-rank', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'already-changed', 'card', NULL",
+    "'hotword', 'diff', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'window-elsewhere', 'over-cap', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'empty-span', 'to-rank', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'span-not-found', 'to-rank', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'too-long', 'to-rank', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'not-offered', 'to-rank', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'applied', 'rejected', 'no-change'",
+];
+
+/// The columns each of [`OLD_ROWS`] gives, after those every row shares.
+const OLD_COLUMNS: &str = "source, matched, score, sounds, trigrams, jaro_winkler, bar, answer, \
+    no_answer, gave_up, gate, outcome, rule";
+
+/// A version 15 library at `path` with one session's chunk and a proposal
+/// row for each rule and outcome an old library can hold.
+fn version_15_with_proposals(path: &Path) {
+    let conn = crate::tests::library_at(path, 15);
+    conn.execute_batch(
+        "INSERT INTO session (id, state, language) VALUES (1, 'stopped', 'en');
+         INSERT INTO job (session_id, kind, state) VALUES (1, 'final-pass', 'done'), \
+             (1, 'clean-up', 'done');
+         INSERT INTO final_text VALUES (1, 0, 0, 100, 'amylo diping', 'e', 'm');
+         INSERT INTO revision VALUES (1, 0, NULL);
+         INSERT INTO final_word VALUES (1, 0, 0, 0, 'amylo', 0, 50, -0.5), \
+             (1, 0, 0, 1, 'diping', 50, 100, NULL);
+         INSERT INTO final_progress VALUES (1, 0, 100);",
+    )
+    .unwrap();
+    for row in OLD_ROWS {
+        conn.execute_batch(&format!(
+            "INSERT INTO proposal (session_id, revision, track, start_sample, first_word,
+                                   last_word, offered_first, offered_last, heard, term,
+                                   replacement, decider, decider_model, decider_place,
+                                   yes_probability, similarity, log_prob, thresholds,
+                                   log_version, {OLD_COLUMNS})
+             VALUES (1, 0, 0, 0, 0, 1, 0, 1, 'amylo diping', 'amlodipine', 'amlodipine',
+                     'llama-server', 'qwen', 'local', 0.7, 0.85, -0.5, 'similarity=0.6', 1,
+                     {row});"
+        ))
+        .unwrap();
+    }
+    // A term from a pack, and the applied yes (row 3) written by revision
+    // 0 and reviewed: the columns no row above sets.
+    conn.execute_batch(
+        "INSERT INTO proposal (session_id, revision, track, start_sample, first_word, last_word,
+                               offered_first, offered_last, heard, term, replacement, source,
+                               pack_name, pack_version, pack_digest, matched, decider,
+                               decider_model, decider_place, answer, outcome, rule,
+                               thresholds, log_version)
+         VALUES (1, 0, 0, 0, 0, 1, 0, 1, 'amylo diping', 'amlodipine', 'amlodipine', 'lookup',
+                 'terms', '1.0', zeroblob(32), 'alias', 'llama-server', 'qwen', 'local', 'no',
+                 'rejected', 'no', 'similarity=0.6', 1);
+         UPDATE proposal SET applied_in = 0 WHERE id = 3;
+         UPDATE proposal SET review = 'accepted' WHERE id = 3;",
+    )
+    .unwrap();
+}
+
+/// A version 15 library keeps every proposal row exactly as it was, each
+/// gate rule and outcome among them, when the proposal table is rebuilt to
+/// take the read-twice refusal; one then goes in and reads back, and the
+/// rebuilt table's keys and guards hold.
+#[test]
+fn version_15_upgrades_to_16_keeping_its_proposals_unchanged() {
+    let dir = TestDir::new("v15");
+    version_15_with_proposals(&dir.db());
+    let before = proposal_rows(&dir.db());
+    let mut store = Store::open(&dir.db()).unwrap();
+    assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
+    assert_eq!(proposal_rows(&dir.db()), before);
+    // A yes refused for reading twice goes in beside them and reads back.
+    let one = SessionId::new(1);
+    let mut new = hotword_proposal();
+    new.decided = crate::Decided::Refused {
+        yes: None,
+        rule: crate::Refusal::ReadsTwice,
+        similarity: Some(0.8),
+    };
+    store
+        .add_proposals(one, std::slice::from_ref(&new))
+        .unwrap();
+    let read = store.proposals(one).unwrap();
+    assert_eq!(read.len(), before.len() + 1);
+    assert_eq!(read[before.len()].decided, new.decided);
+    drop(store);
+    let conn = raw(&dir.db());
+    let broken: i64 = conn
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(broken, 0);
+    for sql in [
+        "DELETE FROM proposal",
+        "UPDATE proposal SET gate = 'reads-twice' WHERE gate = 'dissimilar'",
+        "UPDATE proposal SET outcome = 'applied' WHERE outcome = 'card'",
+        "INSERT INTO proposal SELECT * FROM proposal WHERE id = 1",
+        "UPDATE proposal SET applied_in = NULL WHERE id = 3",
+        "UPDATE proposal SET review = 'rejected' WHERE id = 3",
+    ] {
+        assert!(refused(&conn, sql), "{sql}");
+    }
+    let index: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'proposal_by_session'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(index, 1);
 }

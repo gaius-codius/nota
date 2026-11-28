@@ -485,18 +485,27 @@ fn an_empty_file_sets_nothing() {
                 device: Device::Cpu,
                 socket_dir: None,
             },
-            precheck: Precheck::Off,
+            precheck: Precheck::On,
         })
     );
 }
 
-/// A settings file with no clean-up table leaves the pre-check off.
+/// A settings file with no clean-up table leaves the pre-check on.
 #[test]
-fn no_clean_up_table_leaves_the_precheck_off() {
+fn no_clean_up_table_leaves_the_precheck_on() {
     let dir = TestDir::new("precheck-absent");
     dir.settings("[local_decider]\nprogram = \"llama-server\"\n");
 
-    assert_eq!(precheck(&dir.env()), Precheck::Off);
+    assert_eq!(precheck(&dir.env()), Precheck::On);
+}
+
+/// A clean-up table without `similarity_precheck` leaves the pre-check on.
+#[test]
+fn a_clean_up_table_without_the_key_leaves_the_precheck_on() {
+    let dir = TestDir::new("precheck-no-key");
+    dir.settings("[clean_up]\n");
+
+    assert_eq!(precheck(&dir.env()), Precheck::On);
 }
 
 /// `similarity_precheck = true` turns the pre-check on.
@@ -508,21 +517,27 @@ fn a_true_similarity_precheck_turns_it_on() {
     assert_eq!(precheck(&dir.env()), Precheck::On);
 }
 
-/// `similarity_precheck = false` leaves the pre-check off.
+/// `similarity_precheck = false` turns the pre-check off.
 #[test]
-fn a_false_similarity_precheck_leaves_it_off() {
+fn a_false_similarity_precheck_turns_it_off() {
     let dir = TestDir::new("precheck-false");
     dir.settings("[clean_up]\nsimilarity_precheck = false\n");
 
     assert_eq!(precheck(&dir.env()), Precheck::Off);
 }
 
-/// With no settings file the pre-check is off, as it is with no key.
+/// With no settings file the pre-check is on, as it is with no key, and
+/// so it is with no home directory to hold one.
 #[test]
-fn no_settings_file_leaves_the_precheck_off() {
+fn no_settings_file_leaves_the_precheck_on() {
     let dir = TestDir::new("precheck-no-file");
+    assert_eq!(precheck(&dir.env()), Precheck::On);
 
-    assert_eq!(precheck(&dir.env()), Precheck::Off);
+    let none = Environment {
+        settings: None,
+        ..dir.env()
+    };
+    assert_eq!(precheck(&none), Precheck::On);
 }
 
 /// A key the clean-up table doesn't know makes the whole file unusable,
@@ -559,8 +574,9 @@ fn a_clean_up_that_isnt_a_table_is_refused() {
     );
 }
 
-/// An unusable clean-up table leaves the pre-check off, even with the
-/// pre-check turned on beside the mistake.
+/// An unusable clean-up table turns the pre-check off, even with the
+/// pre-check turned on beside the mistake: then every candidate is asked
+/// about.
 #[test]
 fn an_invalid_clean_up_table_leaves_the_precheck_off() {
     let dir = TestDir::new("precheck-invalid");
@@ -772,6 +788,20 @@ fn the_guide_names_every_clean_up_key_and_no_other() {
     assert_eq!(guide_keys("## The clean-up table\n"), accepted);
 }
 
+/// The guide's clean-up section gives the pre-check's default, the one an
+/// empty settings file leaves.
+#[test]
+fn the_guide_gives_the_precheck_s_default() {
+    let (_, section) = GUIDE.split_once("## The clean-up table\n").unwrap();
+    let section = section.split("\n## ").next().unwrap();
+    let says = match parse("", None).map(|s| s.precheck) {
+        Ok(Precheck::On) => "On by default",
+        Ok(Precheck::Off) => "Off by default",
+        Err(why) => panic!("an empty file is refused: {why}"),
+    };
+    assert!(section.contains(says), "not in the guide: {says}");
+}
+
 /// Each reason the decider can be unavailable has its message in the
 /// guide, with `<…>` for what it names.
 #[test]
@@ -811,19 +841,20 @@ fn the_boost_is_read_as_written() {
     assert_eq!(boost("[hotword_pass]\nboost = 10\n"), Ok(10.0));
 }
 
-/// Without the key, the table or the file, the boost is 3.
+/// Without the key, the table or the file, the boost is 2, test 3's
+/// choice.
 #[test]
-fn without_a_boost_it_is_three() {
-    assert_eq!(boost(""), Ok(3.0));
-    assert_eq!(boost("[hotword_pass]\n"), Ok(3.0));
-    assert_eq!(boost("[local_decider]\nmodel = '/m'\n"), Ok(3.0));
+fn without_a_boost_it_is_two() {
+    assert_eq!(boost(""), Ok(2.0));
+    assert_eq!(boost("[hotword_pass]\n"), Ok(2.0));
+    assert_eq!(boost("[local_decider]\nmodel = '/m'\n"), Ok(2.0));
     let dir = TestDir::new("no-boost-file");
-    assert_eq!(hotword_boost(&dir.env()).map(Boost::get).ok(), Some(3.0));
+    assert_eq!(hotword_boost(&dir.env()).map(Boost::get).ok(), Some(2.0));
     let none = Environment {
         settings: None,
         ..dir.env()
     };
-    assert_eq!(hotword_boost(&none).map(Boost::get).ok(), Some(3.0));
+    assert_eq!(hotword_boost(&none).map(Boost::get).ok(), Some(2.0));
 }
 
 /// A boost of 0 or less, over 10, or not a number at all is refused,
@@ -891,13 +922,17 @@ fn a_hotword_table_leaves_the_decider_ready() {
     assert_eq!(hotword_boost(&dir.env()).map(Boost::get).ok(), Some(2.0));
 }
 
-/// The guide's hotword section gives an example that parses, names every
-/// key of the table and no other, and has every reason a boost is refused.
+/// The guide's hotword section gives an example at the default boost,
+/// gives the default, names every key of the table and no other, and has
+/// every reason a boost is refused.
 #[test]
 fn the_guide_describes_the_hotword_pass() {
-    assert_eq!(boost(guide_example("## The hotword pass")), Ok(3.0));
+    let default = Boost::DEFAULT.get();
+    assert_eq!(boost(guide_example("## The hotword pass")), Ok(default));
     let (_, section) = GUIDE.split_once("## The hotword pass\n").unwrap();
     let section = section.split("\n## ").next().unwrap();
+    let says = format!("nota uses {default}.");
+    assert!(section.contains(&says), "not in the guide: {says}");
     let named: Vec<&str> = section
         .lines()
         .filter_map(|line| line.strip_prefix("### `")?.strip_suffix('`'))
