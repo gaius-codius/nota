@@ -11,7 +11,10 @@
 //!   [`SIMILARITY_MIN`];
 //! - the text given is never changed: the revised text is that text with
 //!   the fixes' ranges, which don't overlap, replaced, and nothing else;
-//! - with nothing offered, nothing is applied.
+//! - with nothing offered, nothing is applied;
+//! - no applied fix reads words twice in the revised text: its replacement
+//!   doesn't start with the words just before it and go on past them, nor
+//!   end with the words just after it with words of its own before them.
 
 use std::collections::BTreeSet;
 
@@ -318,6 +321,147 @@ fn word_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '\''
 }
 
+/// Words of the repeat cases' chunks: the issue's examples, cut where a
+/// fix's span starts or ends.
+const REPEAT_PIECES: &[&str] = &[
+    "She has",
+    "tyype",
+    "type",
+    "two diabetes",
+    "2 diabetes",
+    "type to",
+    "to diabetes",
+    "2",
+    "diabetes",
+    "furosemide",
+    "horosemi de",
+    "and",
+];
+
+/// The fixes the repeat cases propose, each offered for its own words:
+/// beside the right pieces, each reads a word twice, or says a term twice.
+const REPEAT_FIXES: &[(&str, &str)] = &[
+    ("tyype", "type"),
+    ("two diabetes", "type 2 diabetes"),
+    ("2 diabetes", "type 2 diabetes"),
+    ("type to", "type 2"),
+    ("to diabetes", "2 diabetes"),
+    ("horosemi de", "furosemide"),
+];
+
+/// A case built to read words twice: a chunk of [`REPEAT_PIECES`], every
+/// fix of [`REPEAT_FIXES`] offered, and up to six of them proposed, in any
+/// order, some naming their place, so fixes land next to each other and
+/// next to the words they repeat.
+fn any_repeat_case() -> impl Strategy<Value = Case> {
+    let chunk = prop::collection::vec(prop::sample::select(REPEAT_PIECES), 1..8)
+        .prop_map(|pieces| pieces.join(" "));
+    let proposals =
+        prop::collection::vec((prop::sample::select(REPEAT_FIXES), any::<bool>()), 0..6);
+    (chunk, proposals).prop_map(|(chunk, proposals)| {
+        let offered = REPEAT_FIXES
+            .iter()
+            .map(|(window, term)| Offered {
+                window: (*window).to_owned(),
+                term: (*term).to_owned(),
+            })
+            .collect();
+        let proposals = proposals
+            .into_iter()
+            .map(|((heard, replacement), placed)| Proposal {
+                heard: heard.to_owned(),
+                replacement: replacement.to_owned(),
+                // Some name the first place the span's text is, as
+                // clean-up names each yes's place; it may be inside a
+                // longer word, and is then not found.
+                at: placed
+                    .then(|| chunk.find(heard).map(|i| i..i + heard.len()))
+                    .flatten(),
+            })
+            .collect();
+        Case {
+            chunk,
+            offered,
+            proposals,
+        }
+    })
+}
+
+/// `s`'s words for reading twice, read the plain way: runs of letters and
+/// digits of any script, each lowercased to its first lowercase character,
+/// with an apostrophe (`'` or `’`) between two of them kept inside.
+fn plain_repeat_words(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let in_word = |i: Option<usize>| {
+        i.and_then(|i| chars.get(i))
+            .is_some_and(|c| c.is_alphanumeric())
+    };
+    let mut out = Vec::new();
+    let mut word = String::new();
+    for (i, &c) in chars.iter().enumerate() {
+        if c.is_alphanumeric() {
+            word.push(c.to_lowercase().next().unwrap_or(c));
+        } else if matches!(c, '\'' | '\u{2019}')
+            && in_word(i.checked_sub(1))
+            && in_word(Some(i + 1))
+        {
+            word.push('\'');
+        } else if !word.is_empty() {
+            out.push(std::mem::take(&mut word));
+        }
+    }
+    if !word.is_empty() {
+        out.push(word);
+    }
+    out
+}
+
+/// Whether `replacement`'s words, between `before`'s and `after`'s, read
+/// some twice: for a count k under its own, its first k are the last k
+/// before it, or its last k the first k after it. A side that holds the
+/// whole replacement next to it is a term said twice, and counts for
+/// nothing.
+fn repeats_beside(before: &[String], replacement: &[String], after: &[String]) -> bool {
+    let n = replacement.len();
+    let (said_before, said_after) = (
+        before.ends_with(replacement),
+        after.starts_with(replacement),
+    );
+    (1..n).any(|k| {
+        (!said_before && before.ends_with(&replacement[..k]))
+            || (!said_after && after.starts_with(&replacement[n - k..]))
+    })
+}
+
+/// The applied fixes of `gated` that read words twice in its revised text,
+/// each found where it is there: its place in the chunk, moved by the
+/// fixes before it.
+fn read_twice_problems(gated: &Gated, bad: &mut Vec<String>) {
+    let text = gated.text();
+    let mut fixes: Vec<_> = gated.applied().collect();
+    fixes.sort_by_key(|f| f.range().start);
+    // Where the revised text has reached, and the chunk with it.
+    let (mut out, mut at) = (0, 0);
+    for fix in fixes {
+        let r = fix.range();
+        let start = out + r.start.saturating_sub(at);
+        let end = start + fix.replacement().len();
+        (out, at) = (end, r.end);
+        let (Some(before), Some(after)) = (text.get(..start), text.get(end..)) else {
+            bad.push(format!("not in the revised text: {fix:?}"));
+            continue;
+        };
+        let words = plain_repeat_words(fix.replacement());
+        if repeats_beside(
+            &plain_repeat_words(before),
+            &words,
+            &plain_repeat_words(after),
+        ) {
+            bad.push(format!("reads twice in {text:?}: {fix:?}"));
+        }
+    }
+}
+
 /// The problems with `gated` as the gate's answer to `case`, by the
 /// contract above; none for a good answer.
 fn problems(case: &Case, gated: &Gated) -> Vec<String> {
@@ -340,6 +484,7 @@ fn problems(case: &Case, gated: &Gated) -> Vec<String> {
     if gated.text() != expected {
         bad.push(format!("text {:?}, expected {expected:?}", gated.text()));
     }
+    read_twice_problems(gated, &mut bad);
     bad
 }
 
@@ -426,6 +571,14 @@ proptest! {
         prop_assert_eq!(placement_problems(&case, &gated), Vec::<String>::new());
     }
 
+    /// On cases built to read words twice, several fixes to a chunk in any
+    /// order, the contract holds: no applied fix reads words twice.
+    #[test]
+    fn the_gate_keeps_its_contract_where_fixes_read_twice(case in any_repeat_case()) {
+        let gated = gate(&case.chunk, &case.offered, &case.proposals);
+        prop_assert_eq!(problems(&case, &gated), Vec::<String>::new());
+    }
+
     /// On cases of any text, no input panics and the contract holds.
     #[test]
     fn the_gate_keeps_its_contract_on_any_text(case in any_text_case()) {
@@ -462,15 +615,16 @@ fn rule_index(rule: Rejection) -> usize {
         Rejection::NotOffered => 4,
         Rejection::WindowElsewhere => 5,
         Rejection::AlreadyChanged => 6,
+        Rejection::ReadsTwice => 7,
     }
 }
 
 /// What 512 of `strategy`'s cases reached: how many proposals were applied,
 /// how many of those in a chunk with a character of more than one byte
 /// before the fix, and which rules refused one.
-fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize, [bool; 7]) {
+fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize, [bool; 8]) {
     let mut runner = TestRunner::deterministic();
-    let (mut applied, mut multibyte, mut seen) = (0, 0, [false; 7]);
+    let (mut applied, mut multibyte, mut seen) = (0, 0, [false; 8]);
     for _ in 0..512 {
         let case = strategy.new_tree(&mut runner).unwrap().current();
         let gated = gate(&case.chunk, &case.offered, &case.proposals);
@@ -489,16 +643,18 @@ fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize, [bool; 7]) 
     (applied, multibyte, seen)
 }
 
-/// The vocabulary's cases reach every verdict but the over-long one, so the
-/// properties above aren't passing on cases that are all refused early.
+/// The vocabulary's cases reach every verdict but the over-long one and
+/// reading twice, so the properties above aren't passing on cases that are
+/// all refused early.
 #[test]
 fn the_cases_reach_every_verdict() {
     let (applied, _, seen) = reached(&any_case());
     // 44 of 512 cases' proposals are applied with this seed.
     assert!(applied >= 30, "{applied} applied"); // check-bound
     // Every rule but TooLong, which the short vocabulary can't reach and a
-    // unit test covers.
-    assert_eq!(seen, [true, true, false, true, true, true, true]); // check-bound
+    // unit test covers, and ReadsTwice, which the repeat cases reach
+    // (`the_repeat_cases_reach_fixes_side_by_side_and_read_twice`).
+    assert_eq!(seen, [true, true, false, true, true, true, true, false]); // check-bound
 }
 
 /// The any-text cases apply fixes, some after a character of more than one
@@ -531,4 +687,32 @@ fn the_cases_reach_named_places_both_ways() {
     }
     assert!(applied >= 10, "{applied} applied at their place"); // check-bound
     assert!(not_found >= 10, "{not_found} not found at their place"); // check-bound
+}
+
+/// The repeat cases apply fixes next to each other and refuse some for
+/// reading twice, so their property isn't passing on cases where nothing
+/// is placed beside anything.
+#[test]
+fn the_repeat_cases_reach_fixes_side_by_side_and_read_twice() {
+    let mut runner = TestRunner::deterministic();
+    let (mut side_by_side, mut read_twice) = (0, 0);
+    for _ in 0..512 {
+        let case = any_repeat_case().new_tree(&mut runner).unwrap().current();
+        let gated = gate(&case.chunk, &case.offered, &case.proposals);
+        let mut ranges: Vec<_> = gated.applied().map(AppliedFix::range).collect();
+        ranges.sort_by_key(|r| r.start);
+        // Two fixes with only a space between them.
+        side_by_side += ranges
+            .windows(2)
+            .filter(|w| w[0].end + 1 == w[1].start)
+            .count();
+        read_twice += gated
+            .decisions()
+            .iter()
+            .filter(|d| d.rejection() == Some(Rejection::ReadsTwice))
+            .count();
+    }
+    // 19 pairs side by side and 52 refusals with this seed.
+    assert!(side_by_side >= 15, "{side_by_side} fixes side by side"); // check-bound
+    assert!(read_twice >= 35, "{read_twice} read twice"); // check-bound
 }

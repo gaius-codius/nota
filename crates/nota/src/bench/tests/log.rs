@@ -5,7 +5,7 @@ use nota_core::WallTime;
 use proptest::prelude::*;
 
 use super::*;
-use crate::bench::log::{Change, Log, REFUSALS, changed, compare, read, write};
+use crate::bench::log::{Change, Log, REFUSALS, changed, compare, position, read, write};
 
 /// The stamp the tests' logs are named with.
 const STAMP: &str = "20251110-090000";
@@ -360,4 +360,14 @@ proptest! {
         );
         prop_assert_eq!(log.source, candidates.source);
     }
+}
+
+/// Every rule the gate refuses by is listed once, at the place its match
+/// gives, the read-twice rule last: a rule given a place but left out of
+/// the list, or listed twice, fails here.
+#[test]
+fn every_refusal_is_listed_at_its_place() {
+    let places: Vec<usize> = REFUSALS.iter().map(|&rule| position(rule)).collect();
+    assert_eq!(places, (0..REFUSALS.len()).collect::<Vec<_>>());
+    assert_eq!(REFUSALS.last(), Some(&Refusal::ReadsTwice));
 }

@@ -102,3 +102,12 @@ fn a_possessive_is_one_word() {
 fn a_greek_letter_is_a_word() {
     assert!(repeats_before("this is α ", "α amylase"));
 }
+
+/// A term said twice whose first word is also its last is still said
+/// twice, not a repeat of that word.
+#[test]
+fn a_term_said_twice_that_ends_as_it_starts_does_not_repeat() {
+    assert!(!repeats_before("alpha beta alpha ", "alpha beta alpha"));
+    // After other words that end on its first word, it does.
+    assert!(repeats_before("gamma alpha ", "alpha beta alpha"));
+}

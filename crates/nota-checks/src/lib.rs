@@ -18,7 +18,9 @@
 //! - The hotword diff, the second source of candidates:
 //!   [`hotword_candidates`] with a [`HotwordList`].
 //! - Neither source offers a replacement that repeats the words just before
-//!   its span: [`repeats_before`].
+//!   its span: [`repeats_before`]. The gate refuses a fix that, among the
+//!   chunk's other fixes, reads words twice beside it
+//!   ([`Rejection::ReadsTwice`]).
 //!
 //! ```
 //! use nota_checks::letter_similarity;

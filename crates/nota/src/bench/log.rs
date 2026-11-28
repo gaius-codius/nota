@@ -206,7 +206,7 @@ const fn said_name(said: Said) -> &'static str {
 }
 
 /// Every rule the gate refuses by, which a log's `rule` may name.
-pub(super) const REFUSALS: [Refusal; 7] = [
+pub(super) const REFUSALS: [Refusal; 8] = [
     Refusal::EmptySpan,
     Refusal::SpanNotFound,
     Refusal::TooLong,
@@ -214,25 +214,26 @@ pub(super) const REFUSALS: [Refusal; 7] = [
     Refusal::NotOffered,
     Refusal::WindowElsewhere,
     Refusal::AlreadyChanged,
+    Refusal::ReadsTwice,
 ];
 
-/// A rule nota-store adds is a build error here until [`REFUSALS`] lists
-/// it, so a log never holds a rule it can't read back.
-const _: () = {
-    /// Names every rule, as [`REFUSALS`] must.
-    const fn listed(rule: Refusal) {
-        match rule {
-            Refusal::EmptySpan
-            | Refusal::SpanNotFound
-            | Refusal::TooLong
-            | Refusal::Dissimilar
-            | Refusal::NotOffered
-            | Refusal::WindowElsewhere
-            | Refusal::AlreadyChanged => {}
-        }
+/// Where `rule` is in [`REFUSALS`]. Its match names every rule, so a rule
+/// nota-store adds is a build error in the tests until it's given a place,
+/// and the bench log's tests hold each listed rule at its place, so a log
+/// never holds a rule it can't read back.
+#[cfg(test)]
+pub(super) const fn position(rule: Refusal) -> usize {
+    match rule {
+        Refusal::EmptySpan => 0,
+        Refusal::SpanNotFound => 1,
+        Refusal::TooLong => 2,
+        Refusal::Dissimilar => 3,
+        Refusal::NotOffered => 4,
+        Refusal::WindowElsewhere => 5,
+        Refusal::AlreadyChanged => 6,
+        Refusal::ReadsTwice => 7,
     }
-    listed(Refusal::EmptySpan);
-};
+}
 
 /// The log at `path`.
 ///

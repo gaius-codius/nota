@@ -17,7 +17,7 @@
 //! the cap (ranked past it, or on words an applied fix changed), and writes the applied ones' changes as one new revision, all
 //! in one transaction, so a run killed before it leaves its proposals to
 //! be placed by the next. A review, by the user, is set once
-//! ([`Store::review_proposal`]). The schema's triggers (versions 12 and 13) refuse
+//! ([`Store::review_proposal`]). The schema's triggers (versions 12 and 13, made again by 14 and 16) refuse
 //! anything else.
 
 use nota_core::decide::{Place, Probability};
@@ -118,6 +118,9 @@ pub enum Refusal {
     WindowElsewhere,
     /// Each match of the span overlaps a fix already placed.
     AlreadyChanged,
+    /// Placed among the chunk's other fixes, it would make the text read
+    /// words twice.
+    ReadsTwice,
 }
 
 impl Refusal {
@@ -132,6 +135,7 @@ impl Refusal {
             Self::NotOffered => "not-offered",
             Self::WindowElsewhere => "window-elsewhere",
             Self::AlreadyChanged => "already-changed",
+            Self::ReadsTwice => "reads-twice",
         }
     }
 
@@ -144,6 +148,7 @@ impl Refusal {
             "not-offered" => Self::NotOffered,
             "window-elsewhere" => Self::WindowElsewhere,
             "already-changed" => Self::AlreadyChanged,
+            "reads-twice" => Self::ReadsTwice,
             _ => return None,
         })
     }

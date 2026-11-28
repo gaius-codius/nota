@@ -1,13 +1,18 @@
 //! Whether a replacement repeats the words just before the span it
 //! replaces: "type 2 diabetes" for "2 diabetes" where the chunk reads "type
 //! 2 diabetes" would make it read "type type 2 diabetes". Neither source of
-//! candidates offers one (the code checks spec, C4 and the hotword diff).
+//! candidates offers one (the code checks spec, C4 and the hotword diff),
+//! and the gate refuses a fix that reads words twice beside the words
+//! around it once it's placed, after them as well as before
+//! ([`reads_twice`]).
 //!
 //! A replacement that is **wholly** the words before isn't a repeat here:
 //! "furosemide" for "horosemi de" in "furosemide horosemi de" is a term
 //! said twice, and the fix writes what was said. Only a replacement that
 //! goes on past the repeated words, so its first words stand in front of
-//! the span's own, is one.
+//! the span's own, is one. After the span it's the mirror: a replacement
+//! that ends with the words after it, and has words of its own before
+//! them.
 //!
 //! Words here are runs of letters and digits of any script, lowercased as
 //! the gate's span match does, so case, punctuation and hyphens don't count
@@ -41,10 +46,37 @@ pub fn repeats_before(before: &str, replacement: &str) -> bool {
 /// Whether `replacement`'s words start with the last of `before`'s: the
 /// same test as [`repeats_before`], on words already split.
 pub(crate) fn repeats(before: &[String], replacement: &[String]) -> bool {
+    // A replacement wholly the words before is a term said twice, even one
+    // whose first words are also its last ("alpha beta alpha" after
+    // itself, which would otherwise repeat "alpha").
+    if before.ends_with(replacement) {
+        return false;
+    }
     // Fewer than all of the replacement's words: one wholly the words
     // before is a term said twice.
     let most = before.len().min(replacement.len().saturating_sub(1));
     (1..=most).any(|k| before[before.len() - k..] == replacement[..k])
+}
+
+/// Whether `replacement`, between the texts `before` and `after`, reads
+/// words twice: it starts with the last words of `before` and goes on past
+/// them ([`repeats_before`]), or it ends with the first words of `after`
+/// and has words of its own before them.
+///
+/// The gate's test for a fix in its revised text, where `before` and
+/// `after` are the text on either side with the other fixes in place.
+pub(crate) fn reads_twice(before: &str, replacement: &str, after: &str) -> bool {
+    let replacement = words(replacement);
+    if repeats(&words(before), &replacement) {
+        return true;
+    }
+    // The mirror of the test before: read backwards, the words after come
+    // before the replacement, and its last words are its first.
+    let mut after = words(after);
+    after.reverse();
+    let mut backwards = replacement;
+    backwards.reverse();
+    repeats(&after, &backwards)
 }
 
 /// The words of `s`, in order: see [`spans`].

@@ -322,6 +322,37 @@ fn a_yes_on_words_a_fix_changed_is_no_card() {
     assert_eq!(stored[2].outcome, Outcome::Card);
 }
 
+/// A yes refused for reading words twice is no card and takes no place
+/// under the cap, though no fix changed its words: its card would offer
+/// the doubled reading.
+#[test]
+fn a_yes_that_reads_words_twice_is_no_card() {
+    let (_dir, mut store) = library("reads-twice");
+    let mut twice = refused(3, "type 2 diabetes", Some(0.9), None, None);
+    twice.decided = Decided::Refused {
+        yes: Probability::new(0.9),
+        rule: Refusal::ReadsTwice,
+        similarity: None,
+    };
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                applied(2, 2, "type"),
+                twice,
+                refused(8, "next", Some(0.8), None, None),
+            ],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let [fix, twice, next] = [0, 1, 2].map(|i| proposals[i].id);
+    assert_eq!(terms(&proposals), ["next"]);
+    let placing = placing(&proposals, Duration::from_secs(600));
+    assert_eq!(placing.cards, [next]);
+    assert_eq!(placing.over_cap, [twice]);
+    assert_eq!(placing.applied, [fix]);
+}
+
 /// Only a shared word leaves a yes out: one on the word just past a fix
 /// is ranked.
 #[test]

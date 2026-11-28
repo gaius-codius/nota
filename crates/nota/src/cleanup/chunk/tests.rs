@@ -353,3 +353,36 @@ fn a_yes_is_gated_against_every_offer_in_the_chunk() {
 
 #[path = "props.rs"]
 mod props;
+
+/// Two yeses side by side that together read a word twice ("type type 2
+/// diabetes"): the first is applied, and the gate refuses the second under
+/// its own rule, which clean-up keeps as the store names it.
+#[test]
+fn a_yes_that_reads_a_word_twice_is_refused_as_such() {
+    let c = chunk("She has tyype two diabetes", &[]);
+    let offers = [
+        offer(&c, "tyype", 0, "type"),
+        offer(&c, "two diabetes", 0, "type 2 diabetes"),
+    ];
+    let answers = Answers::Given(vec![yes(), yes()]);
+    let settled = settle(&c, &offers, &offers, &answers, &[], &context());
+    assert_eq!(
+        summary(&settled),
+        [
+            (span(2, 2), "type", "applied"),
+            (span(3, 4), "type 2 diabetes", "refused")
+        ]
+    );
+    assert!(
+        matches!(
+            settled[1].decided,
+            Decided::Refused {
+                rule: Refusal::ReadsTwice,
+                similarity: Some(_),
+                ..
+            }
+        ),
+        "{:?}",
+        settled[1].decided
+    );
+}
