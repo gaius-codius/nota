@@ -119,8 +119,9 @@ pub trait PassSink {
 /// Audio a pass passed over without text, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Skip {
-    /// The engines kept failing on it ([`EngineEvent::Skipped`]): they were
-    /// given it and couldn't transcribe it.
+    /// The supervisor dropped it ([`EngineEvent::Skipped`]): the engines
+    /// kept failing on it, or it was kept too long while the engine was
+    /// down. Either way it's the engine's doing, not the audio's.
     EngineFailed(SampleRange),
     /// Its segment couldn't be read back (its file is missing or can't be
     /// read, fails its proof, or doesn't decode), so no engine was given
