@@ -46,6 +46,12 @@ pub fn repeats_before(before: &str, replacement: &str) -> bool {
 /// Whether `replacement`'s words start with the last of `before`'s: the
 /// same test as [`repeats_before`], on words already split.
 pub(crate) fn repeats(before: &[String], replacement: &[String]) -> bool {
+    // A replacement wholly the words before is a term said twice, even one
+    // whose first words are also its last ("alpha beta alpha" after
+    // itself, which would otherwise repeat "alpha").
+    if before.ends_with(replacement) {
+        return false;
+    }
     // Fewer than all of the replacement's words: one wholly the words
     // before is a term said twice.
     let most = before.len().min(replacement.len().saturating_sub(1));

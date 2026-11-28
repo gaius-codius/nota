@@ -1265,6 +1265,30 @@ fn proposal_rows(path: &Path) -> Vec<Vec<rusqlite::types::Value>> {
         .unwrap()
 }
 
+/// One proposal row per rule and outcome an old library can hold, as SQL
+/// values for [`OLD_COLUMNS`]: a no, a chunk given up on, an applied yes,
+/// one covered, refused yeses to rank by every old gate rule, as a card and
+/// over the cap, one that changed nothing, a scored match and the hotword
+/// pass's.
+const OLD_ROWS: &[&str] = &[
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'no', NULL, 0, NULL, 'rejected', 'no'",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'none', 'no server', 1, NULL, 'rejected', 'no-answer'",
+    "'lookup', 'scored', 0.8, 0.9, 0.5, 0.7, 'usual', 'yes', NULL, 0, 'applied', 'applied', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'applied', 'rejected', 'covered'",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'dissimilar', 'to-rank', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'already-changed', 'card', NULL",
+    "'hotword', 'diff', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'window-elsewhere', 'over-cap', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'empty-span', 'to-rank', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'span-not-found', 'to-rank', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'too-long', 'to-rank', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'not-offered', 'to-rank', NULL",
+    "'lookup', 'alias', NULL, NULL, NULL, NULL, NULL, 'yes', NULL, 0, 'applied', 'rejected', 'no-change'",
+];
+
+/// The columns each of [`OLD_ROWS`] gives, after those every row shares.
+const OLD_COLUMNS: &str = "source, matched, score, sounds, trigrams, jaro_winkler, bar, answer, \
+    no_answer, gave_up, gate, outcome, rule";
+
 /// A version 15 library at `path` with one session's chunk and a proposal
 /// row for each rule and outcome an old library can hold.
 fn version_15_with_proposals(path: &Path) {
@@ -1280,97 +1304,34 @@ fn version_15_with_proposals(path: &Path) {
          INSERT INTO final_progress VALUES (1, 0, 100);",
     )
     .unwrap();
-    // One row per rule and outcome an old library can hold: a no, a
-    // chunk given up on, an applied yes, one covered, refused yeses to
-    // rank, as a card and over the cap, a scored match and the hotword
-    // pass's.
-    for (matched, scores, source, answer, gate, outcome, rule, extra) in [
-        (
-            "alias",
-            "NULL, NULL, NULL, NULL, NULL",
-            "lookup",
-            "no",
-            "NULL",
-            "rejected",
-            "'no'",
-            "NULL, 0",
-        ),
-        (
-            "alias",
-            "NULL, NULL, NULL, NULL, NULL",
-            "lookup",
-            "none",
-            "NULL",
-            "rejected",
-            "'no-answer'",
-            "'no server', 1",
-        ),
-        (
-            "scored",
-            "0.8, 0.9, 0.5, 0.7, 'usual'",
-            "lookup",
-            "yes",
-            "'applied'",
-            "applied",
-            "NULL",
-            "NULL, 0",
-        ),
-        (
-            "alias",
-            "NULL, NULL, NULL, NULL, NULL",
-            "lookup",
-            "yes",
-            "'applied'",
-            "rejected",
-            "'covered'",
-            "NULL, 0",
-        ),
-        (
-            "alias",
-            "NULL, NULL, NULL, NULL, NULL",
-            "lookup",
-            "yes",
-            "'dissimilar'",
-            "to-rank",
-            "NULL",
-            "NULL, 0",
-        ),
-        (
-            "alias",
-            "NULL, NULL, NULL, NULL, NULL",
-            "lookup",
-            "yes",
-            "'already-changed'",
-            "card",
-            "NULL",
-            "NULL, 0",
-        ),
-        (
-            "diff",
-            "NULL, NULL, NULL, NULL, NULL",
-            "hotword",
-            "yes",
-            "'window-elsewhere'",
-            "over-cap",
-            "NULL",
-            "NULL, 0",
-        ),
-    ] {
+    for row in OLD_ROWS {
         conn.execute_batch(&format!(
             "INSERT INTO proposal (session_id, revision, track, start_sample, first_word,
                                    last_word, offered_first, offered_last, heard, term,
-                                   replacement, source, matched, score, sounds, trigrams,
-                                   jaro_winkler, bar, decider, decider_model,
-                                   decider_place, answer, no_answer, gave_up,
-                                   yes_probability, gate, similarity, log_prob, outcome,
-                                   rule, thresholds, log_version)
+                                   replacement, decider, decider_model, decider_place,
+                                   yes_probability, similarity, log_prob, thresholds,
+                                   log_version, {OLD_COLUMNS})
              VALUES (1, 0, 0, 0, 0, 1, 0, 1, 'amylo diping', 'amlodipine', 'amlodipine',
-                     '{source}', '{matched}', {scores}, 'llama-server', 'qwen', 'local',
-                     '{answer}', {extra}, 0.7, {gate}, 0.85, -0.5, '{outcome}', {rule},
-                     'similarity=0.6', 1);"
+                     'llama-server', 'qwen', 'local', 0.7, 0.85, -0.5, 'similarity=0.6', 1,
+                     {row});"
         ))
         .unwrap();
     }
+    // A term from a pack, and the applied yes (row 3) written by revision
+    // 0 and reviewed: the columns no row above sets.
+    conn.execute_batch(
+        "INSERT INTO proposal (session_id, revision, track, start_sample, first_word, last_word,
+                               offered_first, offered_last, heard, term, replacement, source,
+                               pack_name, pack_version, pack_digest, matched, decider,
+                               decider_model, decider_place, answer, outcome, rule,
+                               thresholds, log_version)
+         VALUES (1, 0, 0, 0, 0, 1, 0, 1, 'amylo diping', 'amlodipine', 'amlodipine', 'lookup',
+                 'terms', '1.0', zeroblob(32), 'alias', 'llama-server', 'qwen', 'local', 'no',
+                 'rejected', 'no', 'similarity=0.6', 1);
+         UPDATE proposal SET applied_in = 0 WHERE id = 3;
+         UPDATE proposal SET review = 'accepted' WHERE id = 3;",
+    )
+    .unwrap();
 }
 
 /// A version 15 library keeps every proposal row exactly as it was, each
@@ -1412,7 +1373,17 @@ fn version_15_upgrades_to_16_keeping_its_proposals_unchanged() {
         "UPDATE proposal SET gate = 'reads-twice' WHERE gate = 'dissimilar'",
         "UPDATE proposal SET outcome = 'applied' WHERE outcome = 'card'",
         "INSERT INTO proposal SELECT * FROM proposal WHERE id = 1",
+        "UPDATE proposal SET applied_in = NULL WHERE id = 3",
+        "UPDATE proposal SET review = 'rejected' WHERE id = 3",
     ] {
         assert!(refused(&conn, sql), "{sql}");
     }
+    let index: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'proposal_by_session'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(index, 1);
 }

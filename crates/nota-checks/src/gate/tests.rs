@@ -683,3 +683,16 @@ fn a_fix_with_no_place_skips_a_match_where_it_reads_twice() {
     );
     assert_eq!(gated.text(), "type 2 diabetes, then type 2 diabetes");
 }
+
+/// A term said twice is applied even when its first word is also its last,
+/// so it ends on the word the term before it starts with.
+#[test]
+fn a_term_said_twice_that_ends_as_it_starts_is_applied() {
+    let offered = [offer("alpha beta alpa", "alpha beta alpha")];
+    let gated = gate(
+        "alpha beta alpha alpha beta alpa",
+        &offered,
+        &[propose_at("alpha beta alpa", "alpha beta alpha", 17..32)],
+    );
+    assert_eq!(gated.text(), "alpha beta alpha alpha beta alpha");
+}

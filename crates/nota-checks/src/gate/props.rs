@@ -351,12 +351,13 @@ const REPEAT_FIXES: &[(&str, &str)] = &[
 
 /// A case built to read words twice: a chunk of [`REPEAT_PIECES`], every
 /// fix of [`REPEAT_FIXES`] offered, and up to six of them proposed, in any
-/// order, so fixes land next to each other and next to the words they
-/// repeat.
+/// order, some naming their place, so fixes land next to each other and
+/// next to the words they repeat.
 fn any_repeat_case() -> impl Strategy<Value = Case> {
     let chunk = prop::collection::vec(prop::sample::select(REPEAT_PIECES), 1..8)
         .prop_map(|pieces| pieces.join(" "));
-    let proposals = prop::collection::vec(prop::sample::select(REPEAT_FIXES), 0..6);
+    let proposals =
+        prop::collection::vec((prop::sample::select(REPEAT_FIXES), any::<bool>()), 0..6);
     (chunk, proposals).prop_map(|(chunk, proposals)| {
         let offered = REPEAT_FIXES
             .iter()
@@ -367,10 +368,15 @@ fn any_repeat_case() -> impl Strategy<Value = Case> {
             .collect();
         let proposals = proposals
             .into_iter()
-            .map(|(heard, replacement)| Proposal {
+            .map(|((heard, replacement), placed)| Proposal {
                 heard: heard.to_owned(),
                 replacement: replacement.to_owned(),
-                at: None,
+                // Some name the first place the span's text is, as
+                // clean-up names each yes's place; it may be inside a
+                // longer word, and is then not found.
+                at: placed
+                    .then(|| chunk.find(heard).map(|i| i..i + heard.len()))
+                    .flatten(),
             })
             .collect();
         Case {
@@ -412,10 +418,19 @@ fn plain_repeat_words(s: &str) -> Vec<String> {
 
 /// Whether `replacement`'s words, between `before`'s and `after`'s, read
 /// some twice: for a count k under its own, its first k are the last k
-/// before it, or its last k the first k after it.
+/// before it, or its last k the first k after it. A side that holds the
+/// whole replacement next to it is a term said twice, and counts for
+/// nothing.
 fn repeats_beside(before: &[String], replacement: &[String], after: &[String]) -> bool {
     let n = replacement.len();
-    (1..n).any(|k| before.ends_with(&replacement[..k]) || after.starts_with(&replacement[n - k..]))
+    let (said_before, said_after) = (
+        before.ends_with(replacement),
+        after.starts_with(replacement),
+    );
+    (1..n).any(|k| {
+        (!said_before && before.ends_with(&replacement[..k]))
+            || (!said_after && after.starts_with(&replacement[n - k..]))
+    })
 }
 
 /// The applied fixes of `gated` that read words twice in its revised text,
@@ -628,15 +643,17 @@ fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize, [bool; 8]) 
     (applied, multibyte, seen)
 }
 
-/// The vocabulary's cases reach every verdict but the over-long one, so the
-/// properties above aren't passing on cases that are all refused early.
+/// The vocabulary's cases reach every verdict but the over-long one and
+/// reading twice, so the properties above aren't passing on cases that are
+/// all refused early.
 #[test]
 fn the_cases_reach_every_verdict() {
     let (applied, _, seen) = reached(&any_case());
     // 44 of 512 cases' proposals are applied with this seed.
     assert!(applied >= 30, "{applied} applied"); // check-bound
     // Every rule but TooLong, which the short vocabulary can't reach and a
-    // unit test covers.
+    // unit test covers, and ReadsTwice, which the repeat cases reach
+    // (`the_repeat_cases_reach_fixes_side_by_side_and_read_twice`).
     assert_eq!(seen, [true, true, false, true, true, true, true, false]); // check-bound
 }
 
@@ -695,7 +712,7 @@ fn the_repeat_cases_reach_fixes_side_by_side_and_read_twice() {
             .filter(|d| d.rejection() == Some(Rejection::ReadsTwice))
             .count();
     }
-    // 22 pairs side by side and 50 refusals with this seed.
+    // 19 pairs side by side and 52 refusals with this seed.
     assert!(side_by_side >= 15, "{side_by_side} fixes side by side"); // check-bound
     assert!(read_twice >= 35, "{read_twice} read twice"); // check-bound
 }

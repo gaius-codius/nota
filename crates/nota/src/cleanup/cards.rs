@@ -15,6 +15,11 @@
 //! later run offers nothing on an applied fix's words, but a fix an
 //! earlier run applied counts too, so the rule doesn't rest on that.
 //!
+//! **Yeses that read words twice.** A yes the gate refused because it
+//! would make the text read words twice ([`Refusal::ReadsTwice`]) is left
+//! out the same way: its card would offer the doubled reading ("type 2
+//! diabetes" just after "type") that the gate refused.
+//!
 //! **The ranking**, best first, is a total order, so the same proposals
 //! always rank the same way whatever order they're read in: the decider's
 //! yes probability (highest first, none last); then the lowest
@@ -28,7 +33,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use nota_core::decide::Probability;
-use nota_store::{Change, Decided, Outcome, Placing, Proposal};
+use nota_store::{Change, Decided, Outcome, Placing, Proposal, Refusal};
 
 #[cfg(test)]
 mod tests;
@@ -87,9 +92,20 @@ fn on_changed_words(yes: &Proposal, fixes: &[&Proposal]) -> bool {
     })
 }
 
+/// Whether the gate refused `yes` because it would read words twice.
+fn reads_twice(yes: &Proposal) -> bool {
+    matches!(
+        yes.decided,
+        Decided::Refused {
+            rule: Refusal::ReadsTwice,
+            ..
+        }
+    )
+}
+
 /// The refused yeses still to rank, split into those that can be cards,
-/// best first, and those on words an applied fix changed (the module's
-/// docs), in the order they were stored.
+/// best first, and those left out: on words an applied fix changed, or
+/// reading words twice (the module's docs), in the order they were stored.
 fn to_rank(proposals: &[Proposal]) -> (Vec<&Proposal>, Vec<&Proposal>) {
     let fixes: Vec<&Proposal> = proposals
         .iter()
@@ -98,7 +114,7 @@ fn to_rank(proposals: &[Proposal]) -> (Vec<&Proposal>, Vec<&Proposal>) {
     let (changed, mut rankable): (Vec<&Proposal>, Vec<&Proposal>) = proposals
         .iter()
         .filter(|p| p.outcome == Outcome::ToRank)
-        .partition(|p| on_changed_words(p, &fixes));
+        .partition(|p| on_changed_words(p, &fixes) || reads_twice(p));
     rankable.sort_by(|a, b| rank(a, b));
     (rankable, changed)
 }
