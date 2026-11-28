@@ -112,8 +112,9 @@ fn the_pass_starts_each_track_where_it_got_to() {
 }
 
 /// What the engine confirms is stored as the final pass's text, skipped
-/// audio as text-less, with each track's progress, and the job's progress
-/// counts the published samples done.
+/// audio (here a segment that couldn't be read) as text-less, with each
+/// track's progress, and the job's progress counts the published samples
+/// done.
 #[test]
 fn confirmed_text_is_stored_with_its_progress() {
     let dir = TestDir::new("stored");
@@ -149,8 +150,8 @@ fn confirmed_text_is_stored_with_its_progress() {
             word("there", 40, 80),
         ])
         .unwrap();
-    sink.confirmed(MIC, s(100), vec![text], vec![]).unwrap();
-    sink.confirmed(MIC, s(250), vec![], vec![range(200, 250)])
+    sink.confirmed(MIC, s(100), vec![text], None).unwrap();
+    sink.confirmed(MIC, s(250), vec![], Some(Skip::Unreadable(range(200, 250))))
         .unwrap();
     assert_eq!(*reported.borrow(), [(100, 300), (150, 300)]);
     let stored = db.with(|db| db.final_texts(SESSION)).unwrap();
@@ -203,13 +204,20 @@ fn the_first_engine_confirmation_says_the_engine_answered() {
         engine_down: &|_| {},
     };
     let mut sink = Stored::new(db, SESSION, heard_by(), &tracks, &running);
-    // Skipped audio (unreadable, or dropped while the engine was down)
+    // Skipped audio, unreadable or dropped while the engine was down,
     // proves nothing about the engine.
-    sink.confirmed(MIC, s(100), vec![], vec![range(0, 100)])
+    sink.confirmed(MIC, s(50), vec![], Some(Skip::Unreadable(range(0, 50))))
         .unwrap();
+    sink.confirmed(
+        MIC,
+        s(100),
+        vec![],
+        Some(Skip::EngineFailed(range(50, 100))),
+    )
+    .unwrap();
     assert_eq!(*told.borrow(), 0);
-    sink.confirmed(MIC, s(200), vec![], vec![]).unwrap();
-    sink.confirmed(MIC, s(300), vec![], vec![]).unwrap();
+    sink.confirmed(MIC, s(200), vec![], None).unwrap();
+    sink.confirmed(MIC, s(300), vec![], None).unwrap();
     assert_eq!(*told.borrow(), 1);
 }
 
@@ -260,17 +268,17 @@ fn a_rerun_over_stored_chunks_leaves_them_unchanged() {
     };
     let heard = |text: &str| Transcript::new(MIC, range(0, 80), text.into()).unwrap();
     Stored::new(db.clone(), SESSION, heard_by(), &tracks, &running)
-        .confirmed(MIC, s(100), vec![heard("hello there")], vec![])
+        .confirmed(MIC, s(100), vec![heard("hello there")], None)
         .unwrap();
     let before = db.with(|db| db.final_texts(SESSION)).unwrap();
 
     let mut rerun = Stored::new(db.clone(), SESSION, heard_by(), &tracks, &running);
     rerun
-        .confirmed(MIC, s(100), vec![heard("hello there")], vec![])
+        .confirmed(MIC, s(100), vec![heard("hello there")], None)
         .unwrap();
     // An engine that hears the chunk differently this time.
     assert!(matches!(
-        rerun.confirmed(MIC, s(100), vec![heard("yellow hair")], vec![]),
+        rerun.confirmed(MIC, s(100), vec![heard("yellow hair")], None),
         Err(StoreError::FinalOverlap { track: MIC, .. })
     ));
     assert_eq!(db.with(|db| db.final_texts(SESSION)).unwrap(), before);

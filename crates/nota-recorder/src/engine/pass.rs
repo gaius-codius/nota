@@ -12,7 +12,8 @@
 //!   holds it until then), so a sample's text reaches the sink once;
 //! - audio the engine couldn't transcribe (it kept failing on it), and a
 //!   segment that couldn't be read back, reach the sink as skipped, so the
-//!   pass still moves past them and the rest is done;
+//!   pass still moves past them and the rest is done; the [`Skip`] says
+//!   which, since only the first says anything about the engine;
 //! - each track's runs of samples (consecutive segments in one epoch) are
 //!   flushed at their end, so a chunk never spans a gap or a reopened
 //!   stream;
@@ -79,11 +80,12 @@ pub trait PassSink {
     /// Why the sink failed.
     type Error;
 
-    /// The engine has dealt with every sample of `track` before `up_to`:
-    /// `texts` is what it heard since the last call for the track, and
-    /// `skipped` the audio it couldn't transcribe. Commit them together:
-    /// the pass may stop after any call, and starts again from what was
-    /// committed.
+    /// The pass has dealt with every sample of `track` before `up_to`:
+    /// `texts` is what the engine heard since the last call for the track,
+    /// and `skipped` the audio, if any, that ends at `up_to` and has no
+    /// text, with why. With nothing skipped, the engine itself confirmed
+    /// the audio. Commit them together: the pass may stop after any call,
+    /// and starts again from what was committed.
     ///
     /// # Errors
     ///
@@ -93,7 +95,7 @@ pub trait PassSink {
         track: TrackId,
         up_to: SampleIndex,
         texts: Vec<Transcript>,
-        skipped: Vec<SampleRange>,
+        skipped: Option<Skip>,
     ) -> Result<(), Self::Error>;
 
     /// The engine is down for `why` (`Some`), in the words a stall now
@@ -112,6 +114,29 @@ pub trait PassSink {
     ///
     /// If they couldn't be committed; the pass stops.
     fn left_out(&mut self, terms: Vec<Hotword>) -> Result<(), Self::Error>;
+}
+
+/// Audio a pass passed over without text, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    /// The supervisor dropped it ([`EngineEvent::Skipped`]): the engines
+    /// kept failing on it, or it was kept too long while the engine was
+    /// down. Either way it's the engine's doing, not the audio's.
+    EngineFailed(SampleRange),
+    /// Its segment couldn't be read back (its file is missing or can't be
+    /// read, fails its proof, or doesn't decode), so no engine was given
+    /// it. It says nothing about the engine.
+    Unreadable(SampleRange),
+}
+
+impl Skip {
+    /// The samples passed over.
+    #[must_use]
+    pub const fn range(self) -> SampleRange {
+        match self {
+            Self::EngineFailed(range) | Self::Unreadable(range) => range,
+        }
+    }
 }
 
 /// How a pass runs.
@@ -248,8 +273,9 @@ impl Starts {
 /// every track is confirmed to its last published sample, `stop` returns
 /// true, or it fails. Committed results go to `sink` as they come. A
 /// segment `read` can't give is skipped: its samples go to the sink as
-/// skipped once everything before them is confirmed. A segment that one
-/// track ends in and the next starts in is read once for both.
+/// [`Skip::Unreadable`] once everything before them is confirmed, and audio
+/// the engines kept failing on as [`Skip::EngineFailed`]. A segment that
+/// one track ends in and the next starts in is read once for both.
 pub fn transcribe<K: PassSink>(
     tracks: &[TrackAudio],
     read: impl FnMut(&SegmentRow) -> Result<Vec<i16>, ReadSegmentError>,
@@ -279,7 +305,8 @@ pub fn transcribe<K: PassSink>(
         }
         feed.send(&mut engine, &mut reader, config);
         while let Some(range) = feed.unread_due() {
-            if let Err(e) = sink.confirmed(feed.track, range.end(), Vec::new(), vec![range]) {
+            let skipped = Some(Skip::Unreadable(range));
+            if let Err(e) = sink.confirmed(feed.track, range.end(), Vec::new(), skipped) {
                 return PassEnd::Sink(e);
             }
             last_progress = clock.now();
@@ -339,10 +366,12 @@ pub fn transcribe<K: PassSink>(
                 }
                 continue;
             }
-            EngineEvent::Confirmed { track, up_to } => (track, up_to, Vec::new()),
+            EngineEvent::Confirmed { track, up_to } => (track, up_to, None),
             // The skipped audio is the oldest unconfirmed, so everything
             // before its end is now dealt with.
-            EngineEvent::Skipped { track, range } => (track, range.end(), vec![range]),
+            EngineEvent::Skipped { track, range } => {
+                (track, range.end(), Some(Skip::EngineFailed(range)))
+            }
         };
         // The supervisor passes a track's text on only with the
         // confirmation that covers it, so all the track's text is this

@@ -44,7 +44,7 @@ use std::sync::Arc;
 use nota_core::messages::{Hotword, ToEngine, Transcript};
 use nota_core::{Clock, SampleIndex, SampleRange, SessionId, TrackId};
 use nota_recorder::engine::EngineCommand;
-use nota_recorder::engine::pass::{PassConfig, PassEnd, PassSink, TrackAudio, transcribe};
+use nota_recorder::engine::pass::{PassConfig, PassEnd, PassSink, Skip, TrackAudio, transcribe};
 use nota_recorder::fs::StdFs;
 use nota_recorder::segment::read_segment;
 use nota_store::hotword_text::LeftOut;
@@ -72,9 +72,10 @@ pub(crate) const VOCAB: &str = "hotword-vocab.txt";
 pub(crate) struct Boost(f64);
 
 impl Boost {
-    /// The boost without a setting: the score the bench measured the pass
-    /// at.
-    pub(crate) const DEFAULT: Self = Self(3.0);
+    /// The boost without a setting: 2.0, which test 3 (#168) chose. On the
+    /// bench the clean-up fixed the same terms at 2.0 as at 3.0, and 3.0
+    /// gave the decider more candidates to turn down.
+    pub(crate) const DEFAULT: Self = Self(2.0);
 
     /// The highest boost taken: the engine's `--boost` takes no more.
     #[cfg_attr(
@@ -323,7 +324,9 @@ fn left_out_of(hotwords: &Hotwords, engine: &[Hotword]) -> Option<LeftOut> {
 ///   that says hello but can't be boosted (its vocabulary can't be written,
 ///   or its beam recognizer can't be built), which would die at every chunk
 ///   in turn: the run stops at the first, rather than skipping them all and
-///   reading as done.
+///   reading as done. Audio skipped because its segment couldn't be read
+///   was never given to the engine, so it doesn't count: its chunk is
+///   stored text-less and the run goes on.
 fn end_of(sink: &mut Heard<'_>, ended: PassEnd<StoreError>) -> JobEnd {
     if sink.gave_up.get() {
         let why = sink
@@ -481,10 +484,12 @@ struct Heard<'a> {
     /// Tells the runner why the engine is down now, or that it's back.
     engine_down: &'a dyn Fn(Option<&str>),
     /// Whether it has been told yet: once is enough. Also whether the
-    /// engine itself has confirmed any audio this run.
+    /// engine itself has confirmed any audio this run; a segment that
+    /// couldn't be read doesn't tell it.
     told: bool,
-    /// Set once audio is skipped (the engines kept dying on it) before any
-    /// engine confirmed audio itself: the run stops then ([`end_of`]).
+    /// Set once the engines kept dying on audio ([`Skip::EngineFailed`])
+    /// before any engine confirmed audio itself: the run stops then
+    /// ([`end_of`]). Audio whose segment couldn't be read never sets it.
     gave_up: Rc<Cell<bool>>,
     /// Why the engine was last down, for the job's reason if it gives up.
     last_down: Option<String>,
@@ -560,7 +565,7 @@ impl<'a> Heard<'a> {
 
     /// Notes `texts` and `skipped` against the chunks of `track` they fall
     /// in. A text belongs to the chunk its first sample is in.
-    fn note(&mut self, track: TrackId, texts: Vec<Transcript>, skipped: &[SampleRange]) {
+    fn note(&mut self, track: TrackId, texts: Vec<Transcript>, skipped: Option<SampleRange>) {
         let Some(pending) = self.pending.get_mut(&track) else {
             return;
         };
@@ -570,7 +575,7 @@ impl<'a> Heard<'a> {
                 chunk.texts.push(text.into_text());
             }
         }
-        for range in skipped {
+        if let Some(range) = skipped {
             let overlaps = |p: &&mut Pending| {
                 p.chunk.range.start() < range.end() && range.start() < p.chunk.range.end()
             };
@@ -624,15 +629,16 @@ impl PassSink for Heard<'_> {
         track: TrackId,
         up_to: SampleIndex,
         texts: Vec<Transcript>,
-        skipped: Vec<SampleRange>,
+        skipped: Option<Skip>,
     ) -> Result<(), StoreError> {
         // With nothing skipped, the engine itself confirmed this audio:
-        // it works, whatever stopped an earlier run.
-        let engine_answered = skipped.is_empty();
-        if !engine_answered && !self.told {
+        // it works, whatever stopped an earlier run. An unreadable
+        // segment's skip says nothing either way: no engine heard it.
+        let engine_answered = skipped.is_none();
+        if matches!(skipped, Some(Skip::EngineFailed(_))) && !self.told {
             self.gave_up.set(true);
         }
-        self.note(track, texts, &skipped);
+        self.note(track, texts, skipped.map(Skip::range));
         // Only chunks wholly confirmed are stored, so the progress stored
         // is always a chunk's end: a run that stops mid-chunk decodes that
         // chunk again, whole, next time.

@@ -183,12 +183,17 @@ fn the_app_reads_packs_from_the_data_directory() {
     ));
 }
 
-/// The app's sources take the pre-check from the settings: on when they
-/// turn it on, which is not its default.
+/// The app's sources take the pre-check from the settings: on without the
+/// key, and off when they turn it off.
 #[test]
 fn the_app_takes_the_pre_check_from_the_settings() {
     let dir = TestDir::new("app-precheck");
-    dir.file("settings.toml", "[clean_up]\nsimilarity_precheck = true\n");
+    dir.file("settings.toml", "[clean_up]\n");
     let app = Installed::in_env(&dir.0, clock(), dir.env());
     assert_eq!(app.precheck(), Precheck::On);
+
+    let off = TestDir::new("app-precheck-off");
+    off.file("settings.toml", "[clean_up]\nsimilarity_precheck = false\n");
+    let app = Installed::in_env(&off.0, clock(), off.env());
+    assert_eq!(app.precheck(), Precheck::Off);
 }
