@@ -696,3 +696,106 @@ fn a_term_said_twice_that_ends_as_it_starts_is_applied() {
     );
     assert_eq!(gated.text(), "alpha beta alpha alpha beta alpha");
 }
+
+/// The beam's "type type 2 diabetes" for "tyipe to diabeetus", offered as
+/// "type 2 diabetes", doubles "type" where its term doesn't: it reads
+/// twice, with another word before it as well as at the chunk's start,
+/// and keeps C1's score. Without the doubled word it's applied.
+#[test]
+fn a_fix_that_doubles_a_word_its_term_does_not_reads_twice() {
+    let offered = [offer("tyipe to diabeetus", "type 2 diabetes")];
+    let proposal = propose("tyipe to diabeetus", "type type 2 diabetes");
+    for chunk in ["She has tyipe to diabeetus", "tyipe to diabeetus"] {
+        let decision = one(chunk, &offered, proposal.clone());
+        let similarity = score("tyipe to diabeetus", "type type 2 diabetes");
+        assert_eq!(
+            decision,
+            Decision::rejected(Rejection::ReadsTwice, Some(similarity)),
+            "{chunk}"
+        );
+    }
+    let gated = gate(
+        "She has tyipe to diabeetus",
+        &offered,
+        &[propose("tyipe to diabeetus", "type 2 diabetes")],
+    );
+    assert_eq!(gated.text(), "She has type 2 diabetes");
+}
+
+/// A doubled run of two words, across a comma, reads twice too.
+#[test]
+fn a_fix_that_doubles_two_words_reads_twice() {
+    let offered = [offer("tyipe to diabeetus", "diabetes")];
+    let proposal = propose("tyipe to diabeetus", "type 2, type 2 diabetes");
+    let decision = one("She has tyipe to diabeetus", &offered, proposal);
+    assert_eq!(decision.rejection(), Some(Rejection::ReadsTwice));
+}
+
+/// A term that doubles its own word, "beri beri", is applied on a yes, as
+/// is a replacement that holds it with words of its own.
+#[test]
+fn a_term_that_doubles_its_own_word_is_applied() {
+    let offered = [offer("bery bery", "beri beri")];
+    let gated = gate(
+        "She had bery bery",
+        &offered,
+        &[propose("bery bery", "beri beri")],
+    );
+    assert_eq!(gated.text(), "She had beri beri");
+    let gated = gate(
+        "She had bery bery",
+        &offered,
+        &[propose("bery bery", "beri beri, wet")],
+    );
+    assert_eq!(gated.text(), "She had beri beri, wet");
+}
+
+/// Offered both "beri" and "beri beri" for the same words, a yes on "beri
+/// beri" goes through the term that holds its doubled word, though the
+/// shorter one is offered first; with only the shorter one, it reads twice.
+#[test]
+fn a_term_that_holds_the_doubled_word_lets_it_through() {
+    let offered = [offer("bery bery", "beri"), offer("bery bery", "beri beri")];
+    let decision = one("bery bery", &offered, propose("bery bery", "beri beri"));
+    assert_eq!(
+        decision.applied().map(AppliedFix::offered),
+        Some(&offered[1])
+    );
+    let decision = one(
+        "bery bery",
+        &offered[..1],
+        propose("bery bery", "beri beri"),
+    );
+    assert_eq!(decision.rejection(), Some(Rejection::ReadsTwice));
+}
+
+/// A proposal whose every place an earlier fix holds is already changed,
+/// even when it also doubles a word: rule 5 comes after.
+#[test]
+fn a_doubled_fix_on_changed_words_is_already_changed() {
+    let offered = [offer("tyipe to diabeetus", "type 2 diabetes")];
+    let gated = gate(
+        "tyipe to diabeetus",
+        &offered,
+        &[
+            propose("tyipe to diabeetus", "type 2 diabetes"),
+            propose("tyipe to diabeetus", "type type 2 diabetes"),
+        ],
+    );
+    assert_eq!(rejections(&gated), [None, Some(Rejection::AlreadyChanged)]);
+}
+
+/// Two doubled terms in one replacement need one candidate whose term
+/// holds both: "beri beri" and "mahi mahi" offered apart don't let "beri
+/// beri mahi mahi" through.
+#[test]
+fn a_fix_with_two_doubled_terms_needs_one_term_that_holds_both() {
+    let heard = "bery bery mahy mahy";
+    let replacement = "beri beri mahi mahi";
+    let apart = [offer(heard, "beri beri"), offer(heard, "mahi mahi")];
+    let decision = one(heard, &apart, propose(heard, replacement));
+    assert_eq!(decision.rejection(), Some(Rejection::ReadsTwice));
+    let together = [offer(heard, "beri beri mahi mahi")];
+    let gated = gate(heard, &together, &[propose(heard, replacement)]);
+    assert_eq!(gated.text(), replacement);
+}

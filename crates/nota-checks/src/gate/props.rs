@@ -14,7 +14,10 @@
 //! - with nothing offered, nothing is applied;
 //! - no applied fix reads words twice in the revised text: its replacement
 //!   doesn't start with the words just before it and go on past them, nor
-//!   end with the words just after it with words of its own before them.
+//!   end with the words just after it with words of its own before them;
+//! - no applied fix's replacement holds a run of words followed at once by
+//!   the same run, unless its candidate's term holds that doubled run as
+//!   a stretch of its words.
 
 use std::collections::BTreeSet;
 
@@ -387,6 +390,70 @@ fn any_repeat_case() -> impl Strategy<Value = Case> {
     })
 }
 
+/// Doubled fixes for the doubled cases: each its heard words, its
+/// replacement and the terms offered for its words, in order. "beri" comes
+/// before "beri beri", so the term that holds the doubled word must be
+/// chosen over the first one inside the replacement.
+const DOUBLED_FIXES: &[(&str, &str, &[&str])] = &[
+    (
+        "tyipe to diabeetus",
+        "type type 2 diabetes",
+        &["type 2 diabetes"],
+    ),
+    (
+        "tyipe to diabeetus",
+        "type 2 diabetes",
+        &["type 2 diabetes"],
+    ),
+    ("bery bery", "beri beri", &["beri", "beri beri"]),
+    ("bery bery", "beri beri", &["beri"]),
+    ("bery bery", "beri, beri beri", &["beri beri"]),
+    ("mahy mahy", "mahi mahi", &["mahi mahi"]),
+    ("mahy mahy", "Mahi-mahi", &["mahi"]),
+];
+
+/// A case of doubled words: a chunk of the doubled fixes' heard words and
+/// a few others, one doubled fix's terms offered, and its proposal, with
+/// up to two more, so a doubled term is applied and a doubled run outside
+/// a term is refused.
+fn any_doubled_case() -> impl Strategy<Value = Case> {
+    let pieces = prop::sample::select(
+        &[
+            "She had",
+            "tyipe to diabeetus",
+            "bery bery",
+            "mahy mahy",
+            "and",
+        ][..],
+    );
+    let chunk = prop::collection::vec(pieces, 1..6).prop_map(|p| p.join(" "));
+    let fixes = prop::collection::vec(prop::sample::select(DOUBLED_FIXES), 1..4);
+    (chunk, fixes).prop_map(|(chunk, fixes)| {
+        let offered = fixes
+            .iter()
+            .flat_map(|(heard, _, terms)| {
+                terms.iter().map(|term| Offered {
+                    window: (*heard).to_owned(),
+                    term: (*term).to_owned(),
+                })
+            })
+            .collect();
+        let proposals = fixes
+            .iter()
+            .map(|(heard, replacement, _)| Proposal {
+                heard: (*heard).to_owned(),
+                replacement: (*replacement).to_owned(),
+                at: None,
+            })
+            .collect();
+        Case {
+            chunk,
+            offered,
+            proposals,
+        }
+    })
+}
+
 /// `s`'s words for reading twice, read the plain way: runs of letters and
 /// digits of any script, each lowercased to its first lowercase character,
 /// with an apostrophe (`'` or `’`) between two of them kept inside.
@@ -462,6 +529,19 @@ fn read_twice_problems(gated: &Gated, bad: &mut Vec<String>) {
     }
 }
 
+/// Whether `replacement`'s words hold a run followed at once by the same
+/// run that `term`'s words don't hold as a stretch of them, read the plain
+/// way: every place and length tried.
+fn doubles_beyond(replacement: &[String], term: &[String]) -> bool {
+    let n = replacement.len();
+    (0..n).any(|i| {
+        (1..=(n - i) / 2).any(|k| {
+            let doubled = &replacement[i..i + 2 * k];
+            doubled[..k] == doubled[k..] && !term.windows(2 * k).any(|w| w == doubled)
+        })
+    })
+}
+
 /// The problems with `gated` as the gate's answer to `case`, by the
 /// contract above; none for a good answer.
 fn problems(case: &Case, gated: &Gated) -> Vec<String> {
@@ -478,6 +558,13 @@ fn problems(case: &Case, gated: &Gated) -> Vec<String> {
         }
         if fix.similarity().value() < SIMILARITY_MIN {
             bad.push(format!("under the threshold: {fix:?}"));
+        }
+        let (replacement, term) = (
+            plain_repeat_words(fix.replacement()),
+            plain_repeat_words(&fix.offered().term),
+        );
+        if doubles_beyond(&replacement, &term) {
+            bad.push(format!("doubles words outside its term: {fix:?}"));
         }
     }
     let expected = splice(&case.chunk, gated, &mut bad);
@@ -579,6 +666,14 @@ proptest! {
         prop_assert_eq!(problems(&case, &gated), Vec::<String>::new());
     }
 
+    /// On cases built to double words inside a replacement, the contract
+    /// holds: no applied fix doubles words outside its term.
+    #[test]
+    fn the_gate_keeps_its_contract_where_fixes_double_words(case in any_doubled_case()) {
+        let gated = gate(&case.chunk, &case.offered, &case.proposals);
+        prop_assert_eq!(problems(&case, &gated), Vec::<String>::new());
+    }
+
     /// On cases of any text, no input panics and the contract holds.
     #[test]
     fn the_gate_keeps_its_contract_on_any_text(case in any_text_case()) {
@@ -619,13 +714,15 @@ fn rule_index(rule: Rejection) -> usize {
     }
 }
 
-/// What 512 of `strategy`'s cases reached: how many proposals were applied,
+/// What 1024 of `strategy`'s cases reached: how many proposals were applied,
 /// how many of those in a chunk with a character of more than one byte
 /// before the fix, and which rules refused one.
 fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize, [bool; 8]) {
     let mut runner = TestRunner::deterministic();
     let (mut applied, mut multibyte, mut seen) = (0, 0, [false; 8]);
-    for _ in 0..512 {
+    // 1024, not 512: rule 5's inner part (#321) refuses one more of the
+    // vocabulary's proposals, which left 512 cases one applied fix short.
+    for _ in 0..1024 {
         let case = strategy.new_tree(&mut runner).unwrap().current();
         let gated = gate(&case.chunk, &case.offered, &case.proposals);
         for decision in gated.decisions() {
@@ -643,18 +740,19 @@ fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize, [bool; 8]) 
     (applied, multibyte, seen)
 }
 
-/// The vocabulary's cases reach every verdict but the over-long one and
-/// reading twice, so the properties above aren't passing on cases that are
-/// all refused early.
+/// The vocabulary's cases reach every verdict but the over-long one, so
+/// the properties above aren't passing on cases that are all refused
+/// early.
 #[test]
 fn the_cases_reach_every_verdict() {
     let (applied, _, seen) = reached(&any_case());
-    // 44 of 512 cases' proposals are applied with this seed.
+    // 46 of 1024 cases' proposals are applied with this seed.
     assert!(applied >= 30, "{applied} applied"); // check-bound
     // Every rule but TooLong, which the short vocabulary can't reach and a
-    // unit test covers, and ReadsTwice, which the repeat cases reach
-    // (`the_repeat_cases_reach_fixes_side_by_side_and_read_twice`).
-    assert_eq!(seen, [true, true, false, true, true, true, true, false]); // check-bound
+    // unit test covers. ReadsTwice is reached by a replacement that
+    // doubles a word ("kelvin-kelvin"); the repeat cases reach it beside
+    // other fixes (`the_repeat_cases_reach_fixes_side_by_side_and_read_twice`).
+    assert_eq!(seen, [true, true, false, true, true, true, true, true]); // check-bound
 }
 
 /// The any-text cases apply fixes, some after a character of more than one
@@ -662,7 +760,7 @@ fn the_cases_reach_every_verdict() {
 #[test]
 fn the_text_cases_apply_fixes_in_unicode_text() {
     let (applied, multibyte, _) = reached(&any_text_case());
-    // 43 applied, 17 of them after a multibyte character, with this seed.
+    // 87 applied, 30 of them after a multibyte character, with this seed.
     assert!(applied >= 30, "{applied} applied"); // check-bound
     assert!(multibyte >= 10, "{multibyte} after a multibyte character"); // check-bound
 }
@@ -715,4 +813,28 @@ fn the_repeat_cases_reach_fixes_side_by_side_and_read_twice() {
     // 19 pairs side by side and 52 refusals with this seed.
     assert!(side_by_side >= 15, "{side_by_side} fixes side by side"); // check-bound
     assert!(read_twice >= 35, "{read_twice} read twice"); // check-bound
+}
+
+/// The doubled cases apply fixes whose term holds a doubled word and
+/// refuse ones that double a word outside it, so their property isn't
+/// passing on cases that are all refused, or that never double.
+#[test]
+fn the_doubled_cases_apply_doubled_terms_and_refuse_doubled_runs() {
+    let mut runner = TestRunner::deterministic();
+    let (mut held, mut refused) = (0, 0);
+    for _ in 0..512 {
+        let case = any_doubled_case().new_tree(&mut runner).unwrap().current();
+        let gated = gate(&case.chunk, &case.offered, &case.proposals);
+        for (proposal, decision) in case.proposals.iter().zip(gated.decisions()) {
+            let words = plain_repeat_words(&proposal.replacement);
+            if !doubles_beyond(&words, &[]) {
+                continue;
+            }
+            held += usize::from(decision.applied().is_some());
+            refused += usize::from(decision.rejection() == Some(Rejection::ReadsTwice));
+        }
+    }
+    // 178 applied and 159 refused with this seed.
+    assert!(held >= 100, "{held} doubled terms applied"); // check-bound
+    assert!(refused >= 100, "{refused} doubled runs refused"); // check-bound
 }
