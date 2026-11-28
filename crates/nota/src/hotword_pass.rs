@@ -72,9 +72,10 @@ pub(crate) const VOCAB: &str = "hotword-vocab.txt";
 pub(crate) struct Boost(f64);
 
 impl Boost {
-    /// The boost without a setting: the score the bench measured the pass
-    /// at.
-    pub(crate) const DEFAULT: Self = Self(3.0);
+    /// The boost without a setting: 2.0, which test 3 (#168) chose. On the
+    /// bench the clean-up fixed the same terms at 2.0 as at 3.0, and 3.0
+    /// gave the decider more candidates to turn down.
+    pub(crate) const DEFAULT: Self = Self(2.0);
 
     /// The highest boost taken: the engine's `--boost` takes no more.
     #[cfg_attr(

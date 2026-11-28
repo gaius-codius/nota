@@ -32,7 +32,7 @@ device = "Vulkan0"
 # socket_dir = "/run/user/1000/nota"
 
 [clean_up]
-# similarity_precheck = true
+# similarity_precheck = false
 ```
 
 The file holds the table `[local_decider]`, with the four keys below. All
@@ -90,14 +90,14 @@ it hears with the final transcript to find terms it misheard. The table
 
 ```toml
 [hotword_pass]
-boost = 3.0
+boost = 2.0
 ```
 
 ### `boost`
 
-A number above 0 and at most 10, such as `3.0` or `2`. A higher boost
+A number above 0 and at most 10, such as `2.0` or `3`. A higher boost
 makes the terms more likely to be heard, whether they were said or not.
-Without it (or without the table), nota uses 3.
+Without it (or without the table), nota uses 2.
 
 nota reads it each time the hotword pass runs. If it isn't a number in that
 range, the hotword pass for each session fails with a message naming the
@@ -109,7 +109,7 @@ or "the settings `<file>` aren't usable:" with one of these reasons:
 |---|---|
 | hotword_pass isn't a table | Write it as the table `[hotword_pass]`, with `boost` on the line below. |
 | nota has no setting hotword_pass.`<key>` | The table holds only `boost`. Check the key's spelling, or remove it. |
-| hotword_pass.boost isn't a number | Write the number without quotes, such as `boost = 3.0`. |
+| hotword_pass.boost isn't a number | Write the number without quotes, such as `boost = 2.0`. |
 | hotword_pass.boost must be a number above 0 and at most 10: `<value>` | Give a number in that range. |
 
 ## Paths
@@ -135,9 +135,11 @@ was unsure of those words. A session transcribed before nota kept how sure
 the recogniser was has nothing to say that, so there nota never asks about
 such a candidate.
 
-Off by default while it's being measured. Without the key, or without the
-`[clean_up]` table, it's off. If the settings file can't be used, it's off
-too, and the engines screen says what's wrong with the file.
+On by default: on the bench it changed no fix and saved about a fifth of
+the decider's questions. Without the key, without the `[clean_up]` table,
+or without a settings file, it's on; `false` turns it off. If the settings
+file can't be used, the clean-up job doesn't start the decider at all, and
+the engines screen says what's wrong with the file.
 
 ## When the decider isn't set up
 
