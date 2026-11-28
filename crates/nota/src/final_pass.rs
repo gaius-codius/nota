@@ -21,7 +21,7 @@ use std::sync::Arc;
 use nota_core::messages::{Hotword, Transcript};
 use nota_core::{Clock, SampleIndex, SampleRange, SessionId, TrackId};
 use nota_recorder::engine::EngineCommand;
-use nota_recorder::engine::pass::{PassConfig, PassEnd, PassSink, TrackAudio, transcribe};
+use nota_recorder::engine::pass::{PassConfig, PassEnd, PassSink, Skip, TrackAudio, transcribe};
 use nota_recorder::fs::StdFs;
 use nota_recorder::segment::{needs_salvage, read_segment};
 use nota_recorder::session::SessionDir;
@@ -280,11 +280,12 @@ impl PassSink for Stored<'_> {
         track: TrackId,
         up_to: SampleIndex,
         texts: Vec<Transcript>,
-        skipped: Vec<SampleRange>,
+        skipped: Option<Skip>,
     ) -> Result<(), StoreError> {
         // With nothing skipped, the engine itself confirmed this audio:
-        // it works, whatever stopped an earlier run.
-        let engine_answered = skipped.is_empty();
+        // it works, whatever stopped an earlier run. Audio skipped for
+        // either reason is stored the same way, text-less.
+        let engine_answered = skipped.is_none();
         let heard = texts.into_iter().map(|text| {
             let range = text.range();
             let (text, words) = text.into_text_and_words();
@@ -303,7 +304,7 @@ impl PassSink for Stored<'_> {
                 heard_by: self.heard_by.clone(),
             }
         });
-        let lost = skipped.into_iter().map(|range| FinalText {
+        let lost = skipped.map(Skip::range).into_iter().map(|range| FinalText {
             track,
             range,
             text: None,
