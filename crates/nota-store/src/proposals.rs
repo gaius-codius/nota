@@ -13,8 +13,8 @@
 //! with what its chunk's decisions made of it: applied, rejected and
 //! logged (a candidate the similarity pre-check skipped among them), or
 //! to be ranked (a yes the gate refused). The run's end
-//! ([`Store::place_proposals`]) ranks those as "to check" cards or as over
-//! the cap, and writes the applied ones' changes as one new revision, all
+//! ([`Store::place_proposals`]) places those as "to check" cards or as over
+//! the cap (ranked past it, or on words an applied fix changed), and writes the applied ones' changes as one new revision, all
 //! in one transaction, so a run killed before it leaves its proposals to
 //! be placed by the next. A review, by the user, is set once
 //! ([`Store::review_proposal`]). The schema's triggers (versions 12 and 13) refuse

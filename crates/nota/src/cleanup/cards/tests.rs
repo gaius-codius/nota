@@ -368,6 +368,8 @@ fn a_fix_in_another_chunk_leaves_no_yes_out() {
 }
 
 /// A fix an earlier run wrote still leaves out a later yes on its words.
+/// The job offers nothing there, so this keeps the rule from resting on
+/// that.
 #[test]
 fn a_fix_written_by_an_earlier_run_leaves_a_yes_out() {
     let (_dir, mut store) = library("earlier-fix");

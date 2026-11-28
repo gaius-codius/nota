@@ -7,11 +7,13 @@
 //! them adds only what's left.
 //!
 //! **Yeses on changed words.** A refused yes whose words overlap a word
-//! an applied fix changed, in the same chunk (the fix's widened words, by
-//! this run or an earlier one), asks about text that no longer reads that
-//! way: "glycate" once "glycated haemoglobin" is in. It is never ranked
-//! and never a card, and takes no place under the cap; it is stored as
-//! refused and logged, as a yes over the cap is.
+//! an applied fix changed, in the same chunk (the fix's widened words),
+//! asks about text that no longer reads that way: "glycate" once
+//! "glycated haemoglobin" is in. It is never ranked and never a card, and
+//! takes no place under the cap; it is stored as refused and logged, as a
+//! yes over the cap is. Such a yes comes from the same run as its fix: a
+//! later run offers nothing on an applied fix's words, but a fix an
+//! earlier run applied counts too, so the rule doesn't rest on that.
 //!
 //! **The ranking**, best first, is a total order, so the same proposals
 //! always rank the same way whatever order they're read in: the decider's
@@ -104,9 +106,9 @@ fn to_rank(proposals: &[Proposal]) -> (Vec<&Proposal>, Vec<&Proposal>) {
 /// What the end of a run writes for a session with `proposals` and
 /// `recorded` of recording: its cards up to the cap; the rest over it,
 /// after them the yeses on words an applied fix changed, which take no
-/// place under the cap; and the change each applied fix not yet written makes (fixes merged
-/// into one change carry the same words and text, so each is written
-/// once).
+/// place under the cap; and the change each applied fix not yet written
+/// makes (fixes merged into one change carry the same words and text, so
+/// each is written once).
 pub(crate) fn placing(proposals: &[Proposal], recorded: Duration) -> Placing {
     let shown = proposals
         .iter()
