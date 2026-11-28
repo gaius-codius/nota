@@ -154,3 +154,25 @@ fn a_doubled_run_is_found_anywhere_in_the_replacement() {
     assert!(doubles_outside("a b c a b c", "a b c"));
     assert!(!doubles_outside("a b c a b d", "a"));
 }
+
+/// How far the term holds the words from each word: the longest stretch
+/// of its words that starts there.
+#[test]
+fn the_term_holds_the_longest_stretch_from_each_word() {
+    let w = |s: &str| words(s);
+    assert_eq!(
+        held_from(&w("x beri beri y"), &w("wet beri beri")),
+        [0, 2, 1, 0]
+    );
+    assert_eq!(held_from(&w("a b c"), &w("")), [0, 0, 0]);
+    assert_eq!(held_from(&w("a a a"), &w("a a")), [2, 2, 1]);
+}
+
+/// A long term made of one word repeated, as long as the replacement,
+/// holds every doubled run in it.
+#[test]
+fn a_long_doubled_term_is_checked_without_comparing_every_window() {
+    let long = vec!["α"; 3000].join(" ");
+    assert!(!doubles_outside(&long, &long));
+    assert!(doubles_outside(&format!("{long} {long}"), &long));
+}

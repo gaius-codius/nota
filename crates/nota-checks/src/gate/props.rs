@@ -740,8 +740,9 @@ fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize, [bool; 8]) 
     (applied, multibyte, seen)
 }
 
-/// The vocabulary's cases reach every verdict but the over-long one, so the properties above aren't passing on cases that are
-/// all refused early.
+/// The vocabulary's cases reach every verdict but the over-long one, so
+/// the properties above aren't passing on cases that are all refused
+/// early.
 #[test]
 fn the_cases_reach_every_verdict() {
     let (applied, _, seen) = reached(&any_case());

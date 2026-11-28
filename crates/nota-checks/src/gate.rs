@@ -12,12 +12,13 @@
 //!    letters, so case, spaces and punctuation don't count);
 //! 4. that candidate's window shares a word with the heard span;
 //!
-//! and once it's placed, among the fixes placed before it:
+//! and, wherever it goes and once it's placed among the fixes placed
+//! before it:
 //!
 //! 5. the replacement doesn't read words twice inside itself where its
-//!    candidate's term doesn't, and the revised text doesn't read words
-//!    twice beside it, nor beside any fix placed before it
-//!    ([`Rejection::ReadsTwice`]).
+//!    candidate's term doesn't (wherever it goes), and the revised text
+//!    doesn't read words twice beside it, nor beside any fix placed before
+//!    it ([`Rejection::ReadsTwice`]).
 //!
 //! **Only the gate makes an [`AppliedFix`]:** its fields are private and its
 //! one constructor is in this module, so holding one proves the rules
@@ -141,9 +142,9 @@ pub enum Rejection {
     /// proposal's place, if it names one) overlaps a fix placed before it,
     /// so there was nothing left to change.
     AlreadyChanged,
-    /// It reads words twice (rule 5): its replacement holds a run of words
-    /// followed at once by the same run, which no candidate's term that
-    /// let it through holds; or, placed among the fixes before it, it would
+    /// It reads words twice (rule 5): its replacement holds runs of words
+    /// each followed at once by the same run, and no one term of the
+    /// candidates that let it through holds every such doubled run; or, placed among the fixes before it, it would
     /// make the revised text read words twice, since its replacement, or a
     /// fix placed before it, starts with the words just before it and goes
     /// on past them, or ends with the words just after it and has words of

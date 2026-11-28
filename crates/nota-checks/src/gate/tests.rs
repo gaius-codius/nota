@@ -784,3 +784,18 @@ fn a_doubled_fix_on_changed_words_is_already_changed() {
     );
     assert_eq!(rejections(&gated), [None, Some(Rejection::AlreadyChanged)]);
 }
+
+/// Two doubled terms in one replacement need one candidate whose term
+/// holds both: "beri beri" and "mahi mahi" offered apart don't let "beri
+/// beri mahi mahi" through.
+#[test]
+fn a_fix_with_two_doubled_terms_needs_one_term_that_holds_both() {
+    let heard = "bery bery mahy mahy";
+    let replacement = "beri beri mahi mahi";
+    let apart = [offer(heard, "beri beri"), offer(heard, "mahi mahi")];
+    let decision = one(heard, &apart, propose(heard, replacement));
+    assert_eq!(decision.rejection(), Some(Rejection::ReadsTwice));
+    let together = [offer(heard, "beri beri mahi mahi")];
+    let gated = gate(heard, &together, &[propose(heard, replacement)]);
+    assert_eq!(gated.text(), replacement);
+}

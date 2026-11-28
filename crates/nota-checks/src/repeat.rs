@@ -92,12 +92,15 @@ pub(crate) fn reads_twice(before: &str, replacement: &str, after: &str) -> bool 
 /// and a term that spells it as one word ("beriberi") doesn't hold it.
 ///
 /// The gate's test for a replacement against the term of the candidate
-/// that let it through. It counts, for each run length k, how many words
-/// in a row so far equal the word k after them, so it takes time in the
-/// square of the replacement's words, not the cube: `TooLong` counts only
-/// ASCII letters and digits, so a replacement's other words aren't capped.
+/// that let it through. `TooLong` counts only ASCII letters and digits, so
+/// neither side's other words are capped, and it takes time in the square
+/// of the replacement's words plus their product with the term's, never
+/// their cube: for each run length k it counts how many words in a row so
+/// far equal the word k after them, and [`held_from`] says once, for each
+/// word, how far the term holds the words from it.
 pub(crate) fn doubles_outside(replacement: &str, term: &str) -> bool {
-    let (replacement, term) = (words(replacement), words(term));
+    let replacement = words(replacement);
+    let held = held_from(&replacement, &words(term));
     let n = replacement.len();
     (1..=n / 2).any(|k| {
         let mut same = 0;
@@ -108,15 +111,34 @@ pub(crate) fn doubles_outside(replacement: &str, term: &str) -> bool {
                 0
             };
             // The k words up to j each equal the word k after them: they
-            // and the next k are a doubled run.
-            same >= k && !holds(&term, &replacement[j + 1 - k..=j + k])
+            // and the next k are a doubled run, from word j + 1 - k.
+            same >= k && held[j + 1 - k] < 2 * k
         })
     })
 }
 
-/// Whether `run`, of two words or more, is a stretch of `term`'s words.
-fn holds(term: &[String], run: &[String]) -> bool {
-    term.windows(run.len()).any(|w| w == run)
+/// For each of `replacement`'s words, how many words from it on are a
+/// stretch of `term`'s: the longest run, from there, that `term` holds.
+///
+/// Read from the end, the words in common from replacement word i and term
+/// word p are one more than from i + 1 and p + 1 where the two words are
+/// equal, and none where they differ, so one row of the table is kept at a
+/// time.
+fn held_from(replacement: &[String], term: &[String]) -> Vec<usize> {
+    let mut held = vec![0; replacement.len()];
+    // The words in common from the next replacement word and term word p.
+    let mut next = vec![0; term.len() + 1];
+    for (i, word) in replacement.iter().enumerate().rev() {
+        let mut here = vec![0; term.len() + 1];
+        for (p, other) in term.iter().enumerate() {
+            if word == other {
+                here[p] = next[p + 1] + 1;
+            }
+        }
+        held[i] = here.iter().copied().max().unwrap_or(0);
+        next = here;
+    }
+    held
 }
 
 /// The words of `s`, in order: see [`spans`].
