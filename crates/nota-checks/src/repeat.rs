@@ -21,6 +21,11 @@
 //! words is checked, so "type 2" before "diabetes" repeats too. The words
 //! before may be across a sentence's end; a replacement that repeats them
 //! is still passed over.
+//!
+//! **Inside a replacement** (#321), a run of words followed at once by the
+//! same run reads twice too: the beam's "type type 2 diabetes". Real terms
+//! double a word ("beri beri", "mahi mahi"), so a doubled run counts only
+//! where the term it was offered through doesn't hold it ([`doubles_outside`]).
 
 use crate::gate::fold;
 
@@ -77,6 +82,41 @@ pub(crate) fn reads_twice(before: &str, replacement: &str, after: &str) -> bool 
     let mut backwards = replacement;
     backwards.reverse();
     repeats(&after, &backwards)
+}
+
+/// Whether `replacement` holds a run of words followed at once by the same
+/// run, where `term` doesn't hold that doubled run: its words, both runs,
+/// aren't a stretch of `term`'s words. So "type type 2 diabetes" through
+/// "type 2 diabetes" doubles outside it, and "beri beri" through "beri
+/// beri" doesn't. Words are [`words`]', so "type, type" is a doubled run,
+/// and a term that spells it as one word ("beriberi") doesn't hold it.
+///
+/// The gate's test for a replacement against the term of the candidate
+/// that let it through. It counts, for each run length k, how many words
+/// in a row so far equal the word k after them, so it takes time in the
+/// square of the replacement's words, not the cube: `TooLong` counts only
+/// ASCII letters and digits, so a replacement's other words aren't capped.
+pub(crate) fn doubles_outside(replacement: &str, term: &str) -> bool {
+    let (replacement, term) = (words(replacement), words(term));
+    let n = replacement.len();
+    (1..=n / 2).any(|k| {
+        let mut same = 0;
+        (0..n - k).any(|j| {
+            same = if replacement[j] == replacement[j + k] {
+                same + 1
+            } else {
+                0
+            };
+            // The k words up to j each equal the word k after them: they
+            // and the next k are a doubled run.
+            same >= k && !holds(&term, &replacement[j + 1 - k..=j + k])
+        })
+    })
+}
+
+/// Whether `run`, of two words or more, is a stretch of `term`'s words.
+fn holds(term: &[String], run: &[String]) -> bool {
+    term.windows(run.len()).any(|w| w == run)
 }
 
 /// The words of `s`, in order: see [`spans`].
