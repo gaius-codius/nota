@@ -17,7 +17,7 @@ use std::time::Duration;
 use nota_core::messages::{Hotword, ToEngine, Transcript};
 use nota_core::{Clock, EpochId, SampleCount, SampleIndex, SampleRange, SystemClock, TrackId};
 use nota_recorder::engine::EngineCommand;
-use nota_recorder::engine::pass::{PassConfig, PassEnd, PassSink, TrackAudio, transcribe};
+use nota_recorder::engine::pass::{PassConfig, PassEnd, PassSink, Skip, TrackAudio, transcribe};
 use nota_recorder::segment::ReadSegmentError;
 use nota_store::{AudioDigest, SegmentRow, Sha256Digest};
 
@@ -94,7 +94,11 @@ fn audio(row: &SegmentRow) -> Vec<i16> {
 struct Committed {
     /// Track, start, end, text.
     texts: Vec<(TrackId, u64, u64, String)>,
+    /// Every skipped range, whatever the cause.
     skipped: Vec<(TrackId, u64, u64)>,
+    /// The skipped ranges whose segment couldn't be read; the rest the
+    /// engines kept failing on.
+    unreadable: Vec<(TrackId, u64, u64)>,
     progress: BTreeMap<TrackId, u64>,
     calls: Rc<Cell<usize>>,
     /// The last point confirmed, on any track.
@@ -113,7 +117,7 @@ impl PassSink for Committed {
         track: TrackId,
         up_to: SampleIndex,
         texts: Vec<Transcript>,
-        skipped: Vec<SampleRange>,
+        skipped: Option<Skip>,
     ) -> Result<(), String> {
         for text in texts {
             assert_eq!(text.track(), track);
@@ -125,9 +129,13 @@ impl PassSink for Committed {
                 text.text().to_owned(),
             ));
         }
-        for range in skipped {
-            self.skipped
-                .push((track, range.start().get(), range.end().get()));
+        if let Some(skip) = skipped {
+            let range = skip.range();
+            let noted = (track, range.start().get(), range.end().get());
+            self.skipped.push(noted);
+            if matches!(skip, Skip::Unreadable(_)) {
+                self.unreadable.push(noted);
+            }
         }
         let progress = self.progress.entry(track).or_default();
         assert!(up_to.get() >= *progress, "progress goes forward");
@@ -568,6 +576,9 @@ fn a_segment_that_cant_be_read_is_skipped_and_the_rest_done() {
     );
     assert!(matches!(end, PassEnd::Done), "{end:?}");
     assert_eq!(sink.skipped, [(MIC, 5 * S, 12 * S + S / 2)]);
+    // No engine was given it, so it reaches the sink as unreadable, not as
+    // audio the engine failed on.
+    assert_eq!(sink.unreadable, sink.skipped);
     // Everything else as the uninterrupted pass has it, but the run ends
     // where the unreadable segment starts.
     let kept: Vec<_> = reference
@@ -649,6 +660,9 @@ fn audio_that_keeps_killing_the_engine_is_skipped_and_the_rest_done() {
     // One 25 s skip takes everything queued from the poison on: the
     // system track's whole 9 s, across its epoch change.
     assert_eq!(sink.skipped, [(SYSTEM, 0, 9 * S)]);
+    // The engines were given it and kept dying: an engine's failure, not
+    // an unreadable segment.
+    assert!(sink.unreadable.is_empty(), "{:?}", sink.unreadable);
     let rest: Vec<_> = reference
         .texts
         .iter()
@@ -756,7 +770,7 @@ fn a_sink_that_cannot_note_left_out_terms_stops_the_pass() {
             track: TrackId,
             up_to: SampleIndex,
             texts: Vec<Transcript>,
-            skipped: Vec<SampleRange>,
+            skipped: Option<Skip>,
         ) -> Result<(), String> {
             self.0.confirmed(track, up_to, texts, skipped)
         }
@@ -888,6 +902,7 @@ fn an_unreadable_segment_is_read_once_and_each_chunk_in_it_skipped() {
     });
     assert_eq!(reads, [segment]);
     assert_eq!(sink.skipped, chunks.map(|(a, b)| (MIC, a, b)));
+    assert_eq!(sink.unreadable, sink.skipped);
     assert!(sink.texts.is_empty(), "{:?}", sink.texts);
 }
 
@@ -940,6 +955,8 @@ fn a_segment_the_disk_failed_to_give_is_read_again_by_the_next_chunk() {
     });
     assert_eq!(reads, [segment, segment]);
     assert_eq!(sink.skipped, [(MIC, 0, 5 * S)]);
+    // A read the disk failed is unreadable too: no engine heard it.
+    assert_eq!(sink.unreadable, sink.skipped);
     let want = [(5 * S, 12 * S), (12 * S, 20 * S)].map(|(a, b)| (MIC, a, b, format!("{a}-{b}~2")));
     assert_eq!(sink.texts, want);
 }
