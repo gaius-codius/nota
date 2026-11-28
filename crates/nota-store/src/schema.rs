@@ -1006,5 +1006,115 @@ CREATE TABLE hotword_left_out_term (
 ) STRICT;
 ";
 
+/// Version 16: the gate's rule 5 (#316). A yes the gate refuses because,
+/// placed among the chunk's other fixes, it would make the text read words
+/// twice is stored with its own rule, `gate = 'reads-twice'`. The `gate`
+/// column's check is in the table, so `proposal` is rebuilt as V14 rebuilt
+/// it, its rows kept as they are, with the new name in the list; its
+/// index and triggers are made again unchanged. Every row stored before
+/// this version keeps the rule it had: no old yes is gated again.
+pub(crate) const V16: &str = "
+CREATE TABLE proposal_v16 (
+    id INTEGER PRIMARY KEY,
+    session_id INTEGER NOT NULL,
+    revision INTEGER NOT NULL,
+    track INTEGER NOT NULL,
+    start_sample INTEGER NOT NULL,
+    first_word INTEGER NOT NULL,
+    last_word INTEGER NOT NULL CHECK (last_word >= first_word),
+    offered_first INTEGER NOT NULL,
+    offered_last INTEGER NOT NULL CHECK (offered_last >= offered_first),
+    heard TEXT NOT NULL,
+    term TEXT NOT NULL,
+    replacement TEXT NOT NULL,
+    source TEXT NOT NULL CHECK (source IN ('lookup', 'hotword')),
+    pack_name TEXT,
+    pack_version TEXT,
+    pack_digest BLOB CHECK (pack_digest IS NULL OR length(pack_digest) = 32),
+    matched TEXT NOT NULL CHECK (matched IN ('alias', 'scored', 'diff')),
+    score REAL,
+    sounds REAL,
+    trigrams REAL,
+    jaro_winkler REAL,
+    bar TEXT CHECK (bar IS NULL OR bar IN ('usual', 'rare')),
+    decider TEXT NOT NULL,
+    decider_model TEXT NOT NULL,
+    decider_place TEXT NOT NULL CHECK (decider_place IN ('local', 'cloud')),
+    answer TEXT NOT NULL CHECK (answer IN ('yes', 'no', 'none')),
+    no_answer TEXT,
+    yes_probability REAL CHECK (yes_probability IS NULL OR yes_probability BETWEEN 0 AND 1),
+    gate TEXT CHECK (gate IS NULL OR gate IN ('applied', 'empty-span', 'span-not-found',
+        'too-long', 'dissimilar', 'not-offered', 'window-elsewhere', 'already-changed',
+        'reads-twice')),
+    similarity REAL CHECK (similarity IS NULL OR similarity BETWEEN 0 AND 1),
+    log_prob REAL CHECK (log_prob IS NULL OR log_prob <= 0),
+    outcome TEXT NOT NULL
+        CHECK (outcome IN ('applied', 'rejected', 'to-rank', 'card', 'over-cap')),
+    rule TEXT CHECK (rule IS NULL OR rule IN ('no', 'no-answer', 'no-change', 'covered')),
+    applied_in INTEGER,
+    review TEXT CHECK (review IS NULL OR review IN ('accepted', 'rejected')),
+    thresholds TEXT NOT NULL,
+    log_version INTEGER NOT NULL CHECK (log_version >= 1),
+    gave_up INTEGER NOT NULL DEFAULT 0
+        CHECK (gave_up IN (0, 1) AND (gave_up = 0 OR rule IS 'no-answer')),
+    CHECK ((pack_name IS NULL) = (pack_version IS NULL)
+        AND (pack_name IS NULL) = (pack_digest IS NULL)),
+    CHECK ((matched = 'scored') = (score IS NOT NULL) AND (score IS NULL) = (sounds IS NULL)
+        AND (score IS NULL) = (trigrams IS NULL) AND (score IS NULL) = (jaro_winkler IS NULL)
+        AND (score IS NULL) = (bar IS NULL)),
+    CHECK ((source = 'hotword') = (matched = 'diff')),
+    CHECK ((answer = 'none') = (no_answer IS NOT NULL)),
+    CHECK ((answer = 'yes') = (gate IS NOT NULL)),
+    CHECK ((outcome = 'rejected') = (rule IS NOT NULL)),
+    CHECK (applied_in IS NULL OR outcome = 'applied'),
+    CHECK (CASE outcome
+        WHEN 'applied' THEN answer IS 'yes' AND gate IS 'applied'
+        WHEN 'rejected' THEN (rule IS 'no' AND answer IS 'no')
+            OR (rule IS 'no-answer' AND answer IS 'none')
+            OR (rule IN ('no-change', 'covered') AND gate IS 'applied')
+        ELSE answer IS 'yes' AND gate IS NOT 'applied' END),
+    FOREIGN KEY (session_id, revision) REFERENCES revision(session_id, number),
+    FOREIGN KEY (session_id, applied_in) REFERENCES revision(session_id, number),
+    FOREIGN KEY (session_id, track, start_sample, first_word)
+        REFERENCES final_word(session_id, track, start_sample, position),
+    FOREIGN KEY (session_id, track, start_sample, last_word)
+        REFERENCES final_word(session_id, track, start_sample, position),
+    FOREIGN KEY (session_id, track, start_sample, offered_first)
+        REFERENCES final_word(session_id, track, start_sample, position),
+    FOREIGN KEY (session_id, track, start_sample, offered_last)
+        REFERENCES final_word(session_id, track, start_sample, position)
+) STRICT;
+
+INSERT INTO proposal_v16 SELECT * FROM proposal;
+DROP TABLE proposal;
+ALTER TABLE proposal_v16 RENAME TO proposal;
+
+CREATE INDEX proposal_by_session ON proposal (session_id);
+
+CREATE TRIGGER proposal_never_deleted BEFORE DELETE ON proposal
+BEGIN SELECT RAISE(ABORT, 'a proposal is never deleted'); END;
+CREATE TRIGGER proposal_never_replaced BEFORE INSERT ON proposal
+WHEN EXISTS (SELECT 1 FROM proposal WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT, 'a proposal is never replaced'); END;
+CREATE TRIGGER proposal_record_never_changed BEFORE UPDATE OF
+    id, session_id, revision, track, start_sample, first_word, last_word, offered_first,
+    offered_last, heard, term,
+    replacement, source, pack_name, pack_version, pack_digest, matched, score, sounds,
+    trigrams, jaro_winkler, bar, decider, decider_model, decider_place, answer, no_answer,
+    yes_probability, gate, similarity, log_prob, rule, thresholds, log_version, gave_up
+    ON proposal
+BEGIN SELECT RAISE(ABORT, 'what a proposal records is never changed'); END;
+CREATE TRIGGER proposal_ranked_once BEFORE UPDATE OF outcome ON proposal
+WHEN NEW.outcome IS NOT OLD.outcome
+    AND NOT (OLD.outcome = 'to-rank' AND NEW.outcome IN ('card', 'over-cap'))
+BEGIN SELECT RAISE(ABORT, 'a proposal''s outcome is never changed'); END;
+CREATE TRIGGER proposal_applied_once BEFORE UPDATE OF applied_in ON proposal
+WHEN NEW.applied_in IS NOT OLD.applied_in AND OLD.applied_in IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'the revision that applied a proposal is never changed'); END;
+CREATE TRIGGER proposal_reviewed_once BEFORE UPDATE OF review ON proposal
+WHEN OLD.review IS NOT NULL
+BEGIN SELECT RAISE(ABORT, 'a proposal is never reviewed twice'); END;
+";
+
 #[cfg(test)]
 mod tests;

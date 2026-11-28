@@ -525,3 +525,161 @@ fn a_dotted_capital_i_is_part_of_its_word() {
     assert_eq!(fixes, ["İnhale"]);
     assert_eq!(words("İnhale"), words("inhale"));
 }
+
+/// The candidates for "She has tyype two diabetes": a fix to "type", and
+/// "type 2 diabetes" for "two diabetes".
+fn diabetes() -> [Offered; 2] {
+    [
+        offer("tyype", "type"),
+        offer("two diabetes", "type 2 diabetes"),
+    ]
+}
+
+/// What the gate decided on each of `gated`'s proposals: `None` for
+/// applied.
+fn rejections(gated: &Gated) -> Vec<Option<Rejection>> {
+    gated.decisions().iter().map(Decision::rejection).collect()
+}
+
+/// A fix whose replacement starts with the word an earlier fix put just
+/// before it reads that word twice ("type type 2 diabetes"), so rule 5
+/// refuses it, with the score it passed with.
+#[test]
+fn a_fix_that_repeats_an_earlier_fix_before_it_reads_twice() {
+    let gated = gate(
+        "She has tyype two diabetes",
+        &diabetes(),
+        &[
+            propose("tyype", "type"),
+            propose("two diabetes", "type 2 diabetes"),
+        ],
+    );
+    let similarity = score("two diabetes", "type 2 diabetes");
+    assert_eq!(
+        gated.decisions()[1],
+        Decision::rejected(Rejection::ReadsTwice, Some(similarity))
+    );
+    assert_eq!(gated.text(), "She has type two diabetes");
+}
+
+/// In the other order the later proposal is the one before: its
+/// replacement is wholly the word after it, which alone is a term said
+/// twice, but it makes the earlier fix start with the word before it, so
+/// it's the one refused.
+#[test]
+fn a_fix_that_makes_an_earlier_fix_after_it_repeat_reads_twice() {
+    let gated = gate(
+        "She has tyype two diabetes",
+        &diabetes(),
+        &[
+            propose("two diabetes", "type 2 diabetes"),
+            propose("tyype", "type"),
+        ],
+    );
+    assert_eq!(rejections(&gated), [None, Some(Rejection::ReadsTwice)]);
+    assert_eq!(gated.text(), "She has tyype type 2 diabetes");
+}
+
+/// With a word between them, the same two fixes don't read a word twice,
+/// and both are applied.
+#[test]
+fn fixes_apart_from_each_other_are_both_applied() {
+    let gated = gate(
+        "She has tyype and two diabetes",
+        &diabetes(),
+        &[
+            propose("tyype", "type"),
+            propose("two diabetes", "type 2 diabetes"),
+        ],
+    );
+    assert_eq!(rejections(&gated), [None, None]);
+    assert_eq!(gated.text(), "She has type and type 2 diabetes");
+}
+
+/// The T3 bench's fix: "type 2 diabetes" for "2 diabetes" just after
+/// "type" in the chunk as given reads "type" twice.
+#[test]
+fn a_fix_that_repeats_the_word_before_it_reads_twice() {
+    let offered = [offer("2 diabetes", "type 2 diabetes")];
+    let proposal = propose("2 diabetes", "type 2 diabetes");
+    let decision = one("She has type 2 diabetes", &offered, proposal.clone());
+    assert_eq!(decision.rejection(), Some(Rejection::ReadsTwice));
+    // With no "type" before it, the same fix is applied.
+    let gated = gate("She has 2 diabetes", &offered, &[proposal]);
+    assert_eq!(gated.text(), "She has type 2 diabetes");
+}
+
+/// Two words before, "type 2", are the replacement's first two: it reads
+/// them twice. "type 1" before it isn't a repeat, so that's applied.
+#[test]
+fn a_fix_that_repeats_the_two_words_before_it_reads_twice() {
+    let offered = [offer("two diabetes", "type 2 diabetes")];
+    let proposal = propose("two diabetes", "type 2 diabetes");
+    let decision = one("She has type 2 two diabetes", &offered, proposal.clone());
+    assert_eq!(decision.rejection(), Some(Rejection::ReadsTwice));
+    let gated = gate("She has type 1 two diabetes", &offered, &[proposal]);
+    assert_eq!(gated.text(), "She has type 1 type 2 diabetes");
+}
+
+/// A replacement that ends with the word just after it, with a word of its
+/// own before it, reads that word twice ("type 2 2 diabetes"); before
+/// another word it's applied.
+#[test]
+fn a_fix_that_repeats_the_word_after_it_reads_twice() {
+    let offered = [offer("type to", "type 2")];
+    let proposal = propose("type to", "type 2");
+    let decision = one("type to 2 diabetes", &offered, proposal.clone());
+    assert_eq!(decision.rejection(), Some(Rejection::ReadsTwice));
+    let gated = gate("type to 3 diabetes", &offered, &[proposal]);
+    assert_eq!(gated.text(), "type 2 3 diabetes");
+}
+
+/// A replacement that is wholly the words beside it is a term said twice,
+/// after them or before them, and is applied (#312).
+#[test]
+fn a_term_said_twice_is_applied() {
+    let offered = [offer("horosemi de", "furosemide")];
+    let proposal = propose("horosemi de", "furosemide");
+    let after = gate(
+        "Then furosemide horosemi de",
+        &offered,
+        std::slice::from_ref(&proposal),
+    );
+    assert_eq!(after.text(), "Then furosemide furosemide");
+    let before = gate("Then horosemi de furosemide", &offered, &[proposal]);
+    assert_eq!(before.text(), "Then furosemide furosemide");
+}
+
+/// A proposal refused for reading twice leaves its place free: a later
+/// proposal for the same words is applied there.
+#[test]
+fn a_fix_refused_for_reading_twice_leaves_its_place() {
+    let mut offered = diabetes().to_vec();
+    offered.push(offer("two diabetes", "2 diabetes"));
+    let gated = gate(
+        "She has tyype two diabetes",
+        &offered,
+        &[
+            propose("tyype", "type"),
+            propose("two diabetes", "type 2 diabetes"),
+            propose("two diabetes", "2 diabetes"),
+        ],
+    );
+    assert_eq!(
+        rejections(&gated),
+        [None, Some(Rejection::ReadsTwice), None]
+    );
+    assert_eq!(gated.text(), "She has type 2 diabetes");
+}
+
+/// A proposal that names no place skips a match where it would read
+/// twice and goes at the next one, as it skips one an earlier fix holds.
+#[test]
+fn a_fix_with_no_place_skips_a_match_where_it_reads_twice() {
+    let gated = gate(
+        "type 2 diabetes, then 2 diabetes",
+        &[offer("2 diabetes", "type 2 diabetes")],
+        &[propose("2 diabetes", "type 2 diabetes")],
+    );
+    assert_eq!(gated.text(), "type 2 diabetes, then type 2 diabetes");
+}

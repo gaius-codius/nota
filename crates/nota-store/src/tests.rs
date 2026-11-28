@@ -576,6 +576,7 @@ pub(crate) fn library_at(path: &Path, version: usize) -> Connection {
         schema::V12,
         schema::V13,
         schema::V14,
+        schema::V15,
     ];
     let conn = raw(path);
     for step in &steps[..version - 1] {

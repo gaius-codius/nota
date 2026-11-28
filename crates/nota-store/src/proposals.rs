@@ -118,6 +118,9 @@ pub enum Refusal {
     WindowElsewhere,
     /// Each match of the span overlaps a fix already placed.
     AlreadyChanged,
+    /// Placed among the chunk's other fixes, it would make the text read
+    /// words twice.
+    ReadsTwice,
 }
 
 impl Refusal {
@@ -132,6 +135,7 @@ impl Refusal {
             Self::NotOffered => "not-offered",
             Self::WindowElsewhere => "window-elsewhere",
             Self::AlreadyChanged => "already-changed",
+            Self::ReadsTwice => "reads-twice",
         }
     }
 
@@ -144,6 +148,7 @@ impl Refusal {
             "not-offered" => Self::NotOffered,
             "window-elsewhere" => Self::WindowElsewhere,
             "already-changed" => Self::AlreadyChanged,
+            "reads-twice" => Self::ReadsTwice,
             _ => return None,
         })
     }

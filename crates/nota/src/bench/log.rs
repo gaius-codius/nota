@@ -206,7 +206,7 @@ const fn said_name(said: Said) -> &'static str {
 }
 
 /// Every rule the gate refuses by, which a log's `rule` may name.
-pub(super) const REFUSALS: [Refusal; 7] = [
+pub(super) const REFUSALS: [Refusal; 8] = [
     Refusal::EmptySpan,
     Refusal::SpanNotFound,
     Refusal::TooLong,
@@ -214,6 +214,7 @@ pub(super) const REFUSALS: [Refusal; 7] = [
     Refusal::NotOffered,
     Refusal::WindowElsewhere,
     Refusal::AlreadyChanged,
+    Refusal::ReadsTwice,
 ];
 
 /// A rule nota-store adds is a build error here until [`REFUSALS`] lists
@@ -228,7 +229,8 @@ const _: () = {
             | Refusal::Dissimilar
             | Refusal::NotOffered
             | Refusal::WindowElsewhere
-            | Refusal::AlreadyChanged => {}
+            | Refusal::AlreadyChanged
+            | Refusal::ReadsTwice => {}
         }
     }
     listed(Refusal::EmptySpan);
