@@ -515,9 +515,11 @@ fn a_chunk_that_cant_be_read_is_stored_text_less_and_the_job_done() {
         .unwrap();
     StdFs.create_dir(&audio).unwrap();
     // Bytes whose SHA-256 isn't the row's: the first segment fails its
-    // proof. The second has no file at all, so the run must get past the
-    // first feed to the next, and no audio ever reaches the engine (the
-    // stand-in here can't start, which the run never waits to hear).
+    // proof. The second has no file at all, so no audio ever reaches the
+    // engine (the stand-in here can't start, which the run never waits to
+    // hear). A unit test has no engine that answers, so a readable chunk
+    // after the unreadable one is shown at the sink instead
+    // (`an_unreadable_chunk_neither_gives_up_nor_counts_as_an_answer`).
     let name = segment_file_name(MIC, range(0, 100));
     let mut file = StdFs.create(&audio.join(name)).unwrap();
     file.write_all(b"not the published audio").unwrap();
