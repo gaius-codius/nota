@@ -404,12 +404,61 @@ proptest! {
     }
 }
 
-/// Every rule the gate refuses by is listed once, at the place its match
-/// gives, the read-twice rule last: a rule given a place but left out of
-/// the list, or listed twice, fails here.
+/// Each rule in [`REFUSALS`] sits at the place its match gives, so none is
+/// listed twice. A rule left out of the list isn't seen here; the test below
+/// catches that.
 #[test]
-fn every_refusal_is_listed_at_its_place() {
+fn every_listed_refusal_is_at_its_place() {
     let places: Vec<usize> = REFUSALS.iter().map(|&rule| position(rule)).collect();
     assert_eq!(places, (0..REFUSALS.len()).collect::<Vec<_>>());
-    assert_eq!(REFUSALS.last(), Some(&Refusal::ReadsTwice));
+}
+
+/// nota-store's declaration of the gate's rules, the source of the list
+/// below. Read as text because Rust can't list an enum's variants.
+const REFUSAL_SOURCE: &str = include_str!("../../../../nota-store/src/proposals.rs");
+
+/// The variants of `enum Refusal` in `source`, in the order it declares
+/// them, skipping its comments and attributes. Each is a unit variant on a
+/// line of its own, as nota-store's are.
+fn declared_refusals(source: &str) -> Vec<&str> {
+    let Some((_, after)) = source.split_once("pub enum Refusal {") else {
+        return Vec::new();
+    };
+    let body = after.split_once("\n}").map_or("", |(body, _)| body);
+    body.lines()
+        .map(|line| line.split_once("//").map_or(line, |(code, _)| code).trim())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| line.trim_end_matches(','))
+        .collect()
+}
+
+/// [`REFUSALS`] holds every rule nota-store declares, in its order: a rule
+/// the store adds but the list leaves out would be written to a log that
+/// the bench then refuses to read back.
+#[test]
+fn refusals_lists_every_rule_the_store_declares() {
+    let declared = declared_refusals(REFUSAL_SOURCE);
+    // An empty list would mean the declaration wasn't found, and the
+    // comparison would say nothing.
+    assert!(
+        !declared.is_empty(),
+        "no `pub enum Refusal` in nota-store's proposals.rs"
+    );
+    let listed: Vec<String> = REFUSALS.iter().map(|rule| format!("{rule:?}")).collect();
+    let missing: Vec<&&str> = declared
+        .iter()
+        .filter(|name| !listed.iter().any(|l| l == *name))
+        .collect();
+    assert!(missing.is_empty(), "REFUSALS leaves out {missing:?}");
+    assert_eq!(listed, declared);
+}
+
+/// The variant reader skips comments, trailing ones too, and attributes,
+/// keeps the order, and stops at the enum's end.
+#[test]
+fn declared_refusals_reads_only_the_variants() {
+    let source = "pub enum Other {\n    No,\n}\n\
+        pub enum Refusal {\n    /// The first.\n    First,\n    #[doc(hidden)]\n    Second, // Kept.\n}\n\
+        impl Refusal {\n    Third,\n}\n";
+    assert_eq!(declared_refusals(source), ["First", "Second"]);
 }

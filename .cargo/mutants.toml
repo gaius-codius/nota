@@ -64,6 +64,8 @@ exclude_globs = [
 # nota crate's bench/command.rs.
 # Each is named by its line, since its Linux twin has the same name and the
 # same mutants; if the function moves, move the line here too.
+# scripts/check-mutants-pins.sh fails when a pinned line matches no mutant,
+# or matches one outside a #[cfg(not(...))] function.
 #
 # Some mutants change nothing nota does:
 # - Question::is_empty is always false: a question is built with at least
@@ -104,13 +106,13 @@ exclude_re = [
   "replace <impl Clock for SystemClock>::suspended -> Duration with Default::default\\(\\)",
   "replace asleep_now -> Duration with Default::default\\(\\)",
   "nota-core/src/clock\\.rs:200:5: replace monotonic_now -> ",
-  "nota-recorder/src/fs/real\\.rs:348:5: replace sync_dir -> ",
+  "nota-recorder/src/fs/real\\.rs:364:5: replace sync_dir -> ",
   "replace EngineSupervisor::shutdown with \\(\\)$",
   "replace Supervisor::next_deadline -> Option<SessionTime> with Some\\(Default::default\\(\\)\\)$",
   "replace <impl Source for Runs<'_>>::len_hint -> Option<usize> with None$",
   "replace Question::is_empty -> bool with false$",
   "nota-llm/src/lifeline\\.rs:46:5: replace exec -> ",
-  "nota-engine/src/lib\\.rs:138:5: replace protocol_output -> ",
+  "nota-engine/src/lib\\.rs:143:5: replace protocol_output -> ",
   "nota/src/bench/command\\.rs:269:5: replace engines -> ",
   "nota-engine/src/lib\\.rs:.* (replace run_asr -> |in run_asr$)",
   "replace <impl Drop for Spawner>::drop with \\(\\)$",
