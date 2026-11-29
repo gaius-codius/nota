@@ -962,7 +962,8 @@ fn an_earlier_fix_that_isnt_in_the_text_is_refused() {
     );
     assert_eq!(
         NotInText { range: 7..11 }.to_string(),
-        "an earlier fix at bytes 7..11 isn't on the chunk's characters or overlaps another"
+        "an earlier fix at bytes 7..11 can't be cut from the chunk's text: \
+         it's empty, backwards, past the end, inside a character or over another"
     );
 }
 
@@ -976,4 +977,51 @@ fn earlier_fixes_end_to_end_are_in_the_text() {
     };
     let changed = Changed::new(chunk, vec![fix(2..4), fix(0..2)]).unwrap();
     assert_eq!(gate_changed(&changed, &[], &[]).text(), "xx");
+}
+
+/// An earlier fix that already reads a word twice on one side still has
+/// the other side checked: a proposal that makes it read twice there is
+/// refused, though the proposal alone is a term said twice.
+#[test]
+fn a_doubling_on_one_side_of_an_earlier_fix_hides_none_on_the_other() {
+    let offered = [offer("alfa betta", "alpha beta"), offer("bata", "beta")];
+    let proposal = [propose("bata", "beta")];
+    let doubled = "x alpha alfa betta bata";
+    let gated = gate_changed(
+        &changed(doubled, &[("alfa betta", "alpha beta")]),
+        &offered,
+        &proposal,
+    );
+    assert_eq!(rejections(&gated), [Some(Rejection::ReadsTwice)]);
+    assert_eq!(gated.text(), "x alpha alpha beta bata");
+}
+
+/// A proposal that changes how an earlier fix reads twice on a side that
+/// already did is refused: here the chunk's "type" before the earlier
+/// "type 2 diabetes" reads one word twice, and making it "type 2" would
+/// read two, though the proposal alone is a term said twice.
+#[test]
+fn a_longer_doubling_on_the_same_side_of_an_earlier_fix_is_refused() {
+    let chunk = "the type two diabetes";
+    let gated = gate_changed(
+        &changed(chunk, &[("two diabetes", "type 2 diabetes")]),
+        &[offer("type", "type 2")],
+        &[propose("type", "type 2")],
+    );
+    assert_eq!(rejections(&gated), [Some(Rejection::ReadsTwice)]);
+    assert_eq!(gated.text(), "the type type 2 diabetes");
+}
+
+/// A proposal that leaves an earlier fix's doubling as it reads (the same
+/// words repeated, in another case) is applied.
+#[test]
+fn a_proposal_that_keeps_an_earlier_doubling_as_it_reads_is_applied() {
+    let chunk = "the type two diabetes";
+    let gated = gate_changed(
+        &changed(chunk, &[("two diabetes", "type 2 diabetes")]),
+        &[offer("type", "Type")],
+        &[propose("type", "Type")],
+    );
+    assert_eq!(rejections(&gated), [None]);
+    assert_eq!(gated.text(), "the Type type 2 diabetes");
 }

@@ -433,9 +433,10 @@ fn a_yes_beside_an_earlier_change_is_gated_with_it_in_place() {
     );
 }
 
-/// Earlier changes that share words can't all be in place, so the gate
-/// has no text to read: each yes is refused as on changed words, and
-/// nothing is applied. Earlier runs never make such changes; it's a guard.
+/// Earlier changes that share words can't all be in place, so rule 5 has
+/// no text to read: each yes is refused as reading twice, so nothing is
+/// applied and no card offers it. Earlier runs never make such changes;
+/// it's a guard.
 #[test]
 fn earlier_changes_that_share_words_refuse_every_yes() {
     let c = chunk("the tyype two diabetes now and amylo diping", &[]);
@@ -463,7 +464,7 @@ fn earlier_changes_that_share_words_refuse_every_yes() {
             .collect::<Vec<_>>(),
         [Decided::Refused {
             yes: None,
-            rule: Refusal::AlreadyChanged,
+            rule: Refusal::ReadsTwice,
             similarity: None,
         }]
     );

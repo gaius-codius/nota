@@ -72,8 +72,10 @@
 //!   place, a fix that would make one read words twice is refused, and a
 //!   proposal whose every match overlaps one is
 //!   [`Rejection::AlreadyChanged`]. An earlier fix that reads words twice
-//!   already, among the others (a library from before rule 5), refuses
-//!   nothing: rule 5 refuses only a reading twice the proposal brings.
+//!   already, beside another or the chunk's words (a library from before
+//!   rule 5), refuses only a proposal that changes how it reads on a side
+//!   that reads twice, or makes it read twice on the other: each side's
+//!   repeated runs are compared, before and after the proposal.
 //!
 //! What it shares with the bench, which callers should know:
 //! - A word boundary is the edge of the chunk or a character other than an
@@ -95,7 +97,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use crate::repeat::{doubles_outside, reads_twice};
+use crate::repeat::{Readings, doubles_outside, readings};
 use crate::similarity::{Similarity, TooLong, letter_similarity, letters};
 
 /// The least C1 score a proposal needs: the bench's filter, used by every
@@ -199,7 +201,8 @@ impl std::fmt::Display for NotInText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "an earlier fix at bytes {}..{} isn't on the chunk's characters or overlaps another",
+            "an earlier fix at bytes {}..{} can't be cut from the chunk's text: \
+             it's empty, backwards, past the end, inside a character or over another",
             self.range.start, self.range.end
         )
     }
@@ -470,8 +473,9 @@ pub fn gate_changed(chunk: &Changed<'_>, offered: &[Offered], proposals: &[Propo
             replacement: &fix.replacement,
         })
         .collect();
-    // Readings twice the earlier fixes make among themselves: none of
-    // them is a proposal's doing.
+    // How the earlier fixes read words twice before any proposal, beside
+    // each other or the chunk's own words: none of that is a proposal's
+    // doing.
     let already = reading_twice(text, &earlier);
     let mut placed = earlier.clone();
     let decisions: Vec<Decision> = proposals
@@ -516,14 +520,14 @@ struct Passed<'a> {
 
 /// The decision on `proposal`, placing its fix after the fixes already
 /// `placed` (the earlier ones first) and adding its own. `already` says,
-/// for each of the first fixes in `placed`, whether it read words twice
-/// before any proposal was placed.
+/// for each of the first fixes in `placed`, how it read words twice before
+/// any proposal was placed.
 fn decide<'p>(
     chunk: &str,
     offered: &[Offered],
     proposal: &'p Proposal,
     placed: &mut Vec<Placed<'p>>,
-    already: &[bool],
+    already: &[Readings],
 ) -> Decision {
     let passed = match check(chunk, offered, proposal) {
         Ok(passed) => passed,
@@ -542,19 +546,26 @@ fn decide<'p>(
         return Decision::rejected(Rejection::ReadsTwice, Some(passed.similarity));
     }
     // Rule 5: the first of them where, with this fix in place, no fix reads
-    // words twice that didn't before any proposal. The fixes this call
-    // placed read none twice, so if one does now, this fix is why; an
-    // earlier fix that already did is no reason to refuse it.
+    // words twice in a way it didn't before any proposal. The fixes this
+    // call placed read none twice, so if one does now, this fix is why. An
+    // earlier fix that already read twice on one side is no reason to
+    // refuse it, unless it changes how that side reads: each side is
+    // compared, so a doubling kept on one side can't hide a new one.
     let fits = |range: &Range<usize>| {
         let mut with = placed.clone();
         with.push(Placed {
             range: range.clone(),
             replacement: &proposal.replacement,
         });
-        let now = reading_twice(chunk, &with);
-        now.iter()
+        let none = Readings::default();
+        reading_twice(chunk, &with)
+            .iter()
             .enumerate()
-            .all(|(i, &twice)| !twice || already.get(i).copied().unwrap_or(false))
+            .all(|(i, now)| {
+                let was = already.get(i).unwrap_or(&none);
+                let kept = |now: &[usize], was: &[usize]| now.is_empty() || now == was;
+                kept(&now.before, &was.before) && kept(&now.after, &was.after)
+            })
     };
     let Some(range) = free.into_iter().find(fits) else {
         return Decision::rejected(Rejection::ReadsTwice, Some(passed.similarity));
@@ -766,14 +777,14 @@ fn overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
-/// Rule 5: for each of `fixes`, in their order, whether with them all in
-/// place in `chunk` its replacement reads words twice beside the text
-/// around it ([`reads_twice`]).
-fn reading_twice(chunk: &str, fixes: &[Placed<'_>]) -> Vec<bool> {
+/// Rule 5: for each of `fixes`, in their order, how with them all in place
+/// in `chunk` its replacement reads words twice beside the text around it
+/// ([`readings`]).
+fn reading_twice(chunk: &str, fixes: &[Placed<'_>]) -> Vec<Readings> {
     let (text, ranges) = revise(chunk, fixes);
     ranges
         .iter()
-        .map(|r| reads_twice(&text[..r.start], &text[r.clone()], &text[r.end..]))
+        .map(|r| readings(&text[..r.start], &text[r.clone()], &text[r.end..]))
         .collect()
 }
 

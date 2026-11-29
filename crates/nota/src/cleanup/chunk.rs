@@ -408,11 +408,13 @@ fn gate_yeses(
     let mut verdicts = vec![None; asked.len()];
     let Some(changed) = changed(chunk, applied) else {
         // Earlier changes that can't all be in place leave no text to
-        // check a yes against: each is refused, as on changed words, so
-        // nothing is applied that rule 5 didn't see.
+        // check rule 5 against, so no yes passes it: each is refused as
+        // reading twice, which also keeps it from being a card that offers
+        // a reading rule 5 never saw. The store keeps only the rule, so
+        // which changes clashed isn't recorded; no run makes such changes.
         for &i in &yes {
             verdicts[i] = Some(Verdict::Refused {
-                rule: Refusal::AlreadyChanged,
+                rule: Refusal::ReadsTwice,
                 similarity: None,
             });
         }

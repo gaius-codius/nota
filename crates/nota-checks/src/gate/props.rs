@@ -21,8 +21,8 @@
 //! - with earlier fixes in place ([`gate_changed`]), no applied fix
 //!   overlaps one, the revised text is the text given with the earlier
 //!   and applied fixes' ranges replaced, no applied fix reads words twice
-//!   in it, and no earlier fix reads words twice there that didn't with
-//!   the earlier fixes alone;
+//!   in it, and no earlier fix reads words twice on a side there in a way
+//!   it didn't with the earlier fixes alone;
 //! - a [`Changed`] chunk takes exactly the earlier fixes whose ranges are
 //!   on the text's characters, not empty, and clear of one another, and
 //!   no input panics.
@@ -489,10 +489,36 @@ fn any_earlier_case() -> impl Strategy<Value = (Case, Vec<Earlier>)> {
     })
 }
 
+/// The counts k of `replacement`'s words for which, read the plain way,
+/// its first k are the last k of `before` and its last k the first k of
+/// `after`; a side holding the whole replacement next to it is a term said
+/// twice and counts for nothing.
+fn plain_sides(
+    before: &[String],
+    replacement: &[String],
+    after: &[String],
+) -> (Vec<usize>, Vec<usize>) {
+    let n = replacement.len();
+    let (said_before, said_after) = (
+        before.ends_with(replacement),
+        after.starts_with(replacement),
+    );
+    let starts = (1..n)
+        .filter(|&k| !said_before && before.ends_with(&replacement[..k]))
+        .collect();
+    let ends = (1..n)
+        .filter(|&k| !said_after && after.starts_with(&replacement[n - k..]))
+        .collect();
+    (starts, ends)
+}
+
 /// For each of `fixes` (ranges in `chunk` clear of one another, and the
-/// text in each's place), whether it reads words twice with them all in
-/// place, read the plain way.
-fn plain_reading_twice(chunk: &str, fixes: &[(Range<usize>, &str)]) -> Vec<bool> {
+/// text in each's place), how it reads words twice on each side with them
+/// all in place, read the plain way ([`plain_sides`]).
+fn plain_reading_twice(
+    chunk: &str,
+    fixes: &[(Range<usize>, &str)],
+) -> Vec<(Vec<usize>, Vec<usize>)> {
     let mut order: Vec<usize> = (0..fixes.len()).collect();
     order.sort_by_key(|&i| fixes[i].0.start);
     let mut text = String::new();
@@ -509,7 +535,7 @@ fn plain_reading_twice(chunk: &str, fixes: &[(Range<usize>, &str)]) -> Vec<bool>
     places
         .iter()
         .map(|r| {
-            repeats_beside(
+            plain_sides(
                 &plain_repeat_words(&text[..r.start]),
                 &plain_repeat_words(&text[r.clone()]),
                 &plain_repeat_words(&text[r.end..]),
@@ -543,8 +569,13 @@ fn earlier_problems(case: &Case, earlier: &[Earlier], gated: &Gated) -> Vec<Stri
     all.extend(applied.iter().map(|f| (f.range(), f.replacement())));
     let before = plain_reading_twice(&case.chunk, &alone);
     let now = plain_reading_twice(&case.chunk, &all);
-    for (i, &twice) in now.iter().enumerate() {
-        if twice && !before.get(i).copied().unwrap_or(false) {
+    let none = (Vec::new(), Vec::new());
+    for (i, (starts, ends)) in now.iter().enumerate() {
+        // A side that reads twice must read as it did with the earlier
+        // fixes alone; this call's fixes read none twice.
+        let (was_starts, was_ends) = before.get(i).unwrap_or(&none);
+        let new_side = |now: &Vec<usize>, was: &Vec<usize>| !now.is_empty() && now != was;
+        if new_side(starts, was_starts) || new_side(ends, was_ends) {
             bad.push(format!("{:?} reads twice in {:?}", all[i], gated.text()));
         }
     }
@@ -1039,7 +1070,8 @@ fn the_earlier_cases_reach_refusals_and_fixes_beside_earlier_ones() {
             .iter()
             .map(|e| (e.range.clone(), e.replacement.as_str()))
             .collect();
-        if plain_reading_twice(&case.chunk, &alone).contains(&true) {
+        let sides = plain_reading_twice(&case.chunk, &alone);
+        if sides.iter().any(|(s, e)| !s.is_empty() || !e.is_empty()) {
             past_doubled += gated.applied().count();
         }
     }
