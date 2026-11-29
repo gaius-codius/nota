@@ -3,8 +3,8 @@
 //! 2 diabetes" would make it read "type type 2 diabetes". Neither source of
 //! candidates offers one (the code checks spec, C4 and the hotword diff),
 //! and the gate refuses a fix that reads words twice beside the words
-//! around it once it's placed, after them as well as before
-//! ([`reads_twice`]).
+//! around it once it's placed, after them as well as before,
+//! each side read apart ([`readings`]).
 //!
 //! A replacement that is **wholly** the words before isn't a repeat here:
 //! "furosemide" for "horosemi de" in "furosemide horosemi de" is a term
@@ -51,37 +51,57 @@ pub fn repeats_before(before: &str, replacement: &str) -> bool {
 /// Whether `replacement`'s words start with the last of `before`'s: the
 /// same test as [`repeats_before`], on words already split.
 pub(crate) fn repeats(before: &[String], replacement: &[String]) -> bool {
+    !repeat_lengths(before, replacement).is_empty()
+}
+
+/// How many of `replacement`'s first words are the last of `before`'s, for
+/// each count that is: none for a replacement wholly the words before,
+/// which is a term said twice.
+fn repeat_lengths(before: &[String], replacement: &[String]) -> Vec<usize> {
     // A replacement wholly the words before is a term said twice, even one
     // whose first words are also its last ("alpha beta alpha" after
     // itself, which would otherwise repeat "alpha").
     if before.ends_with(replacement) {
-        return false;
+        return Vec::new();
     }
     // Fewer than all of the replacement's words: one wholly the words
     // before is a term said twice.
     let most = before.len().min(replacement.len().saturating_sub(1));
-    (1..=most).any(|k| before[before.len() - k..] == replacement[..k])
+    (1..=most)
+        .filter(|&k| before[before.len() - k..] == replacement[..k])
+        .collect()
 }
 
-/// Whether `replacement`, between the texts `before` and `after`, reads
-/// words twice: it starts with the last words of `before` and goes on past
-/// them ([`repeats_before`]), or it ends with the first words of `after`
-/// and has words of its own before them.
+/// How a replacement reads words twice beside the text around it, side by
+/// side: the counts of its first words that are the last words before it,
+/// and of its last words that are the first words after it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Readings {
+    /// The counts of its first words the words before it repeat.
+    pub(crate) before: Vec<usize>,
+    /// The counts of its last words the words after it repeat.
+    pub(crate) after: Vec<usize>,
+}
+
+/// How `replacement`, between the texts `before` and `after`, reads words
+/// twice: it starts with the last words of `before` and goes on past them
+/// ([`repeats_before`]), or it ends with the first words of `after` and has
+/// words of its own before them, each counted by how many words.
 ///
 /// The gate's test for a fix in its revised text, where `before` and
 /// `after` are the text on either side with the other fixes in place.
-pub(crate) fn reads_twice(before: &str, replacement: &str, after: &str) -> bool {
+pub(crate) fn readings(before: &str, replacement: &str, after: &str) -> Readings {
     let replacement = words(replacement);
-    if repeats(&words(before), &replacement) {
-        return true;
-    }
     // The mirror of the test before: read backwards, the words after come
     // before the replacement, and its last words are its first.
     let mut after = words(after);
     after.reverse();
-    let mut backwards = replacement;
+    let mut backwards = replacement.clone();
     backwards.reverse();
-    repeats(&after, &backwards)
+    Readings {
+        before: repeat_lengths(&words(before), &replacement),
+        after: repeat_lengths(&after, &backwards),
+    }
 }
 
 /// Whether `replacement` holds a run of words followed at once by the same

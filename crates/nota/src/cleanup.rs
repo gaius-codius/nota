@@ -102,7 +102,7 @@ mod repeats;
 pub(crate) mod sources;
 pub(crate) mod suspects;
 
-use chunk::{Answers, Chunk, Context, Offer};
+use chunk::{Answers, Before, Change, Chunk, Context, Offer};
 use suspects::{Failed, Suspects, probe};
 
 #[cfg(test)]
@@ -676,10 +676,10 @@ fn hotword_offers(chunk: &Chunk, boosted: &str, lookup: &[Offer], diff: &Diff<'_
                     .get(&c.term)
                     .cloned()
                     .unwrap_or(Origin::Learned),
+                inside: c.gate_term().to_owned(),
                 window: c.heard_text,
                 term: c.term,
                 replacement: c.replacement,
-                inside: c.word,
                 found: nota_store::Found::Hotword,
             };
             let offered = lookup
@@ -691,33 +691,51 @@ fn hotword_offers(chunk: &Chunk, boosted: &str, lookup: &[Offer], diff: &Diff<'_
 }
 
 /// What earlier runs hold in each chunk: the candidates proposed already,
-/// and the words no new fix may change.
+/// the words no new fix may change, and the changes applied.
 #[derive(Debug, Default)]
 struct Held {
     /// Each proposal's chunk, offered words, heard span and term.
     proposed: BTreeSet<(ChunkKey, WordSpan, String, String)>,
     /// The words a review or an applied fix holds, by chunk.
     blocked: BTreeMap<ChunkKey, Vec<WordSpan>>,
+    /// The changes applied, by chunk, each once: every fix of a change
+    /// records its words and text.
+    applied: BTreeMap<ChunkKey, Vec<Change>>,
 }
 
 impl Held {
-    /// What `proposals` hold.
+    /// What `proposals` hold. Every applied fix counts as in place, written
+    /// to a revision yet or not (a run stopped before placing): the next
+    /// run's end writes it.
     fn new(proposals: &[Proposal]) -> Self {
         let mut held = Self::default();
         for p in proposals {
             let at = &p.proposed;
             held.proposed
                 .insert((at.chunk, at.offered, at.heard.clone(), at.term.clone()));
-            if p.reviewed() || matches!(p.outcome, Outcome::Applied(_)) {
+            let applied = matches!(p.outcome, Outcome::Applied(_));
+            if p.reviewed() || applied {
                 held.blocked.entry(at.chunk).or_default().push(at.words);
+            }
+            if applied {
+                let changes = held.applied.entry(at.chunk).or_default();
+                if !changes.iter().any(|c| c.words == at.words) {
+                    changes.push(Change {
+                        words: at.words,
+                        text: at.replacement.clone(),
+                    });
+                }
             }
         }
         held
     }
 
-    /// The words held in `chunk`.
-    fn blocked(&self, chunk: ChunkKey) -> &[WordSpan] {
-        self.blocked.get(&chunk).map_or(&[], Vec::as_slice)
+    /// What earlier runs left in `chunk`.
+    fn before(&self, chunk: ChunkKey) -> Before<'_> {
+        Before {
+            blocked: self.blocked.get(&chunk).map_or(&[], Vec::as_slice),
+            applied: self.applied.get(&chunk).map_or(&[], Vec::as_slice),
+        }
     }
 
     /// Whether `offer` in `chunk` is new: not proposed before, and in no
@@ -725,7 +743,11 @@ impl Held {
     fn is_new(&self, chunk: ChunkKey, offer: &Offer) -> bool {
         let key = (chunk, offer.words, offer.window.clone(), offer.term.clone());
         !self.proposed.contains(&key)
-            && !self.blocked(chunk).iter().any(|b| b.overlaps(offer.words))
+            && !self
+                .before(chunk)
+                .blocked
+                .iter()
+                .any(|b| b.overlaps(offer.words))
     }
 }
 
@@ -850,7 +872,7 @@ impl Pass<'_> {
                 offered,
                 asked: &asked,
                 skipped: &skipped,
-                blocked: held.blocked(chunk.key()),
+                before: held.before(chunk.key()),
             };
             match self.ask(&ask, &mut *decider) {
                 Asked::Settled => self.suspects.settled(self.session, chunk.key()),
@@ -990,8 +1012,8 @@ pub(crate) struct Ask<'a> {
     pub(crate) asked: &'a [Offer],
     /// The new ones it skipped, with C1's score on each.
     pub(crate) skipped: &'a [(Offer, Skipped)],
-    /// The words no new fix may change.
-    pub(crate) blocked: &'a [WordSpan],
+    /// What earlier runs left in it.
+    pub(crate) before: Before<'a>,
 }
 
 /// The decider's question for `ask`, or why it can't be asked (a span or
@@ -1073,7 +1095,7 @@ fn proposals(ask: &Ask<'_>, answers: Option<&Answers>, context: &Context) -> Vec
             ask.offered,
             ask.asked,
             answers,
-            ask.blocked,
+            &ask.before,
             context,
         ),
         None => Vec::new(),

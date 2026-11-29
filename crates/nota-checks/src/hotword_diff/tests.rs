@@ -328,3 +328,40 @@ fn boosted_words_after_another_word_are_a_candidate() {
         ["to diabeetus -> type 2 diabetes (type 2 diabetes, type)"]
     );
 }
+
+/// What the gate looks for in each candidate's replacement.
+fn gate_terms(candidates: &[HotwordCandidate]) -> Vec<&str> {
+    candidates.iter().map(HotwordCandidate::gate_term).collect()
+}
+
+/// A term that doubles a word, which the beam brings in whole, is what
+/// the gate looks for, so the gate reads the doubled word as the term's.
+#[test]
+fn a_doubled_term_brought_in_whole_is_the_gate_term() {
+    let got = found("she had may he may he", "she had mahi mahi", &["mahi mahi"]);
+    assert_eq!(
+        changes(&got),
+        ["may he may he -> mahi mahi (mahi mahi, mahi)"]
+    );
+    assert_eq!(gate_terms(&got), ["mahi mahi"]);
+}
+
+/// The gate's letters decide whether the replacement holds the term, so
+/// case and punctuation don't count: "Mahi-Mahi" holds "mahi mahi".
+#[test]
+fn a_term_held_in_other_case_and_punctuation_is_the_gate_term() {
+    let got = found("she had may he may he", "she had Mahi-Mahi", &["mahi mahi"]);
+    assert_eq!(gate_terms(&got), ["mahi mahi"]);
+}
+
+/// A term the beam brings in by one of its words leaves that word as what
+/// the gate looks for: the replacement doesn't hold the whole term.
+#[test]
+fn a_term_brought_in_by_one_word_leaves_that_word_the_gate_term() {
+    let got = found(
+        "he had varycous veins",
+        "he had varicose veins",
+        &["varicose veins"],
+    );
+    assert_eq!(gate_terms(&got), ["varicose"]);
+}

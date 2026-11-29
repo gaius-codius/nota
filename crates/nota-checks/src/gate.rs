@@ -65,6 +65,17 @@
 //!   as reading twice, after [`Rejection::AlreadyChanged`] and with C1's
 //!   score, as the rest of rule 5. Words and holding are
 //!   `repeat::doubles_outside`'s.
+//! - **A chunk may hold fixes an earlier gate call placed** (#322), as a
+//!   chunk an earlier clean-up run changed does: [`gate_changed`] takes
+//!   them in a [`Changed`] chunk, and places each proposal among them as
+//!   among its own call's fixes. So rule 5 reads the text with them in
+//!   place, a fix that would make one read words twice is refused, and a
+//!   proposal whose every match overlaps one is
+//!   [`Rejection::AlreadyChanged`]. An earlier fix that reads words twice
+//!   already, beside another or the chunk's words (a library from before
+//!   rule 5), refuses only a proposal that changes how it reads on a side
+//!   that reads twice, or makes it read twice on the other: each side's
+//!   repeated runs are compared, before and after the proposal.
 //!
 //! What it shares with the bench, which callers should know:
 //! - A word boundary is the edge of the chunk or a character other than an
@@ -86,7 +97,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use crate::repeat::{doubles_outside, reads_twice};
+use crate::repeat::{Readings, doubles_outside, readings};
 use crate::similarity::{Similarity, TooLong, letter_similarity, letters};
 
 /// The least C1 score a proposal needs: the bench's filter, used by every
@@ -121,6 +132,84 @@ pub struct Proposal {
     pub at: Option<Range<usize>>,
 }
 
+/// A fix an earlier gate call placed in a chunk: where, in the chunk's
+/// own text, and the text in place there now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Earlier {
+    /// Where the replaced text is in the chunk, in bytes.
+    pub range: Range<usize>,
+    /// The text in its place.
+    pub replacement: String,
+}
+
+/// A chunk's text and the fixes earlier gate calls placed in it, which
+/// [`gate_changed`] reads as in place. Only [`Changed::new`] makes one, so
+/// holding one shows each fix's range is on the text's characters, inside
+/// it, and clear of the others: the gate can cut the text at them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Changed<'a> {
+    /// The chunk's own text, with none of the fixes in place.
+    text: &'a str,
+    /// The earlier fixes, by where they start.
+    earlier: Vec<Earlier>,
+}
+
+impl<'a> Changed<'a> {
+    /// The chunk `text` with the fixes `earlier` placed in it.
+    ///
+    /// # Errors
+    ///
+    /// [`NotInText`] for the first fix, by where they start, whose range
+    /// is empty or runs backwards, ends past the text, falls inside a
+    /// character, or overlaps the fix before it.
+    pub fn new(text: &'a str, mut earlier: Vec<Earlier>) -> Result<Self, NotInText> {
+        earlier.sort_by_key(|fix| (fix.range.start, fix.range.end));
+        let mut free_from = 0;
+        for fix in &earlier {
+            let Range { start, end } = fix.range;
+            let cut = start < end && text.is_char_boundary(start) && text.is_char_boundary(end);
+            if !cut || start < free_from {
+                return Err(NotInText {
+                    range: fix.range.clone(),
+                });
+            }
+            free_from = end;
+        }
+        Ok(Self { text, earlier })
+    }
+
+    /// The chunk `text` with no earlier fix in it.
+    #[must_use]
+    pub const fn unchanged(text: &'a str) -> Self {
+        Self {
+            text,
+            earlier: Vec::new(),
+        }
+    }
+}
+
+/// An earlier fix whose range can't be placed in its chunk's text: it's
+/// empty or runs backwards, ends past the text, falls inside a character,
+/// or overlaps another earlier fix. Nothing was gated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotInText {
+    /// The fix's range, in bytes.
+    pub range: Range<usize>,
+}
+
+impl std::fmt::Display for NotInText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "an earlier fix at bytes {}..{} can't be cut from the chunk's text: \
+             it's empty, backwards, past the end, inside a character or over another",
+            self.range.start, self.range.end
+        )
+    }
+}
+
+impl std::error::Error for NotInText {}
+
 /// Why the gate refused a proposal, in the order the rules are checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rejection {
@@ -140,7 +229,8 @@ pub enum Rejection {
     WindowElsewhere,
     /// Every rule held, but each match of the span (the one at the
     /// proposal's place, if it names one) overlaps a fix placed before it,
-    /// so there was nothing left to change.
+    /// in this call or an earlier one, so there was nothing left to
+    /// change.
     AlreadyChanged,
     /// It reads words twice (rule 5): its replacement holds runs of words
     /// each followed at once by the same run, and no one term of the
@@ -330,7 +420,7 @@ impl Decision {
 pub struct Gated {
     /// One decision per proposal, in the proposals' order.
     decisions: Vec<Decision>,
-    /// The chunk with every applied fix in place.
+    /// The chunk with every applied fix in place, and any earlier ones.
     text: String,
 }
 
@@ -346,8 +436,9 @@ impl Gated {
         self.decisions.iter().filter_map(Decision::applied)
     }
 
-    /// The chunk with every applied fix in place: a new text, so the one
-    /// the gate was given is unchanged.
+    /// The chunk with every applied fix in place, and the earlier fixes
+    /// [`gate_changed`] was given: a new text, so the one the gate was
+    /// given is unchanged.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
@@ -363,10 +454,33 @@ impl Gated {
 /// place goes there or nowhere.
 #[must_use]
 pub fn gate(chunk: &str, offered: &[Offered], proposals: &[Proposal]) -> Gated {
-    let mut placed = Vec::new();
+    gate_changed(&Changed::unchanged(chunk), offered, proposals)
+}
+
+/// C2 on a chunk earlier gate calls changed: gates each of `proposals` for
+/// `chunk`'s text as [`gate()`] does, with `chunk`'s earlier fixes placed
+/// before the first. Rules 1 to 4 still check each proposal against the
+/// chunk's own text; the earlier fixes change where it may go and the
+/// words it's placed beside (rule 5), as the call's own fixes do.
+#[must_use]
+pub fn gate_changed(chunk: &Changed<'_>, offered: &[Offered], proposals: &[Proposal]) -> Gated {
+    let text = chunk.text;
+    let earlier: Vec<Placed<'_>> = chunk
+        .earlier
+        .iter()
+        .map(|fix| Placed {
+            range: fix.range.clone(),
+            replacement: &fix.replacement,
+        })
+        .collect();
+    // How the earlier fixes read words twice before any proposal, beside
+    // each other or the chunk's own words: none of that is a proposal's
+    // doing.
+    let already = reading_twice(text, &earlier);
+    let mut placed = earlier.clone();
     let decisions: Vec<Decision> = proposals
         .iter()
-        .map(|proposal| decide(chunk, offered, proposal, &mut placed))
+        .map(|proposal| decide(text, offered, proposal, &mut placed, &already))
         .collect();
     let fixes: Vec<Placed<'_>> = decisions
         .iter()
@@ -375,9 +489,13 @@ pub fn gate(chunk: &str, offered: &[Offered], proposals: &[Proposal]) -> Gated {
             range: fix.range.clone(),
             replacement: &fix.replacement,
         })
+        .chain(earlier)
         .collect();
-    let (text, _) = revise(chunk, &fixes);
-    Gated { decisions, text }
+    let (revised, _) = revise(text, &fixes);
+    Gated {
+        decisions,
+        text: revised,
+    }
 }
 
 /// A fix placed in the chunk: where, and the text that replaces it.
@@ -401,12 +519,15 @@ struct Passed<'a> {
 }
 
 /// The decision on `proposal`, placing its fix after the fixes already
-/// `placed` and adding its own.
+/// `placed` (the earlier ones first) and adding its own. `already` says,
+/// for each of the first fixes in `placed`, how it read words twice before
+/// any proposal was placed.
 fn decide<'p>(
     chunk: &str,
     offered: &[Offered],
     proposal: &'p Proposal,
     placed: &mut Vec<Placed<'p>>,
+    already: &[Readings],
 ) -> Decision {
     let passed = match check(chunk, offered, proposal) {
         Ok(passed) => passed,
@@ -425,15 +546,26 @@ fn decide<'p>(
         return Decision::rejected(Rejection::ReadsTwice, Some(passed.similarity));
     }
     // Rule 5: the first of them where, with this fix in place, no fix reads
-    // words twice. The fixes placed before it read none twice among
-    // themselves, so if one does now, this fix is why.
+    // words twice in a way it didn't before any proposal. The fixes this
+    // call placed read none twice, so if one does now, this fix is why. An
+    // earlier fix that already read twice on one side is no reason to
+    // refuse it, unless it changes how that side reads: each side is
+    // compared, so a doubling kept on one side can't hide a new one.
     let fits = |range: &Range<usize>| {
         let mut with = placed.clone();
         with.push(Placed {
             range: range.clone(),
             replacement: &proposal.replacement,
         });
-        !any_reads_twice(chunk, &with)
+        let none = Readings::default();
+        reading_twice(chunk, &with)
+            .iter()
+            .enumerate()
+            .all(|(i, now)| {
+                let was = already.get(i).unwrap_or(&none);
+                let kept = |now: &[usize], was: &[usize]| now.is_empty() || now == was;
+                kept(&now.before, &was.before) && kept(&now.after, &was.after)
+            })
     };
     let Some(range) = free.into_iter().find(fits) else {
         return Decision::rejected(Rejection::ReadsTwice, Some(passed.similarity));
@@ -509,16 +641,13 @@ fn offered_for<'a>(
     offered: &'a [Offered],
     proposal: &Proposal,
 ) -> Result<(&'a Offered, bool), Rejection> {
-    let replacement: Vec<u8> = letters(&proposal.replacement).collect();
     let heard = words(&proposal.heard);
     let mut inside = false;
     // The first that passes rules 3 and 4, kept in case no term holds the
     // replacement's doubled runs.
     let mut first = None;
     for candidate in offered {
-        let term: Vec<u8> = letters(&candidate.term).collect();
-        // An empty term would be inside every replacement.
-        if term.is_empty() || !replacement.windows(term.len()).any(|w| w == term) {
+        if !holds(&proposal.replacement, &candidate.term) {
             continue;
         }
         inside = true;
@@ -540,6 +669,16 @@ fn offered_for<'a>(
     } else {
         Rejection::NotOffered
     })
+}
+
+/// Rule 3's test: whether `term` is inside `replacement`, in C1's letters
+/// (case, spaces and punctuation don't count). A term with no letters or
+/// digits is inside nothing, though in Python an empty string is inside
+/// every replacement.
+pub(crate) fn holds(replacement: &str, term: &str) -> bool {
+    let term: Vec<u8> = letters(term).collect();
+    let replacement: Vec<u8> = letters(replacement).collect();
+    !term.is_empty() && replacement.windows(term.len()).any(|w| w == term)
 }
 
 /// The words of `s` for rule 4: its runs of `a`–`z` and `0`–`9` once each
@@ -638,30 +777,33 @@ fn overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
 }
 
-/// Rule 5: whether, with `fixes` in place in `chunk`, any fix's
-/// replacement reads words twice beside the text around it
-/// ([`reads_twice`]).
-fn any_reads_twice(chunk: &str, fixes: &[Placed<'_>]) -> bool {
+/// Rule 5: for each of `fixes`, in their order, how with them all in place
+/// in `chunk` its replacement reads words twice beside the text around it
+/// ([`readings`]).
+fn reading_twice(chunk: &str, fixes: &[Placed<'_>]) -> Vec<Readings> {
     let (text, ranges) = revise(chunk, fixes);
     ranges
         .iter()
-        .any(|r| reads_twice(&text[..r.start], &text[r.clone()], &text[r.end..]))
+        .map(|r| readings(&text[..r.start], &text[r.clone()], &text[r.end..]))
+        .collect()
 }
 
 /// `chunk` with each of `fixes` in place, a new text, and where each
-/// replacement is in it, by where they start. The fixes' ranges don't
-/// overlap, since the gate placed each clear of the others.
+/// replacement is in it, in the fixes' order. The fixes' ranges don't
+/// overlap: the gate placed each clear of the others and of the earlier
+/// fixes, which [`Changed::new`] checked clear of one another.
 fn revise(chunk: &str, fixes: &[Placed<'_>]) -> (String, Vec<Range<usize>>) {
-    let mut fixes = fixes.to_vec();
-    fixes.sort_by_key(|fix| fix.range.start);
+    let mut order: Vec<usize> = (0..fixes.len()).collect();
+    order.sort_by_key(|&i| (fixes[i].range.start, fixes[i].range.end));
     let mut out = String::with_capacity(chunk.len());
-    let mut ranges = Vec::with_capacity(fixes.len());
+    let mut ranges = vec![0..0; fixes.len()];
     let mut at = 0;
-    for fix in fixes {
+    for i in order {
+        let fix = &fixes[i];
         out.push_str(&chunk[at..fix.range.start]);
         let start = out.len();
         out.push_str(fix.replacement);
-        ranges.push(start..out.len());
+        ranges[i] = start..out.len();
         at = fix.range.end;
     }
     out.push_str(&chunk[at..]);

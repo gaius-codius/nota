@@ -47,7 +47,7 @@ use std::error::Error;
 use std::fmt;
 use std::ops::Range;
 
-use crate::gate::SIMILARITY_MIN;
+use crate::gate::{SIMILARITY_MIN, holds};
 use crate::repeat::repeats_before;
 use crate::similarity::{Block, Region, letter_similarity, longest_match};
 
@@ -116,11 +116,29 @@ pub struct HotwordCandidate {
     /// The listed term the replacement introduces.
     pub term: String,
     /// The listed word of [`HotwordCandidate::term`] that the replacement
-    /// holds, lowercased: what the gate finds inside the replacement, since
-    /// a term of several words ("varicose veins") may come in by one.
+    /// holds, lowercased, since a term of several words ("varicose veins")
+    /// may come in by one. [`HotwordCandidate::gate_term`] says which of
+    /// it and the term the gate looks for.
     pub word: String,
     /// C1 of the heard words against the replacement.
     pub similarity: f64,
+}
+
+impl HotwordCandidate {
+    /// The term the gate should look for inside the replacement (rule 3):
+    /// the whole listed term when the replacement holds it, as the gate
+    /// reads letters, and otherwise the listed word it holds. So a term
+    /// that doubles a word ("beri beri"), brought in whole, lets its own
+    /// doubled word through the gate, and a replacement that doubles a
+    /// word the term doesn't ("type type 2 diabetes") is still refused.
+    #[must_use]
+    pub fn gate_term(&self) -> &str {
+        if holds(&self.replacement, &self.term) {
+            &self.term
+        } else {
+            &self.word
+        }
+    }
 }
 
 /// A chunk had more than [`MAX_WORDS`] words on one side, so it wasn't
