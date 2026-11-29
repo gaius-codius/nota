@@ -105,7 +105,7 @@ exclude_re = [
   "replace promote_current_thread -> bool with false",
   "replace <impl Clock for SystemClock>::suspended -> Duration with Default::default\\(\\)",
   "replace asleep_now -> Duration with Default::default\\(\\)",
-  "nota-core/src/clock\\.rs:200:5: replace monotonic_now -> ",
+  "nota-core/src/clock\\.rs:999:5: replace monotonic_now -> ",
   "nota-recorder/src/fs/real\\.rs:364:5: replace sync_dir -> ",
   "replace EngineSupervisor::shutdown with \\(\\)$",
   "replace Supervisor::next_deadline -> Option<SessionTime> with Some\\(Default::default\\(\\)\\)$",
