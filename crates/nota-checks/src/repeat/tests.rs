@@ -111,3 +111,68 @@ fn a_term_said_twice_that_ends_as_it_starts_does_not_repeat() {
     // After other words that end on its first word, it does.
     assert!(repeats_before("gamma alpha ", "alpha beta alpha"));
 }
+
+/// The beam's doubled "type" isn't in the term "type 2 diabetes": it
+/// doubles outside it, and so does one of two words or a run across a
+/// comma and a change of case.
+#[test]
+fn a_doubled_run_the_term_lacks_doubles_outside_it() {
+    assert!(doubles_outside("type type 2 diabetes", "type 2 diabetes"));
+    assert!(doubles_outside("she has type type", "diabetes"));
+    assert!(doubles_outside("type 2 Type 2 diabetes", "type 2 diabetes"));
+    assert!(doubles_outside("Type, type", "type"));
+}
+
+/// A term that holds the doubled run lets it stand, with words around it;
+/// a replacement with no doubled run never doubles.
+#[test]
+fn a_doubled_run_the_term_holds_does_not_double_outside_it() {
+    assert!(!doubles_outside("beri beri", "beri beri"));
+    assert!(!doubles_outside("wet Beri-beri", "beri beri"));
+    assert!(!doubles_outside("type 2 diabetes", "diabetes"));
+    assert!(!doubles_outside("type to type", "type"));
+    assert!(!doubles_outside("", ""));
+}
+
+/// The term must hold both runs as its words: a run it holds only once,
+/// or only in its letters, isn't held.
+#[test]
+fn a_term_holds_a_doubled_run_only_as_words() {
+    assert!(doubles_outside("beri beri", "beri"));
+    assert!(doubles_outside("beri beri", "beriberi"));
+    // Three times is a doubled run of one word the term holds, and of two
+    // words ("beri beri beri beri" at the start of four) it doesn't.
+    assert!(!doubles_outside("beri beri beri", "beri beri"));
+    assert!(doubles_outside("beri beri beri beri", "beri beri"));
+}
+
+/// A doubled run is found at the replacement's end as well as its start,
+/// after words that only nearly repeat.
+#[test]
+fn a_doubled_run_is_found_anywhere_in_the_replacement() {
+    assert!(doubles_outside("a b a c c", "a"));
+    assert!(doubles_outside("a b c a b c", "a b c"));
+    assert!(!doubles_outside("a b c a b d", "a"));
+}
+
+/// How far the term holds the words from each word: the longest stretch
+/// of its words that starts there.
+#[test]
+fn the_term_holds_the_longest_stretch_from_each_word() {
+    let w = |s: &str| words(s);
+    assert_eq!(
+        held_from(&w("x beri beri y"), &w("wet beri beri")),
+        [0, 2, 1, 0]
+    );
+    assert_eq!(held_from(&w("a b c"), &w("")), [0, 0, 0]);
+    assert_eq!(held_from(&w("a a a"), &w("a a")), [2, 2, 1]);
+}
+
+/// A long term made of one word repeated, as long as the replacement,
+/// holds every doubled run in it.
+#[test]
+fn a_long_doubled_term_is_checked_without_comparing_every_window() {
+    let long = vec!["α"; 3000].join(" ");
+    assert!(!doubles_outside(&long, &long));
+    assert!(doubles_outside(&format!("{long} {long}"), &long));
+}

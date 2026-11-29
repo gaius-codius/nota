@@ -112,12 +112,14 @@ proptest! {
     }
 }
 
-/// How many of 512 of `strategy`'s cases' proposals the pre-check skips,
+/// How many of 1024 of `strategy`'s cases' proposals the pre-check skips,
 /// and how many it keeps that the gate applies.
 fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize) {
     let mut runner = TestRunner::deterministic();
     let (mut skips, mut applied) = (0, 0);
-    for _ in 0..512 {
+    // As the gate's coverage test, 1024 cases: rule 5's inner part (#321)
+    // left 512 one applied fix short.
+    for _ in 0..1024 {
         let case = strategy.new_tree(&mut runner).unwrap().current();
         let gated = gate(&case.chunk, &case.offered, &case.proposals);
         for (proposal, decision) in case.proposals.iter().zip(gated.decisions()) {

@@ -12,10 +12,13 @@
 //!    letters, so case, spaces and punctuation don't count);
 //! 4. that candidate's window shares a word with the heard span;
 //!
-//! and once it's placed, among the fixes placed before it:
+//! and, wherever it goes and once it's placed among the fixes placed
+//! before it:
 //!
-//! 5. the revised text doesn't read words twice beside it, nor beside any
-//!    fix placed before it ([`Rejection::ReadsTwice`]).
+//! 5. the replacement doesn't read words twice inside itself where its
+//!    candidate's term doesn't (wherever it goes), and the revised text
+//!    doesn't read words twice beside it, nor beside any fix placed before
+//!    it ([`Rejection::ReadsTwice`]).
 //!
 //! **Only the gate makes an [`AppliedFix`]:** its fields are private and its
 //! one constructor is in this module, so holding one proves the rules
@@ -53,6 +56,15 @@
 //!   would make any placed fix read so is refused, whichever comes first
 //!   in the chunk, so the fixes it does place never do. A proposal that
 //!   names no place goes at the first free match where none does.
+//! - **So is its inner part** (#321). A replacement that holds a run of
+//!   words followed at once by the same run ("type type 2 diabetes") is
+//!   refused, unless the term of the candidate that let it through holds
+//!   that doubled run itself: real terms double a word ("beri beri"). Of
+//!   the candidates rules 3 and 4 accept, the first whose term holds every
+//!   doubled run is the one that lets it through; with none, it's refused
+//!   as reading twice, after [`Rejection::AlreadyChanged`] and with C1's
+//!   score, as the rest of rule 5. Words and holding are
+//!   `repeat::doubles_outside`'s.
 //!
 //! What it shares with the bench, which callers should know:
 //! - A word boundary is the edge of the chunk or a character other than an
@@ -74,7 +86,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use crate::repeat::reads_twice;
+use crate::repeat::{doubles_outside, reads_twice};
 use crate::similarity::{Similarity, TooLong, letter_similarity, letters};
 
 /// The least C1 score a proposal needs: the bench's filter, used by every
@@ -130,11 +142,13 @@ pub enum Rejection {
     /// proposal's place, if it names one) overlaps a fix placed before it,
     /// so there was nothing left to change.
     AlreadyChanged,
-    /// Placed among the fixes before it, it would make the revised text
-    /// read words twice: its replacement, or a fix placed before it,
-    /// starts with the words just before it and goes on past them, or ends
-    /// with the words just after it and has words of its own before them
-    /// (rule 5).
+    /// It reads words twice (rule 5): its replacement holds runs of words
+    /// each followed at once by the same run, and no one term of the
+    /// candidates that let it through holds every such doubled run; or, placed among the fixes before it, it would
+    /// make the revised text read words twice, since its replacement, or a
+    /// fix placed before it, starts with the words just before it and goes
+    /// on past them, or ends with the words just after it and has words of
+    /// its own before them.
     ReadsTwice,
 }
 
@@ -381,6 +395,9 @@ struct Passed<'a> {
     similarity: Similarity,
     /// The candidate that let it through.
     offered: &'a Offered,
+    /// Whether its replacement doubles words its candidate's term doesn't
+    /// (rule 5's inner part), so it can't be applied.
+    doubles: bool,
 }
 
 /// The decision on `proposal`, placing its fix after the fixes already
@@ -402,6 +419,10 @@ fn decide<'p>(
         .collect();
     if free.is_empty() {
         return Decision::rejected(Rejection::AlreadyChanged, Some(passed.similarity));
+    }
+    // Rule 5 inside the replacement, wherever it goes.
+    if passed.doubles {
+        return Decision::rejected(Rejection::ReadsTwice, Some(passed.similarity));
     }
     // Rule 5: the first of them where, with this fix in place, no fix reads
     // words twice. The fixes placed before it read none twice among
@@ -465,24 +486,35 @@ fn check<'a>(
     if similarity.value() < SIMILARITY_MIN {
         return Err(refused(Rejection::Dissimilar, Some(similarity)));
     }
-    let offered = offered_for(offered, proposal).map_err(|rule| refused(rule, Some(similarity)))?;
+    let (offered, doubles) =
+        offered_for(offered, proposal).map_err(|rule| refused(rule, Some(similarity)))?;
     Ok(Passed {
         similarity,
         offered,
+        doubles,
     })
 }
 
 /// Rules 3 and 4: the first of `offered` whose term is inside the
-/// replacement and whose window shares a word with the heard span.
+/// replacement and whose window shares a word with the heard span, and
+/// whose term holds every doubled run of words in the replacement (rule
+/// 5's inner part); with no such term, the first that passes rules 3 and 4,
+/// and `true` for a replacement that doubles words outside its term.
 ///
 /// # Errors
 ///
 /// [`Rejection::WindowElsewhere`] if a term is inside but no such window
 /// shares a word, and [`Rejection::NotOffered`] if no term is inside.
-fn offered_for<'a>(offered: &'a [Offered], proposal: &Proposal) -> Result<&'a Offered, Rejection> {
+fn offered_for<'a>(
+    offered: &'a [Offered],
+    proposal: &Proposal,
+) -> Result<(&'a Offered, bool), Rejection> {
     let replacement: Vec<u8> = letters(&proposal.replacement).collect();
     let heard = words(&proposal.heard);
     let mut inside = false;
+    // The first that passes rules 3 and 4, kept in case no term holds the
+    // replacement's doubled runs.
+    let mut first = None;
     for candidate in offered {
         let term: Vec<u8> = letters(&candidate.term).collect();
         // An empty term would be inside every replacement.
@@ -490,9 +522,18 @@ fn offered_for<'a>(offered: &'a [Offered], proposal: &Proposal) -> Result<&'a Of
             continue;
         }
         inside = true;
-        if !words(&candidate.window).is_disjoint(&heard) {
-            return Ok(candidate);
+        if words(&candidate.window).is_disjoint(&heard) {
+            continue;
         }
+        // "beri" and "beri beri" may both be offered for "beri beri": the
+        // term that holds its doubled word lets it through.
+        if !doubles_outside(&proposal.replacement, &candidate.term) {
+            return Ok((candidate, false));
+        }
+        first.get_or_insert(candidate);
+    }
+    if let Some(candidate) = first {
+        return Ok((candidate, true));
     }
     Err(if inside {
         Rejection::WindowElsewhere
