@@ -75,15 +75,18 @@ jobs:
       # Every crate in the lock files is classified in clippy-crates.txt, and
       # what it bans is in clippy.toml.
       - run: scripts/check-clippy-bans.sh
-      # Each line-pinned exclusion in .cargo/mutants.toml still matches the
-      # off-Linux function it was written for, and only that. cargo-mutants
-      # lists the mutants without building anything; the version is the
-      # mutation jobs'.
+      # The mutation-pin check's own tests, against a stand-in cargo.
       - run: scripts/check-mutants-pins.test.sh
       - run: rustup toolchain install
+      # Keep this version equal to the mutation jobs' (mutants-shard below,
+      # and mutants.yml): the check matches pins as that version names its
+      # mutants.
       - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
         with:
           tool: cargo-mutants@27.1.0
+      # Each line-pinned exclusion in .cargo/mutants.toml still matches a
+      # mutant, and only mutants in functions built only off Linux.
+      # cargo-mutants lists the mutants without building anything.
       - run: scripts/check-mutants-pins.sh
 
   no-gpl:
