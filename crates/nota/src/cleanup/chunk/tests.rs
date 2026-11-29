@@ -123,7 +123,7 @@ fn a_placed_fix_changes_whole_words() {
         &offers,
         &offers,
         &Answers::Given(vec![yes()]),
-        &[],
+        &Before::NONE,
         &context(),
     );
     assert_eq!(summary(&settled), [(span(1, 2), "amlodipine,", "applied")]);
@@ -137,7 +137,7 @@ fn two_fixes_in_one_word_are_one_change() {
     let c = chunk("a fallow-upp plan", &[]);
     let offers = [offer(&c, "fallow", 0, "follow"), offer(&c, "upp", 0, "up")];
     let answers = Answers::Given(vec![yes(), yes()]);
-    let settled = settle(&c, &offers, &offers, &answers, &[], &context());
+    let settled = settle(&c, &offers, &offers, &answers, &Before::NONE, &context());
     assert_eq!(
         summary(&settled),
         [
@@ -155,7 +155,7 @@ fn a_yes_changes_only_the_occurrence_it_was_offered_at() {
     let c = chunk("dose then dose", &[]);
     let offers = [offer(&c, "dose", 0, "doses"), offer(&c, "dose", 5, "doses")];
     let answers = Answers::Given(vec![no(), yes()]);
-    let settled = settle(&c, &offers, &offers, &answers, &[], &context());
+    let settled = settle(&c, &offers, &offers, &answers, &Before::NONE, &context());
     assert_eq!(
         summary(&settled),
         [
@@ -178,7 +178,7 @@ fn a_yes_is_not_placed_inside_a_hyphenated_word() {
         &offers,
         &offers,
         &Answers::Given(vec![yes()]),
-        &[],
+        &Before::NONE,
         &context(),
     );
     assert_eq!(summary(&settled), [(span(2, 2), "doses", "applied")]);
@@ -201,7 +201,10 @@ fn held_words_leave_another_occurrence_free_to_fix() {
             &offers,
             std::slice::from_ref(asked),
             &Answers::Given(vec![yes()]),
-            &[held],
+            &Before {
+                blocked: &[held],
+                applied: &[],
+            },
             &context(),
         );
         // The yes lands on its own occurrence, which no review holds.
@@ -220,7 +223,10 @@ fn a_fix_on_held_words_is_covered() {
         &offers,
         &offers,
         &Answers::Given(vec![yes()]),
-        &[span(2, 2)],
+        &Before {
+            blocked: &[span(2, 2)],
+            applied: &[],
+        },
         &context(),
     );
     assert_eq!(summary(&settled), [(span(2, 2), "doses", "covered")]);
@@ -237,7 +243,7 @@ fn a_fix_that_changes_nothing_is_rejected() {
         &offers,
         &offers,
         &Answers::Given(vec![yes()]),
-        &[],
+        &Before::NONE,
         &context(),
     );
     assert_eq!(summary(&settled), [(span(1, 1), "Inhale", "unchanged")]);
@@ -253,7 +259,7 @@ fn refusals_noes_and_missing_answers_keep_why() {
         offer(&c, "patients", 0, "patience"),
     ];
     let answers = Answers::Given(vec![yes(), no()]);
-    let settled = settle(&c, &offers, &offers, &answers, &[], &context());
+    let settled = settle(&c, &offers, &offers, &answers, &Before::NONE, &context());
     assert_eq!(
         summary(&settled),
         [
@@ -274,7 +280,7 @@ fn refusals_noes_and_missing_answers_keep_why() {
         &offers,
         &offers,
         &Answers::None("cut short".to_owned()),
-        &[],
+        &Before::NONE,
         &context(),
     );
     assert_eq!(
@@ -290,7 +296,7 @@ fn refusals_noes_and_missing_answers_keep_why() {
         &offers,
         &offers,
         &Answers::GaveUp("no server".to_owned()),
-        &[],
+        &Before::NONE,
         &context(),
     );
     assert_eq!(
@@ -306,7 +312,7 @@ fn refusals_noes_and_missing_answers_keep_why() {
         &offers,
         &offers,
         &Answers::Given(vec![yes()]),
-        &[],
+        &Before::NONE,
         &context(),
     );
     assert_eq!(
@@ -336,7 +342,7 @@ fn a_yes_is_gated_against_every_offer_in_the_chunk() {
         &offered,
         &asked,
         &Answers::Given(vec![yes()]),
-        &[],
+        &Before::NONE,
         &context(),
     );
     assert!(
@@ -365,7 +371,7 @@ fn a_yes_that_reads_a_word_twice_is_refused_as_such() {
         offer(&c, "two diabetes", 0, "type 2 diabetes"),
     ];
     let answers = Answers::Given(vec![yes(), yes()]);
-    let settled = settle(&c, &offers, &offers, &answers, &[], &context());
+    let settled = settle(&c, &offers, &offers, &answers, &Before::NONE, &context());
     assert_eq!(
         summary(&settled),
         [
@@ -384,5 +390,82 @@ fn a_yes_that_reads_a_word_twice_is_refused_as_such() {
         ),
         "{:?}",
         settled[1].decided
+    );
+}
+
+/// A yes beside a change an earlier run applied is gated with that change
+/// in place: one that would read its word twice is refused as such, and
+/// the same yes beside other words is applied.
+#[test]
+fn a_yes_beside_an_earlier_change_is_gated_with_it_in_place() {
+    let settle_beside = |text: &str, earlier: Change| {
+        let c = chunk(text, &[]);
+        let offers = [offer(&c, "two diabetes", 0, "type 2 diabetes")];
+        let before = Before {
+            blocked: &[earlier.words],
+            applied: &[earlier],
+        };
+        let answers = Answers::Given(vec![yes()]);
+        settle(&c, &offers, &offers, &answers, &before, &context())
+    };
+    let type_at = |n| Change {
+        words: span(n, n),
+        text: "type".to_owned(),
+    };
+    let beside = settle_beside("the tyype two diabetes", type_at(1));
+    assert!(
+        matches!(
+            beside[..],
+            [NewProposal {
+                decided: Decided::Refused {
+                    rule: Refusal::ReadsTwice,
+                    ..
+                },
+                ..
+            }]
+        ),
+        "{beside:?}"
+    );
+    let apart = settle_beside("a tyype of two diabetes", type_at(1));
+    assert_eq!(
+        summary(&apart),
+        [(span(3, 4), "type 2 diabetes", "applied")]
+    );
+}
+
+/// Earlier changes that share words can't all be in place, so rule 5 has
+/// no text to read: each yes is refused as reading twice, so nothing is
+/// applied and no card offers it. Earlier runs never make such changes;
+/// it's a guard.
+#[test]
+fn earlier_changes_that_share_words_refuse_every_yes() {
+    let c = chunk("the tyype two diabetes now and amylo diping", &[]);
+    let offers = [offer(&c, "amylo diping", 0, "amlodipine")];
+    let applied = [
+        Change {
+            words: span(1, 2),
+            text: "type 2".to_owned(),
+        },
+        Change {
+            words: span(2, 3),
+            text: "type 2 diabetes".to_owned(),
+        },
+    ];
+    let before = Before {
+        blocked: &[span(1, 3)],
+        applied: &applied,
+    };
+    let answers = Answers::Given(vec![yes()]);
+    let settled = settle(&c, &offers, &offers, &answers, &before, &context());
+    assert_eq!(
+        settled
+            .iter()
+            .map(|p| p.decided.clone())
+            .collect::<Vec<_>>(),
+        [Decided::Refused {
+            yes: None,
+            rule: Refusal::ReadsTwice,
+            similarity: None,
+        }]
     );
 }

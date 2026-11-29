@@ -35,7 +35,7 @@ use nota_core::decide::{Decider, Place};
 use nota_core::{Clock, SampleCount, SampleRate};
 use nota_store::{ChunkKey, Decided, DecidedBy, JobEnd, Refusal, WordSpan};
 
-use crate::cleanup::chunk::{Chunk, Context, Offer};
+use crate::cleanup::chunk::{Before, Chunk, Context, Offer};
 use crate::cleanup::{Ask, Offering, Precheck, Saved, Screen, Settled, settle_chunk, thresholds};
 
 mod command;
@@ -295,7 +295,7 @@ fn run_one(
             offered,
             asked: &asked,
             skipped: &skipped,
-            blocked: &[],
+            before: Before::NONE,
         };
         match settle_chunk(&ask, &mut *engine.decider, stop, &context) {
             Ok(settled) => note(&mut out, chunk, &asked, &skipped, &settled),

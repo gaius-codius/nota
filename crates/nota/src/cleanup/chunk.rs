@@ -18,10 +18,17 @@
 //! text wouldn't change or its words are already reviewed or changed,
 //! which are rejected and logged. Fixes the gate places in the same words
 //! become one change.
+//!
+//! **Earlier runs' fixes are in place** (#322). A chunk an earlier run
+//! changed is gated with that run's applied changes placed already, so a
+//! yes that would read words twice beside one, or make one read words
+//! twice, is refused as reading twice, as beside a fix of the same run.
 
 use std::ops::Range;
 
-use nota_checks::{Decision as GateDecision, Offered, Proposal, Rejection, Skipped, gate};
+use nota_checks::{
+    Changed, Decision as GateDecision, Earlier, Offered, Proposal, Rejection, Skipped, gate_changed,
+};
 use nota_core::LogProb;
 use nota_core::decide::{Answer, Decision as Said, Probability};
 use nota_store::{
@@ -160,8 +167,9 @@ pub(crate) struct Offer {
     /// lookup's; the boosted words, for the diff's.
     pub(crate) replacement: String,
     /// What the gate's offered list holds as the term, which it looks for
-    /// inside a yes's replacement: the term, for the lookup's; the listed
-    /// word the boosted words hold, for the diff's.
+    /// inside a yes's replacement: the term, for the lookup's; for the
+    /// diff's, the term if the boosted words hold it whole, or else the
+    /// listed word they hold ([`nota_checks::HotwordCandidate::gate_term`]).
     pub(crate) inside: String,
     /// How it was found: by the lookup, or by the hotword diff.
     pub(crate) found: Found,
@@ -201,6 +209,35 @@ pub(crate) struct Context {
     pub(crate) decided_by: DecidedBy,
     /// The thresholds in force.
     pub(crate) thresholds: String,
+}
+
+/// A change an earlier run applied in a chunk: its words, and what they
+/// read as now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Change {
+    /// The chunk's words it changed.
+    pub(crate) words: WordSpan,
+    /// What they read as with it in place.
+    pub(crate) text: String,
+}
+
+/// What earlier runs left in a chunk: the words no new fix may change, and
+/// the changes they applied, which the gate reads as in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Before<'a> {
+    /// Words a review or an earlier fix holds.
+    pub(crate) blocked: &'a [WordSpan],
+    /// The changes earlier runs applied, each once and clear of the others.
+    pub(crate) applied: &'a [Change],
+}
+
+impl Before<'_> {
+    /// Nothing left by an earlier run: a chunk no run has changed, or one
+    /// `nota bench` settles on its own.
+    pub(crate) const NONE: Before<'static> = Before {
+        blocked: &[],
+        applied: &[],
+    };
 }
 
 /// The gate's verdict on one yes, as the outcome needs it.
@@ -280,19 +317,20 @@ fn per_candidate(answers: &Answers, n: usize) -> Vec<Result<Said, Decided>> {
 /// Settles a chunk: the outcome of each of `asked` (the candidates put to
 /// the decider, in order), given `answers`. `offered` is every candidate
 /// the lookup offered in the chunk, which the gate checks a yes against;
-/// `blocked` are words a review or an earlier fix holds, which no new fix
-/// may change. Gives one proposal per asked candidate, in order.
+/// `before` is what earlier runs left: words no new fix may change, and
+/// changes the gate reads as in place. Gives one proposal per asked
+/// candidate, in order.
 pub(crate) fn settle(
     chunk: &Chunk,
     offered: &[Offer],
     asked: &[Offer],
     answers: &Answers,
-    blocked: &[WordSpan],
+    before: &Before<'_>,
     context: &Context,
 ) -> Vec<NewProposal> {
     let said = per_candidate(answers, asked.len());
-    let verdicts = gate_yeses(chunk, offered, asked, &said);
-    let fixes = Fixes::new(chunk, &verdicts, blocked);
+    let verdicts = gate_yeses(chunk, offered, asked, &said, before.applied);
+    let fixes = Fixes::new(chunk, &verdicts, before.blocked);
     asked
         .iter()
         .zip(&said)
@@ -331,13 +369,15 @@ pub(crate) fn skipped(
     }
 }
 
-/// The gate's verdict on each yes among `asked`, in order; `None` for a
-/// candidate that isn't a yes.
+/// The gate's verdict on each yes among `asked`, in order, with the
+/// changes `applied` by earlier runs in place; `None` for a candidate that
+/// isn't a yes.
 fn gate_yeses(
     chunk: &Chunk,
     offered: &[Offer],
     asked: &[Offer],
     said: &[Result<Said, Decided>],
+    applied: &[Change],
 ) -> Vec<Option<Verdict>> {
     let yes: Vec<usize> = said
         .iter()
@@ -365,12 +405,40 @@ fn gate_yeses(
         })
         .collect();
     let offered: Vec<Offered> = offered.iter().map(Offer::offered).collect();
-    let gated = gate(chunk.text(), &offered, &proposals);
     let mut verdicts = vec![None; asked.len()];
+    let Some(changed) = changed(chunk, applied) else {
+        // Earlier changes that can't all be in place leave no text to
+        // check rule 5 against, so no yes passes it: each is refused as
+        // reading twice, which also keeps it from being a card that offers
+        // a reading rule 5 never saw. The store keeps only the rule, so
+        // which changes clashed isn't recorded; no run makes such changes.
+        for &i in &yes {
+            verdicts[i] = Some(Verdict::Refused {
+                rule: Refusal::ReadsTwice,
+                similarity: None,
+            });
+        }
+        return verdicts;
+    };
+    let gated = gate_changed(&changed, &offered, &proposals);
     for (&i, decision) in yes.iter().zip(gated.decisions()) {
         verdicts[i] = Some(Verdict::of(decision));
     }
     verdicts
+}
+
+/// `chunk`'s text with the changes `applied` by earlier runs, as the gate
+/// reads it, or `None` if two of them share words: earlier runs never
+/// change words a fix holds, so that's only a guard.
+fn changed<'c>(chunk: &'c Chunk, applied: &[Change]) -> Option<Changed<'c>> {
+    let earlier = applied
+        .iter()
+        .map(|change| Earlier {
+            range: chunk.bytes(change.words),
+            replacement: change.text.clone(),
+        })
+        .collect();
+    Changed::new(chunk.text(), earlier).ok()
 }
 
 /// What a fix the gate placed comes to.
