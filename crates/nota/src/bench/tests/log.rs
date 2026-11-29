@@ -418,15 +418,16 @@ fn every_listed_refusal_is_at_its_place() {
 const REFUSAL_SOURCE: &str = include_str!("../../../../nota-store/src/proposals.rs");
 
 /// The variants of `enum Refusal` in `source`, in the order it declares
-/// them, skipping its doc comments and attributes.
+/// them, skipping its comments and attributes. Each is a unit variant on a
+/// line of its own, as nota-store's are.
 fn declared_refusals(source: &str) -> Vec<&str> {
     let Some((_, after)) = source.split_once("pub enum Refusal {") else {
         return Vec::new();
     };
     let body = after.split_once("\n}").map_or("", |(body, _)| body);
     body.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with("//") && !line.starts_with('#'))
+        .map(|line| line.split_once("//").map_or(line, |(code, _)| code).trim())
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
         .map(|line| line.trim_end_matches(','))
         .collect()
 }
@@ -452,12 +453,12 @@ fn refusals_lists_every_rule_the_store_declares() {
     assert_eq!(listed, declared);
 }
 
-/// The variant reader skips doc comments and attributes, keeps the order,
-/// and stops at the enum's end.
+/// The variant reader skips comments, trailing ones too, and attributes,
+/// keeps the order, and stops at the enum's end.
 #[test]
 fn declared_refusals_reads_only_the_variants() {
     let source = "pub enum Other {\n    No,\n}\n\
-        pub enum Refusal {\n    /// The first.\n    First,\n    #[doc(hidden)]\n    Second,\n}\n\
+        pub enum Refusal {\n    /// The first.\n    First,\n    #[doc(hidden)]\n    Second, // Kept.\n}\n\
         impl Refusal {\n    Third,\n}\n";
     assert_eq!(declared_refusals(source), ["First", "Second"]);
 }

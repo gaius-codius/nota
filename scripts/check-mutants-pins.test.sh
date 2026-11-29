@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # Tests check-mutants-pins.sh on a small workspace, with a stand-in cargo
 # that lists fixed mutants: pins on the off-Linux functions pass, a pin whose
-# line matches nothing fails and names it, and a pin on the Linux twin fails
-# and names the mutant it would exclude.
+# line matches nothing fails and names it, and a pin on a function Linux
+# builds (the twin, one left out only by a feature, one with an off-Linux
+# block in its body) fails and names the mutant it would exclude.
 #
 # Requires: bash, jq, python3 (3.11+).
 set -euo pipefail
 
-check=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-mutants-pins.sh
+check=$(CDPATH='' cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)/check-mutants-pins.sh
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 
-# The workspace: one file with a Linux `now` and an off-Linux twin.
+# The workspace: one file with a Linux `now` and an off-Linux twin, a
+# function left out only by a feature, and a Linux function with an
+# off-Linux block in its body.
 mkdir -p "$dir/ws/.cargo" "$dir/ws/crates/a/src" "$dir/bin"
 cat >"$dir/ws/crates/a/src/lib.rs" <<'EOF'
 //! A fixture.
@@ -27,12 +30,25 @@ fn now() -> u64 {
 fn now() -> u64 {
     2
 }
+
+/// Not the fake's; the fake is `#[cfg(not(unix))]`'s too.
+#[cfg(not(feature = "fake"))]
+fn real() -> u64 {
+    3
+}
+
+/// Linux's, with a part for elsewhere.
+fn mixed() -> u64 {
+    #[cfg(not(target_os = "linux"))]
+    {}
+    4
+}
 EOF
 
 # The stand-in cargo: `cargo mutants --list --json --no-config --re RE`
 # prints the mutants below whose name RE matches, plus a field-deletion
 # mutant that matches nothing, as cargo-mutants 27.1.0 lists whatever --re
-# says.
+# says. `loose` is outside any function, so it has none.
 cat >"$dir/bin/cargo" <<'EOF'
 #!/usr/bin/env python3
 import json, re, sys
@@ -41,10 +57,11 @@ if args[:4] != ["mutants", "--list", "--json", "--no-config"] or args[4] != "--r
     sys.exit(f"stand-in cargo: unexpected arguments {args}")
 def mutant(fn_line, line, fn, genre="FnValue"):
     name = f"crates/a/src/lib.rs:{line}:5: replace {fn} -> u64 with 0"
+    function = None if fn_line is None else {"span": {"start": {"line": fn_line}}}
     return {"file": "crates/a/src/lib.rs", "genre": genre, "name": name,
-            "function": {"span": {"start": {"line": fn_line}}},
-            "span": {"start": {"line": line}}}
-mutants = [mutant(3, 6, "now"), mutant(9, 12, "now")]
+            "function": function, "span": {"start": {"line": line}}}
+mutants = [mutant(3, 6, "now"), mutant(9, 12, "now"), mutant(15, 18, "real"),
+           mutant(21, 25, "mixed"), mutant(None, 27, "loose")]
 listed = [m for m in mutants if re.search(args[5], m["name"])]
 listed.append(mutant(3, 6, "elsewhere", genre="StructField"))
 print(json.dumps(listed))
@@ -81,12 +98,26 @@ expect() {
   done
 }
 
+linux_built="which isn't in a function built only off Linux"
 expect pass "a pin on the off-Linux twin" '"a/src/lib\\.rs:12:5: replace now -> "' \
   "all 1 line-pinned exclusions"
 expect fail "a pin that drifted" '"a/src/lib\\.rs:13:5: replace now -> "' \
   'a/src/lib\.rs:13:5: replace now ->  matches no mutant'
 expect fail "a pin on the Linux twin" '"a/src/lib\\.rs:6:5: replace now -> "' \
-  "matches crates/a/src/lib.rs:6:5: replace now -> u64 with 0, which isn't in a function under #[cfg(not(...))]"
+  "matches crates/a/src/lib.rs:6:5: replace now -> u64 with 0, $linux_built"
+# Its doc comment names an off-Linux cfg, and its own cfg only a feature.
+expect fail "a pin on a function left out only by a feature" '"a/src/lib\\.rs:18:5: replace real -> "' \
+  "matches crates/a/src/lib.rs:18:5: replace real -> u64 with 0, $linux_built"
+# The off-Linux cfg is in the body, after the `fn` line.
+expect fail "a pin below an off-Linux block in a Linux body" '"a/src/lib\\.rs:25:5: replace mixed -> "' \
+  "matches crates/a/src/lib.rs:25:5: replace mixed -> u64 with 0, $linux_built"
+expect fail "a pin on a mutant outside any function" '"a/src/lib\\.rs:27:5: replace loose -> "' \
+  "matches crates/a/src/lib.rs:27:5: replace loose -> u64 with 0, $linux_built"
+# An entry over two lines (a TOML multi-line string and a free-spacing
+# regex) is one pin.
+expect pass "a pin over two lines" '"""(?x) a/src/lib\\.rs:12:5:
+  [ ]replace[ ]now[ ]->[ ]"""' \
+  "all 1 line-pinned exclusions"
 expect pass "a config with no pins" '"replace other -> "' \
   "no line-pinned exclusions"
 

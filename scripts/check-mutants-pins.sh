@@ -8,8 +8,9 @@
 # above it moves, the line no longer matches: the off-Linux mutants come back
 # as missed, which no test on Linux can catch, or the pin lands on the Linux
 # twin and quietly stops its mutants being tested. So each pin must match at
-# least one mutant, and every mutant it matches must be in a function under a
-# `#[cfg(not(...))]`, the off-Linux side.
+# least one mutant, and every mutant it matches must be in a function whose
+# own attributes leave Linux out: `#[cfg(not(unix))]`,
+# `#[cfg(not(target_os = "linux"))]`, or a `not(any(...))` naming either.
 #
 # The matching is cargo-mutants' own (`--re`, the same regex engine and the
 # same mutant names as `exclude_re`), on a listing that builds nothing.
@@ -30,41 +31,45 @@ if [[ ! -r $config ]]; then
   echo "check-mutants-pins: can't read $config" >&2
   exit 2
 fi
-config=$(cd "$(dirname "$config")" && pwd)/$(basename "$config")
-cd "$(dirname "$config")/.."
+config=$(CDPATH='' cd -- "$(dirname "$config")" && pwd)/$(basename "$config")
+CDPATH='' cd -- "$(dirname "$config")/.."
+pins=$(mktemp)
+trap 'rm -f "$pins"' EXIT
 
-# The exclude_re entries that name a line (`file\.rs:LINE:COLUMN:`), one per
-# line, as cargo-mutants reads them: tomllib undoes TOML's escapes.
-if ! pins=$(python3 -I -c '
+# The exclude_re entries that name a line (`file\.rs:LINE:COLUMN:`), each
+# ended by a NUL, since an entry may span lines, as cargo-mutants reads them:
+# tomllib undoes TOML's escapes.
+if ! python3 -I -c '
 import re, sys, tomllib
 with open(sys.argv[1], "rb") as f:
     entries = tomllib.load(f).get("exclude_re", [])
 for entry in entries:
     if re.search(r"rs:[0-9]+:[0-9]+:", entry):
-        print(entry)
-' "$config"); then
+        sys.stdout.write(entry + "\0")
+' "$config" >"$pins"; then
   echo "check-mutants-pins: $config isn't a cargo-mutants config" >&2
   exit 2
 fi
-if [[ -z $pins ]]; then
+if [[ ! -s $pins ]]; then
   echo "check-mutants-pins: no line-pinned exclusions in $config"
   exit 0
 fi
 
 # off_linux FILE FN_START LINE: whether the function that starts at FN_START
-# (its first attribute or doc line) and holds LINE carries a
-# `#[cfg(not(...))]`, among the lines before its `fn`.
+# (its first doc or attribute line) and holds LINE has an attribute that
+# leaves Linux out, among the lines before its `fn`. A cfg inside its body,
+# a negated feature, or a cfg named in a doc comment doesn't count.
 off_linux() {
   awk -v from="$2" -v to="$3" '
     NR < from || NR > to { next }
     /^[[:space:]]*(pub(\([^)]*\))?[[:space:]]+)?(const[[:space:]]+)?fn[[:space:]]/ { exit }
-    /#\[cfg\(not\(/ { found = 1; exit }
+    /^[[:space:]]*#\[cfg\(not\((any\(.*)?(unix[,)]|target_os = "linux")/ { found = 1; exit }
     END { exit !found }' "$1"
 }
 
 bad=0
 count=0
-while IFS= read -r pin; do
+while IFS= read -r -d '' pin; do
   count=$((count + 1))
   if ! listed=$(cargo mutants --list --json --no-config --re "$pin"); then
     echo "check-mutants-pins: cargo mutants couldn't list the mutants for $pin" >&2
@@ -84,12 +89,13 @@ while IFS= read -r pin; do
     continue
   fi
   while IFS=$'\t' read -r file start line name; do
-    if ! off_linux "$file" "$start" "$line"; then
-      echo "check-mutants-pins: $pin matches $name, which isn't in a function under #[cfg(not(...))], so it excludes a mutant Linux builds" >&2
+    # A mutant outside any function has no start line (jq's null).
+    if ! [[ $start =~ ^[0-9]+$ ]] || ! off_linux "$file" "$start" "$line"; then
+      echo "check-mutants-pins: $pin matches $name, which isn't in a function built only off Linux, so it excludes a mutant Linux builds" >&2
       bad=1
     fi
   done <<<"$rows"
-done <<<"$pins"
+done <"$pins"
 
 if [[ $bad -ne 0 ]]; then
   exit 1
