@@ -1566,6 +1566,31 @@ fn a_later_yes_beside_other_words_than_an_earlier_fix_is_applied() {
     assert_eq!(fixture.shown(), ["a type of type 2 diabetes"]);
 }
 
+/// Every fix of one change records its words and text, so earlier runs'
+/// changes are held once each: the gate gets each change once, which it
+/// could not take twice (two changes on the same words overlap).
+#[test]
+fn a_change_of_two_fixes_is_held_once() {
+    let fixture = Fixture::new("held-once", &[AMLODIPINE], &["amlodipine"]);
+    run_saying_yes(&fixture, "amylo diping", "amlodipine");
+    let proposals = fixture.proposals();
+    let [fix] = &proposals[..] else {
+        panic!("{proposals:?}")
+    };
+    // A second fix of the same change, as two fixes sharing a word store.
+    let both = [fix.clone(), fix.clone()];
+    let held = Held::new(&both);
+    let before = held.before(fix.proposed.chunk);
+    assert_eq!(
+        before.applied,
+        [Change {
+            words: fix.proposed.words,
+            text: "amlodipine".to_owned(),
+        }]
+    );
+    assert_eq!(before.blocked, [fix.proposed.words, fix.proposed.words]);
+}
+
 /// Acceptance (#326): the hotword diff's offer of a listed term that
 /// doubles a word, which the beam's words hold whole, is applied on a
 /// yes: the gate looks for the whole term, which holds the doubled word.
