@@ -14,12 +14,13 @@
 //! logged (a candidate the similarity pre-check skipped among them), or
 //! to be ranked (a yes the gate refused). The run's end
 //! ([`Store::place_proposals`]) places those as "to check" cards or as
-//! over the cap (ranked past it, or on words an applied fix changed), and
+//! over the cap (ranked past it, or left out by an applied fix), and
 //! writes the applied ones' changes as one new revision, all in one
 //! transaction, so a run killed before it leaves its proposals to be
 //! placed by the next. **A card moves once more** if a later run's end
-//! finds a fix applied over its words before the user reviewed it: it is
-//! superseded by the fix ([`Outcome::Superseded`]). A review, by the user,
+//! finds a fix applied over its words, or finds its reading would read
+//! words twice with the applied fixes in place, before the user reviewed
+//! it: it is superseded ([`Outcome::Superseded`]). A review, by the user,
 //! is set once ([`Store::review_proposal`]). The schema's triggers
 //! (versions 12 and 13, made again by 14, 16 and 17) refuse anything
 //! else.
@@ -290,13 +291,15 @@ pub enum Outcome {
     /// A "to check" card.
     Card,
     /// A yes the gate refused that isn't a card: it ranked past the card
-    /// cap, or is on words an applied fix changed. Logged.
+    /// cap, an applied fix changed its words, or its reading would read
+    /// words twice with the applied fixes in place. Logged.
     OverCap,
     /// A card the user hadn't reviewed when a run's end found a fix applied
-    /// over its words (in practice by a later run; any applied fix
-    /// counts): it asks about text that no longer reads that way, so it is
-    /// no longer shown as a card and takes no place under the cap. Kept,
-    /// and listed with the rest.
+    /// over its words, or found that its reading would read words twice
+    /// with the applied fixes in place (in practice a later run's fix; any
+    /// applied fix counts): it asks about text that no longer reads that
+    /// way, so it is no longer shown as a card and takes no place under the
+    /// cap. Kept, and listed with the rest.
     Superseded,
 }
 
@@ -347,10 +350,11 @@ pub struct Placing {
     /// Yeses the gate refused that become cards.
     pub cards: Vec<ProposalId>,
     /// Yeses the gate refused that aren't cards: ranked past the cap, or
-    /// on words an applied fix changed.
+    /// left out by the applied fixes.
     pub over_cap: Vec<ProposalId>,
-    /// Cards, not reviewed, that a fix applied over their words
-    /// supersedes.
+    /// Cards, not reviewed, that are superseded: a fix was applied over
+    /// their words, or their reading would read words twice with the
+    /// applied fixes in place.
     pub superseded: Vec<ProposalId>,
     /// The changes the applied proposals make, none sharing a word.
     pub changes: Vec<Change>,

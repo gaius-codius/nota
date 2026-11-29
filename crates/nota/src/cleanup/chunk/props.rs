@@ -143,7 +143,7 @@ proptest! {
     fn every_candidate_ends_in_exactly_one_outcome(
         (chunk, offered, asked, answers, blocked) in any_case()
     ) {
-        let before = Before { blocked: &blocked, applied: &[] };
+        let before = Before { blocked: &blocked, ..Before::NONE };
         let settled = settle(&chunk, &offered, &asked, &answers, &before, &context());
         prop_assert_eq!(settled.len(), asked.len());
         let said = per_candidate(&answers, asked.len());

@@ -23,7 +23,17 @@
 //! changed is gated with that run's applied changes placed already, so a
 //! yes that would read words twice beside one, or make one read words
 //! twice, is refused as reading twice, as beside a fix of the same run.
+//!
+//! **So are the chunks beside it** (#331). The gate reads a chunk between
+//! the chunks just before and after it in session order (the chunks with
+//! words, whatever their track, as the revision shows them), each with the
+//! changes applied in it so far, by this run or an earlier one. So a yes
+//! of "type 2 diabetes" opening a chunk, after a chunk that ends in
+//! "type", is refused as reading twice, and so is a yes that would make a
+//! fix just across the edge read twice. A chunk whose neighbour's changes
+//! clash is refused the same way as one whose own do.
 
+use std::collections::BTreeMap;
 use std::ops::Range;
 
 use nota_checks::{
@@ -221,22 +231,73 @@ pub(crate) struct Change {
     pub(crate) text: String,
 }
 
-/// What earlier runs left in a chunk: the words no new fix may change, and
-/// the changes they applied, which the gate reads as in place.
+/// The changes applied in a session's chunks, by chunk, each once: every
+/// fix of a change records its words and text.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Applied(BTreeMap<ChunkKey, Vec<Change>>);
+
+impl Applied {
+    /// Notes the change to `words` of `chunk`, reading `text`, unless a
+    /// change to those words is noted already.
+    pub(crate) fn add(&mut self, chunk: ChunkKey, words: WordSpan, text: &str) {
+        let changes = self.0.entry(chunk).or_default();
+        if !changes.iter().any(|c| c.words == words) {
+            changes.push(Change {
+                words,
+                text: text.to_owned(),
+            });
+        }
+    }
+
+    /// The changes applied in `chunk`.
+    pub(crate) fn of(&self, chunk: ChunkKey) -> &[Change] {
+        self.0.get(&chunk).map_or(&[], Vec::as_slice)
+    }
+
+    /// `chunk`, if there is one, with the changes applied in it, as a
+    /// neighbour the gate reads.
+    pub(crate) fn beside<'a>(&'a self, chunk: Option<&'a Chunk>) -> Option<Neighbour<'a>> {
+        chunk.map(|chunk| Neighbour {
+            chunk,
+            applied: self.of(chunk.key()),
+        })
+    }
+}
+
+/// A chunk read just before or after the one gated, with the changes
+/// applied in it, by this run or an earlier one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Neighbour<'a> {
+    /// The chunk.
+    pub(crate) chunk: &'a Chunk,
+    /// The changes applied in it, each once and clear of the others.
+    pub(crate) applied: &'a [Change],
+}
+
+/// What's settled in and around a chunk before it is gated: the words no
+/// new fix may change, the changes applied in it, and the chunks beside
+/// it, all of which the gate reads as in place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Before<'a> {
     /// Words a review or an earlier fix holds.
     pub(crate) blocked: &'a [WordSpan],
-    /// The changes earlier runs applied, each once and clear of the others.
+    /// The changes applied in it so far, each once and clear of the
+    /// others.
     pub(crate) applied: &'a [Change],
+    /// The chunk just before it in session order, if any.
+    pub(crate) previous: Option<Neighbour<'a>>,
+    /// The chunk just after it in session order, if any.
+    pub(crate) next: Option<Neighbour<'a>>,
 }
 
 impl Before<'_> {
-    /// Nothing left by an earlier run: a chunk no run has changed, or one
-    /// `nota bench` settles on its own.
+    /// Nothing settled in or around a chunk: a chunk no run has changed,
+    /// read alone, as `nota bench` settles each.
     pub(crate) const NONE: Before<'static> = Before {
         blocked: &[],
         applied: &[],
+        previous: None,
+        next: None,
     };
 }
 
@@ -317,8 +378,9 @@ fn per_candidate(answers: &Answers, n: usize) -> Vec<Result<Said, Decided>> {
 /// Settles a chunk: the outcome of each of `asked` (the candidates put to
 /// the decider, in order), given `answers`. `offered` is every candidate
 /// the lookup offered in the chunk, which the gate checks a yes against;
-/// `before` is what earlier runs left: words no new fix may change, and
-/// changes the gate reads as in place. Gives one proposal per asked
+/// `before` is what's settled in and around it: words no new fix may
+/// change, and the changes in it and in the chunks beside it, which the
+/// gate reads as in place. Gives one proposal per asked
 /// candidate, in order.
 pub(crate) fn settle(
     chunk: &Chunk,
@@ -329,7 +391,7 @@ pub(crate) fn settle(
     context: &Context,
 ) -> Vec<NewProposal> {
     let said = per_candidate(answers, asked.len());
-    let verdicts = gate_yeses(chunk, offered, asked, &said, before.applied);
+    let verdicts = gate_yeses(chunk, offered, asked, &said, before);
     let fixes = Fixes::new(chunk, &verdicts, before.blocked);
     asked
         .iter()
@@ -370,14 +432,14 @@ pub(crate) fn skipped(
 }
 
 /// The gate's verdict on each yes among `asked`, in order, with the
-/// changes `applied` by earlier runs in place; `None` for a candidate that
-/// isn't a yes.
+/// changes applied in the chunk and its neighbours (`before`) in place;
+/// `None` for a candidate that isn't a yes.
 fn gate_yeses(
     chunk: &Chunk,
     offered: &[Offer],
     asked: &[Offer],
     said: &[Result<Said, Decided>],
-    applied: &[Change],
+    before: &Before<'_>,
 ) -> Vec<Option<Verdict>> {
     let yes: Vec<usize> = said
         .iter()
@@ -406,12 +468,13 @@ fn gate_yeses(
         .collect();
     let offered: Vec<Offered> = offered.iter().map(Offer::offered).collect();
     let mut verdicts = vec![None; asked.len()];
-    let Some(changed) = changed(chunk, applied) else {
-        // Earlier changes that can't all be in place leave no text to
-        // check rule 5 against, so no yes passes it: each is refused as
-        // reading twice, which also keeps it from being a card that offers
-        // a reading rule 5 never saw. The store keeps only the rule, so
-        // which changes clashed isn't recorded; no run makes such changes.
+    let Some(changed) = changed(chunk, before) else {
+        // Changes that can't all be in place, in the chunk or a neighbour,
+        // leave no text to check rule 5 against, so no yes passes it: each
+        // is refused as reading twice, which also keeps it from being a
+        // card that offers a reading rule 5 never saw. The store keeps
+        // only the rule, so which changes clashed isn't recorded; no run
+        // makes such changes.
         for &i in &yes {
             verdicts[i] = Some(Verdict::Refused {
                 rule: Refusal::ReadsTwice,
@@ -427,10 +490,22 @@ fn gate_yeses(
     verdicts
 }
 
-/// `chunk`'s text with the changes `applied` by earlier runs, as the gate
-/// reads it, or `None` if two of them share words: earlier runs never
-/// change words a fix holds, so that's only a guard.
-fn changed<'c>(chunk: &'c Chunk, applied: &[Change]) -> Option<Changed<'c>> {
+/// `chunk`'s text with the changes applied in it, read between its
+/// neighbours with theirs, as the gate reads it (`before`), or `None` if
+/// two changes in one of the three share words: runs never change words a
+/// fix holds, so that's only a guard.
+pub(crate) fn changed<'c>(chunk: &'c Chunk, before: &Before<'c>) -> Option<Changed<'c>> {
+    let side = |n: Option<Neighbour<'c>>| match n {
+        Some(n) => alone(n.chunk, n.applied).map(Some),
+        None => Some(None),
+    };
+    let (previous, next) = (side(before.previous)?, side(before.next)?);
+    Some(alone(chunk, before.applied)?.between(previous.as_ref(), next.as_ref()))
+}
+
+/// `chunk`'s text with the changes `applied` in it, read alone, or `None`
+/// if two of them share words.
+fn alone<'c>(chunk: &'c Chunk, applied: &[Change]) -> Option<Changed<'c>> {
     let earlier = applied
         .iter()
         .map(|change| Earlier {

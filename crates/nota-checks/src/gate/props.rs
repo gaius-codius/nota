@@ -23,6 +23,10 @@
 //!   and applied fixes' ranges replaced, no applied fix reads words twice
 //!   in it, and no earlier fix reads words twice on a side there in a way
 //!   it didn't with the earlier fixes alone;
+//! - read between the chunks before and after it ([`Changed::between`]),
+//!   each with fixes of its own, no applied fix reads words twice on the
+//!   line of the three joined by spaces, and no fix there reads words
+//!   twice on a side in a way it didn't with the earlier fixes alone;
 //! - a [`Changed`] chunk takes exactly the earlier fixes whose ranges are
 //!   on the text's characters, not empty, and clear of one another, and
 //!   no input panics.
@@ -567,17 +571,8 @@ fn earlier_problems(case: &Case, earlier: &[Earlier], gated: &Gated) -> Vec<Stri
         .collect();
     let mut all = alone.clone();
     all.extend(applied.iter().map(|f| (f.range(), f.replacement())));
-    let before = plain_reading_twice(&case.chunk, &alone);
-    let now = plain_reading_twice(&case.chunk, &all);
-    let none = (Vec::new(), Vec::new());
-    for (i, (starts, ends)) in now.iter().enumerate() {
-        // A side that reads twice must read as it did with the earlier
-        // fixes alone; this call's fixes read none twice.
-        let (was_starts, was_ends) = before.get(i).unwrap_or(&none);
-        let new_side = |now: &Vec<usize>, was: &Vec<usize>| !now.is_empty() && now != was;
-        if new_side(starts, was_starts) || new_side(ends, was_ends) {
-            bad.push(format!("{:?} reads twice in {:?}", all[i], gated.text()));
-        }
+    for i in newly_reading_twice(&case.chunk, &alone, &all) {
+        bad.push(format!("{:?} reads twice in {:?}", all[i], gated.text()));
     }
     let mut expected = String::new();
     let mut sorted = all.clone();
@@ -591,6 +586,93 @@ fn earlier_problems(case: &Case, earlier: &[Earlier], gated: &Gated) -> Vec<Stri
     expected.push_str(&case.chunk[at..]);
     if gated.text() != expected {
         bad.push(format!("text {:?}, expected {expected:?}", gated.text()));
+    }
+    bad
+}
+
+/// Which of `all` (fixes in `text`, `alone` first) read words twice on a
+/// side, with them all in place, in a way they didn't with `alone`, read
+/// the plain way: a side that reads twice must read as it did with
+/// `alone`, and the fixes after them read none twice.
+fn newly_reading_twice(
+    text: &str,
+    alone: &[(Range<usize>, &str)],
+    all: &[(Range<usize>, &str)],
+) -> Vec<usize> {
+    let before = plain_reading_twice(text, alone);
+    let now = plain_reading_twice(text, all);
+    let none = (Vec::new(), Vec::new());
+    let new_side = |now: &Vec<usize>, was: &Vec<usize>| !now.is_empty() && now != was;
+    now.iter()
+        .enumerate()
+        .filter(|(i, (starts, ends))| {
+            let (was_starts, was_ends) = before.get(*i).unwrap_or(&none);
+            new_side(starts, was_starts) || new_side(ends, was_ends)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// A chunk beside the one gated: its text and the fixes in it.
+type Beside = (String, Vec<Earlier>);
+
+/// A case read between neighbours (#331): a chunk with earlier fixes, as
+/// in [`any_earlier_case`], and two more such chunks' texts and fixes, one
+/// before it and one after, either of which may be missing.
+fn any_beside_case() -> impl Strategy<Value = (Case, Vec<Earlier>, Option<Beside>, Option<Beside>)>
+{
+    let side = || prop::option::weighted(0.9, any_earlier_case().prop_map(|(c, e)| (c.chunk, e)));
+    (any_earlier_case(), side(), side())
+        .prop_map(|((case, earlier), before, after)| (case, earlier, before, after))
+}
+
+/// The problems with `gated` as the gate's answer to `case`, with
+/// `earlier` fixes in place, read between `before` and `after`: those of
+/// [`earlier_problems`] but for reading twice, which is read on the line
+/// of the three chunks joined by single spaces, each fix moved to its
+/// place there.
+fn beside_problems(
+    case: &Case,
+    earlier: &[Earlier],
+    before: Option<&Beside>,
+    after: Option<&Beside>,
+    gated: &Gated,
+) -> Vec<String> {
+    let mut bad: Vec<String> = earlier_problems(case, earlier, gated)
+        .into_iter()
+        .filter(|p| !p.contains(" reads twice in "))
+        .collect();
+    // Each chunk's fixes, moved by where its text starts on the line.
+    let mut line = String::new();
+    let mut alone: Vec<(Range<usize>, &str)> = Vec::new();
+    let mut offset = 0;
+    let chunks = [before, Some(&(case.chunk.clone(), earlier.to_vec())), after];
+    for (n, (text, fixes)) in chunks
+        .iter()
+        .enumerate()
+        .filter_map(|(n, c)| Some((n, (*c)?)))
+    {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        let at = line.len();
+        if n == 1 {
+            offset = at;
+        }
+        line.push_str(text);
+        alone.extend(
+            fixes
+                .iter()
+                .map(|e| (e.range.start + at..e.range.end + at, e.replacement.as_str())),
+        );
+    }
+    let mut all = alone.clone();
+    all.extend(gated.applied().map(|f| {
+        let r = f.range();
+        (r.start + offset..r.end + offset, f.replacement())
+    }));
+    for i in newly_reading_twice(&line, &alone, &all) {
+        bad.push(format!("{:?} reads twice in {line:?}", all[i]));
     }
     bad
 }
@@ -855,6 +937,26 @@ proptest! {
         prop_assert_eq!(earlier_problems(&case, &earlier, &gated), Vec::<String>::new());
     }
 
+    /// Read between the chunks before and after it, each with fixes of its
+    /// own, the contract holds across the edges: no applied fix reads
+    /// words twice on the line of the three, or makes a fix there read
+    /// words twice that didn't.
+    #[test]
+    fn the_gate_keeps_its_contract_between_neighbours(
+        (case, earlier, before, after) in any_beside_case(),
+    ) {
+        let b = before.as_ref().map(|(text, fixes)| Changed::new(text, fixes.clone()).unwrap());
+        let a = after.as_ref().map(|(text, fixes)| Changed::new(text, fixes.clone()).unwrap());
+        let chunk = Changed::new(&case.chunk, earlier.clone())
+            .unwrap()
+            .between(b.as_ref(), a.as_ref());
+        let gated = gate_changed(&chunk, &case.offered, &case.proposals);
+        prop_assert_eq!(
+            beside_problems(&case, &earlier, before.as_ref(), after.as_ref(), &gated),
+            Vec::<String>::new()
+        );
+    }
+
     /// A changed chunk takes earlier fixes of any range exactly when they
     /// can be cut from its text, and gating it then never panics.
     #[test]
@@ -1080,4 +1182,60 @@ fn the_earlier_cases_reach_refusals_and_fixes_beside_earlier_ones() {
     assert!(beside >= 15, "{beside} applied beside an earlier fix"); // check-bound
     let past = past_doubled;
     assert!(past >= 4, "{past} applied past doubled ones"); // check-bound
+}
+
+/// The neighbour cases refuse proposals for reading twice across each
+/// edge that would be applied without the neighbours, and apply fixes at
+/// an edge beside other words, so their property isn't passing on cases
+/// where a neighbour, before or after, never matters.
+#[test]
+fn the_neighbour_cases_reach_refusals_and_fixes_at_the_edges() {
+    let mut runner = TestRunner::deterministic();
+    let (mut before_refused, mut after_refused, mut at_edge) = (0, 0, 0);
+    // Refused for reading twice with `with`, applied alone: a neighbour
+    // is why.
+    let refused_for = |with: &Gated, plain: &Gated| {
+        with.decisions()
+            .iter()
+            .zip(plain.decisions())
+            .filter(|(d, p)| d.rejection() == Some(Rejection::ReadsTwice) && p.applied().is_some())
+            .count()
+    };
+    for _ in 0..512 {
+        let (case, earlier, before, after) =
+            any_beside_case().new_tree(&mut runner).unwrap().current();
+        let b = before
+            .as_ref()
+            .map(|(text, fixes)| Changed::new(text, fixes.clone()).unwrap());
+        let a = after
+            .as_ref()
+            .map(|(text, fixes)| Changed::new(text, fixes.clone()).unwrap());
+        let alone = Changed::new(&case.chunk, earlier.clone()).unwrap();
+        let gate_with = |b: Option<&Changed<'_>>, a: Option<&Changed<'_>>| {
+            gate_changed(&alone.clone().between(b, a), &case.offered, &case.proposals)
+        };
+        let plain = gate_changed(&alone, &case.offered, &case.proposals);
+        before_refused += refused_for(&gate_with(b.as_ref(), None), &plain);
+        after_refused += refused_for(&gate_with(None, a.as_ref()), &plain);
+        // Applied at the chunk's first or last byte, with a neighbour
+        // across that edge.
+        at_edge += gate_with(b.as_ref(), a.as_ref())
+            .applied()
+            .filter(|f| {
+                let r = f.range();
+                (r.start == 0 && b.is_some()) || (r.end == case.chunk.len() && a.is_some())
+            })
+            .count();
+    }
+    // 5 refused for the chunk before, 7 for the one after and 89 at an
+    // edge with this seed.
+    assert!(
+        before_refused >= 3,
+        "{before_refused} refused for the chunk before"
+    ); // check-bound
+    assert!(
+        after_refused >= 4,
+        "{after_refused} refused for the chunk after"
+    ); // check-bound
+    assert!(at_edge >= 60, "{at_edge} applied at an edge"); // check-bound
 }
