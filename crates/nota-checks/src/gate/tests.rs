@@ -1025,3 +1025,154 @@ fn a_proposal_that_keeps_an_earlier_doubling_as_it_reads_is_applied() {
     assert_eq!(rejections(&gated), [None]);
     assert_eq!(gated.text(), "the Type type 2 diabetes");
 }
+
+/// `chunk`, with no fix in it, read after the chunk `before` and with
+/// nothing after it.
+fn after_chunk<'c>(chunk: &'c str, before: &'c Changed<'c>) -> Changed<'c> {
+    Changed::unchanged(chunk).between(Some(before), None)
+}
+
+/// A proposal at the start of a chunk whose replacement starts with the
+/// last word of the chunk before it reads that word twice across the
+/// edge ("type type 2 diabetes"), so rule 5 refuses it, with its score.
+#[test]
+fn a_fix_that_repeats_the_last_word_of_the_chunk_before_reads_twice() {
+    let before = Changed::unchanged("She has type");
+    let gated = gate_changed(
+        &after_chunk("two diabetes daily", &before),
+        &diabetes(),
+        &[propose("two diabetes", "type 2 diabetes")],
+    );
+    let similarity = score("two diabetes", "type 2 diabetes");
+    assert_eq!(
+        gated.decisions(),
+        [Decision::rejected(Rejection::ReadsTwice, Some(similarity))]
+    );
+    // The revised text is the chunk's own: the neighbour isn't in it.
+    assert_eq!(gated.text(), "two diabetes daily");
+}
+
+/// The chunk before is read with its fixes in place: a fix to "type" at
+/// its end refuses a proposal that would repeat it.
+#[test]
+fn a_fix_that_repeats_a_fix_at_the_end_of_the_chunk_before_reads_twice() {
+    let before = changed("She has tyype", &[("tyype", "type")]);
+    let gated = gate_changed(
+        &after_chunk("two diabetes daily", &before),
+        &diabetes(),
+        &[propose("two diabetes", "type 2 diabetes")],
+    );
+    assert_eq!(rejections(&gated), [Some(Rejection::ReadsTwice)]);
+}
+
+/// The same proposal after other words in the chunk before is applied.
+#[test]
+fn a_fix_after_other_words_in_the_chunk_before_is_applied() {
+    let before = Changed::unchanged("She has a");
+    let gated = gate_changed(
+        &after_chunk("two diabetes daily", &before),
+        &diabetes(),
+        &[propose("two diabetes", "type 2 diabetes")],
+    );
+    assert_eq!(rejections(&gated), [None]);
+    assert_eq!(gated.text(), "type 2 diabetes daily");
+}
+
+/// A proposal at the end of a chunk whose replacement ends with the first
+/// word of the chunk after it, with words of its own before it, reads
+/// that word twice across the edge.
+#[test]
+fn a_fix_that_repeats_the_first_word_of_the_chunk_after_reads_twice() {
+    let after = Changed::unchanged("diabetes daily");
+    let chunk = Changed::unchanged("She has two diabetes").between(None, Some(&after));
+    let gated = gate_changed(
+        &chunk,
+        &diabetes(),
+        &[propose("two diabetes", "type 2 diabetes")],
+    );
+    assert_eq!(rejections(&gated), [Some(Rejection::ReadsTwice)]);
+}
+
+/// A proposal that alone is a term said twice, but would make a fix at
+/// the start of the chunk after it start with the word before it, is
+/// refused: the neighbour's fix is read again with it in place.
+#[test]
+fn a_fix_that_makes_a_fix_in_the_chunk_after_repeat_reads_twice() {
+    let after = changed("two diabetes daily", &[("two diabetes", "type 2 diabetes")]);
+    let chunk = Changed::unchanged("She has tyype").between(None, Some(&after));
+    let gated = gate_changed(&chunk, &diabetes(), &[propose("tyype", "type")]);
+    assert_eq!(rejections(&gated), [Some(Rejection::ReadsTwice)]);
+    assert_eq!(gated.text(), "She has tyype");
+}
+
+/// With a word between it and the neighbour's fix, the same proposal is
+/// applied.
+#[test]
+fn a_fix_apart_from_a_fix_in_the_chunk_after_is_applied() {
+    let after = changed("of two diabetes", &[("two diabetes", "type 2 diabetes")]);
+    let chunk = Changed::unchanged("She has a tyype").between(None, Some(&after));
+    let gated = gate_changed(&chunk, &diabetes(), &[propose("tyype", "type")]);
+    assert_eq!(rejections(&gated), [None]);
+    assert_eq!(gated.text(), "She has a type");
+}
+
+/// The neighbours are read only by rule 5: a span that is only in the
+/// chunk before isn't found, and one in both is placed in the chunk's own
+/// text, at its own bytes.
+#[test]
+fn a_neighbours_words_are_not_searched_for_the_span() {
+    let before = Changed::unchanged("amylo diping");
+    let missing = gate_changed(
+        &after_chunk("then rest", &before),
+        &[amlodipine()],
+        &[propose("amylo diping", "amlodipine")],
+    );
+    assert_eq!(rejections(&missing), [Some(Rejection::SpanNotFound)]);
+    let found = gate_changed(
+        &after_chunk("start amylo diping daily", &before),
+        &[amlodipine()],
+        &[propose("amylo diping", "amlodipine")],
+    );
+    let ranges: Vec<_> = found
+        .applied()
+        .map(|f| (f.range().start, f.range().end))
+        .collect();
+    assert_eq!(ranges, [(6, 18)]);
+    assert_eq!(found.text(), "start amlodipine daily");
+}
+
+/// Fixes that already read a word twice across the edge (a library from
+/// before neighbours were read) refuse no proposal that leaves them as
+/// they read, and still refuse one that reads twice beside them.
+#[test]
+fn fixes_that_already_read_twice_across_the_edge_refuse_only_what_reads_twice() {
+    let before = changed("She has tyype", &[("tyype", "type")]);
+    let chunk = changed(
+        "two diabetes and amylo diping daily",
+        &[("two diabetes", "type 2 diabetes")],
+    )
+    .between(Some(&before), None);
+    let gated = gate_changed(
+        &chunk,
+        &[amlodipine()],
+        &[propose("amylo diping", "amlodipine")],
+    );
+    assert_eq!(rejections(&gated), [None]);
+    assert_eq!(gated.text(), "type 2 diabetes and amlodipine daily");
+}
+
+/// A card's reading is put to the gate's test: it reads twice where it
+/// would make a neighbour's fix read twice, not where other words are
+/// beside it, and a range over an earlier fix is named back as not in the
+/// text.
+#[test]
+fn a_reading_is_checked_against_the_fixes_beside_it() {
+    let after = changed("two diabetes daily", &[("two diabetes", "type 2 diabetes")]);
+    let chunk = changed("She has tyype", &[("She", "Sue")]).between(None, Some(&after));
+    assert_eq!(would_read_twice(&chunk, 8..13, "type"), Ok(true));
+    assert_eq!(would_read_twice(&chunk, 8..13, "tape"), Ok(false));
+    assert_eq!(
+        would_read_twice(&chunk, 0..7, "She has"),
+        Err(NotInText { range: 0..7 })
+    );
+}
