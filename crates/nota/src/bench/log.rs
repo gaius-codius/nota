@@ -218,9 +218,10 @@ pub(super) const REFUSALS: [Refusal; 8] = [
 ];
 
 /// Where `rule` is in [`REFUSALS`]. Its match names every rule, so a rule
-/// nota-store adds is a build error in the tests until it's given a place,
-/// and the bench log's tests hold each listed rule at its place, so a log
-/// never holds a rule it can't read back.
+/// nota-store adds is a build error in the tests until it's given a place.
+/// The bench log's tests hold each listed rule at its place, and check the
+/// list against the rules nota-store declares, so a rule left out of it
+/// fails there.
 #[cfg(test)]
 pub(super) const fn position(rule: Refusal) -> usize {
     match rule {
