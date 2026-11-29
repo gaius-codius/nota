@@ -17,7 +17,15 @@
 //!   end with the words just after it with words of its own before them;
 //! - no applied fix's replacement holds a run of words followed at once by
 //!   the same run, unless its candidate's term holds that doubled run as
-//!   a stretch of its words.
+//!   a stretch of its words;
+//! - with earlier fixes in place ([`gate_changed`]), no applied fix
+//!   overlaps one, the revised text is the text given with the earlier
+//!   and applied fixes' ranges replaced, no applied fix reads words twice
+//!   in it, and no earlier fix reads words twice there that didn't with
+//!   the earlier fixes alone;
+//! - a [`Changed`] chunk takes exactly the earlier fixes whose ranges are
+//!   on the text's characters, not empty, and clear of one another, and
+//!   no input panics.
 
 use std::collections::BTreeSet;
 
@@ -454,6 +462,122 @@ fn any_doubled_case() -> impl Strategy<Value = Case> {
     })
 }
 
+/// A case with earlier fixes: a chunk of [`REPEAT_PIECES`], some of
+/// [`REPEAT_FIXES`] placed in it as an earlier call's fixes (at the first
+/// place their words are, unchecked, so some read words twice already),
+/// every fix offered, and up to six proposed, as in [`any_repeat_case`].
+fn any_earlier_case() -> impl Strategy<Value = (Case, Vec<Earlier>)> {
+    let earlier = prop::collection::vec(prop::sample::select(REPEAT_FIXES), 0..4);
+    (any_repeat_case(), earlier).prop_map(|(case, fixes)| {
+        let mut earlier: Vec<Earlier> = Vec::new();
+        for (heard, replacement) in fixes {
+            let Some(start) = case.chunk.find(heard) else {
+                continue;
+            };
+            let range = start..start + heard.len();
+            // Earlier fixes never overlap: a later run can't change words
+            // an earlier one changed.
+            if earlier.iter().any(|e| overlap(&e.range, &range)) {
+                continue;
+            }
+            earlier.push(Earlier {
+                range,
+                replacement: replacement.to_owned(),
+            });
+        }
+        (case, earlier)
+    })
+}
+
+/// For each of `fixes` (ranges in `chunk` clear of one another, and the
+/// text in each's place), whether it reads words twice with them all in
+/// place, read the plain way.
+fn plain_reading_twice(chunk: &str, fixes: &[(Range<usize>, &str)]) -> Vec<bool> {
+    let mut order: Vec<usize> = (0..fixes.len()).collect();
+    order.sort_by_key(|&i| fixes[i].0.start);
+    let mut text = String::new();
+    let mut places = vec![0..0; fixes.len()];
+    let mut at = 0;
+    for i in order {
+        let (range, replacement) = &fixes[i];
+        text.push_str(chunk.get(at..range.start).unwrap_or_default());
+        places[i] = text.len()..text.len() + replacement.len();
+        text.push_str(replacement);
+        at = range.end;
+    }
+    text.push_str(chunk.get(at..).unwrap_or_default());
+    places
+        .iter()
+        .map(|r| {
+            repeats_beside(
+                &plain_repeat_words(&text[..r.start]),
+                &plain_repeat_words(&text[r.clone()]),
+                &plain_repeat_words(&text[r.end..]),
+            )
+        })
+        .collect()
+}
+
+/// The problems with `gated` as the gate's answer to `case` with
+/// `earlier` fixes in place, by the contract above; none for a good
+/// answer.
+fn earlier_problems(case: &Case, earlier: &[Earlier], gated: &Gated) -> Vec<String> {
+    let mut bad = Vec::new();
+    if gated.decisions().len() != case.proposals.len() {
+        bad.push(format!("{} decisions", gated.decisions().len()));
+    }
+    let applied: Vec<&AppliedFix> = gated.applied().collect();
+    for fix in &applied {
+        if !offered_for_its_words(&case.offered, fix) {
+            bad.push(format!("not offered: {fix:?}"));
+        }
+        if earlier.iter().any(|e| overlap(&e.range, &fix.range())) {
+            bad.push(format!("over an earlier fix: {fix:?}"));
+        }
+    }
+    let alone: Vec<(Range<usize>, &str)> = earlier
+        .iter()
+        .map(|e| (e.range.clone(), e.replacement.as_str()))
+        .collect();
+    let mut all = alone.clone();
+    all.extend(applied.iter().map(|f| (f.range(), f.replacement())));
+    let before = plain_reading_twice(&case.chunk, &alone);
+    let now = plain_reading_twice(&case.chunk, &all);
+    for (i, &twice) in now.iter().enumerate() {
+        if twice && !before.get(i).copied().unwrap_or(false) {
+            bad.push(format!("{:?} reads twice in {:?}", all[i], gated.text()));
+        }
+    }
+    let mut expected = String::new();
+    let mut sorted = all.clone();
+    sorted.sort_by_key(|(r, _)| r.start);
+    let mut at = 0;
+    for (range, replacement) in sorted {
+        expected.push_str(case.chunk.get(at..range.start).unwrap_or("<overlap>"));
+        expected.push_str(replacement);
+        at = range.end;
+    }
+    expected.push_str(&case.chunk[at..]);
+    if gated.text() != expected {
+        bad.push(format!("text {:?}, expected {expected:?}", gated.text()));
+    }
+    bad
+}
+
+/// Whether `range` is one a [`Changed`] chunk of `text` should take beside
+/// the ranges `taken` before it, read the plain way: not empty, inside the
+/// text, on its characters, and clear of every one taken.
+fn cuttable(text: &str, range: &Range<usize>, taken: &[Range<usize>]) -> bool {
+    let on_a_char = |i: usize| i == text.len() || text.char_indices().any(|(at, _)| at == i);
+    range.start < range.end
+        && range.end <= text.len()
+        && on_a_char(range.start)
+        && on_a_char(range.end)
+        && taken
+            .iter()
+            .all(|t| t.end <= range.start || range.end <= t.start)
+}
+
 /// `s`'s words for reading twice, read the plain way: runs of letters and
 /// digits of any script, each lowercased to its first lowercase character,
 /// with an apostrophe (`'` or `’`) between two of them kept inside.
@@ -690,6 +814,47 @@ proptest! {
         prop_assert_eq!(placement_problems(&case, &gated), Vec::<String>::new());
     }
 
+    /// With earlier fixes in place, some already reading words twice, the
+    /// contract holds: no applied fix overlaps one, reads words twice, or
+    /// makes one read words twice that didn't.
+    #[test]
+    fn the_gate_keeps_its_contract_with_earlier_fixes((case, earlier) in any_earlier_case()) {
+        let changed = Changed::new(&case.chunk, earlier.clone()).unwrap();
+        let gated = gate_changed(&changed, &case.offered, &case.proposals);
+        prop_assert_eq!(earlier_problems(&case, &earlier, &gated), Vec::<String>::new());
+    }
+
+    /// A changed chunk takes earlier fixes of any range exactly when they
+    /// can be cut from its text, and gating it then never panics.
+    #[test]
+    fn a_changed_chunk_takes_only_ranges_it_can_cut(
+        case in any_text_case(),
+        ends in prop::collection::vec((0_usize..40, 0_usize..40), 0..4),
+    ) {
+        let ranges: Vec<Range<usize>> = ends.iter().map(|&(a, b)| a..b).collect();
+        let mut sorted = ranges.clone();
+        sorted.sort_by_key(|r| (r.start, r.end));
+        let mut taken = Vec::new();
+        let mut want = Ok(());
+        for range in &sorted {
+            if !cuttable(&case.chunk, range, &taken) {
+                want = Err(NotInText { range: range.clone() });
+                break;
+            }
+            taken.push(range.clone());
+        }
+        let earlier = ranges
+            .iter()
+            .map(|range| Earlier { range: range.clone(), replacement: "x".to_owned() })
+            .collect();
+        let changed = Changed::new(&case.chunk, earlier);
+        prop_assert_eq!(changed.as_ref().map(|_| ()).map_err(Clone::clone), want);
+        if let Ok(changed) = changed {
+            let gated = gate_changed(&changed, &case.offered, &case.proposals);
+            prop_assert_eq!(gated.decisions().len(), case.proposals.len());
+        }
+    }
+
     /// With no candidates offered, nothing is applied and the text stays.
     #[test]
     fn with_nothing_offered_nothing_is_applied(case in any_case()) {
@@ -837,4 +1002,50 @@ fn the_doubled_cases_apply_doubled_terms_and_refuse_doubled_runs() {
     // 178 applied and 159 refused with this seed.
     assert!(held >= 100, "{held} doubled terms applied"); // check-bound
     assert!(refused >= 100, "{refused} doubled runs refused"); // check-bound
+}
+
+/// The earlier cases refuse proposals that read words twice only because
+/// of an earlier fix, apply some beside one, and apply some where earlier
+/// fixes already read words twice, so their property isn't passing on
+/// cases where earlier fixes never matter.
+#[test]
+fn the_earlier_cases_reach_refusals_and_fixes_beside_earlier_ones() {
+    let mut runner = TestRunner::deterministic();
+    let (mut refused, mut beside, mut past_doubled) = (0, 0, 0);
+    for _ in 0..512 {
+        let (case, earlier) = any_earlier_case().new_tree(&mut runner).unwrap().current();
+        let changed = Changed::new(&case.chunk, earlier.clone()).unwrap();
+        let gated = gate_changed(&changed, &case.offered, &case.proposals);
+        let plain = gate(&case.chunk, &case.offered, &case.proposals);
+        // Refused for reading twice here, though applied without the
+        // earlier fixes: an earlier fix is why.
+        refused += gated
+            .decisions()
+            .iter()
+            .zip(plain.decisions())
+            .filter(|(d, p)| d.rejection() == Some(Rejection::ReadsTwice) && p.applied().is_some())
+            .count();
+        // Applied with only a space between it and an earlier fix.
+        beside += gated
+            .applied()
+            .filter(|f| {
+                let r = f.range();
+                earlier
+                    .iter()
+                    .any(|e| e.range.end + 1 == r.start || r.end + 1 == e.range.start)
+            })
+            .count();
+        let alone: Vec<(Range<usize>, &str)> = earlier
+            .iter()
+            .map(|e| (e.range.clone(), e.replacement.as_str()))
+            .collect();
+        if plain_reading_twice(&case.chunk, &alone).contains(&true) {
+            past_doubled += gated.applied().count();
+        }
+    }
+    // 8 refused, 22 beside and 6 past doubled ones with this seed.
+    assert!(refused >= 5, "{refused} refused for an earlier fix"); // check-bound
+    assert!(beside >= 15, "{beside} applied beside an earlier fix"); // check-bound
+    let past = past_doubled;
+    assert!(past >= 4, "{past} applied past doubled ones"); // check-bound
 }

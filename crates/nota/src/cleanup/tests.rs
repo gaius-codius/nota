@@ -1459,6 +1459,170 @@ fn a_hotword_pass_that_finishes_later_adds_only_its_own_candidates() {
     assert_eq!(*hotword, nota_store::Found::Hotword);
 }
 
+/// Teaches the session that `heard` was meant as `term`, as a review
+/// would: the lookup offers the pair on the next run.
+fn learn(fixture: &Fixture, heard: &str, term: &str) {
+    let at = WallTime::from_unix_seconds(1_762_765_200).unwrap();
+    fixture
+        .db
+        .with(|db| db.learn(SESSION, heard, term, Verdict::Accepted, at))
+        .unwrap();
+}
+
+/// Runs clean-up once over the fixture's session with a decider that says
+/// yes to `heard -> term` alone.
+fn run_saying_yes(fixture: &Fixture, heard: &str, term: &str) {
+    let fake = Fake::saying_yes([(heard, term)]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    assert_eq!(run(&mut clean_up, fixture), JobEnd::Done);
+}
+
+/// The decision stored on the session's proposal of `heard -> term`.
+fn decided_on(fixture: &Fixture, heard: &str, term: &str) -> Decided {
+    let proposals = fixture.proposals();
+    let found = proposals
+        .iter()
+        .find(|p| p.proposed.heard == heard && p.proposed.term == term);
+    found.map_or_else(|| panic!("{proposals:?}"), |p| p.decided.clone())
+}
+
+/// Acceptance (#322): a later run's yes that would read words twice beside
+/// a fix an earlier run applied is refused for reading twice, and the
+/// text is left as the earlier run made it.
+#[test]
+fn a_later_yes_that_reads_twice_after_an_earlier_fix_is_refused() {
+    let fixture = Fixture::new(
+        "twice-after",
+        &["the tyype two diabetes clinic"],
+        &["amlodipine"],
+    );
+    learn(&fixture, "tyype", "type");
+    run_saying_yes(&fixture, "tyype", "type");
+    assert_eq!(fixture.shown(), ["the type two diabetes clinic"]);
+    // A second run, after a new pair, sees the first run's fix only in
+    // the store: it must still read "type" before the new fix.
+    learn(&fixture, "two diabetes", "type 2 diabetes");
+    run_saying_yes(&fixture, "two diabetes", "type 2 diabetes");
+    assert!(
+        matches!(
+            decided_on(&fixture, "two diabetes", "type 2 diabetes"),
+            Decided::Refused {
+                rule: Refusal::ReadsTwice,
+                ..
+            }
+        ),
+        "{:?}",
+        fixture.proposals()
+    );
+    assert_eq!(fixture.shown(), ["the type two diabetes clinic"]);
+}
+
+/// Acceptance (#322), the other order: a later run's fix that would make
+/// an earlier run's fix read words twice is refused too, though it reads
+/// none twice itself.
+#[test]
+fn a_later_yes_that_makes_an_earlier_fix_read_twice_is_refused() {
+    let fixture = Fixture::new(
+        "twice-before",
+        &["the tyype two diabetes clinic"],
+        &["amlodipine"],
+    );
+    learn(&fixture, "two diabetes", "type 2 diabetes");
+    run_saying_yes(&fixture, "two diabetes", "type 2 diabetes");
+    assert_eq!(fixture.shown(), ["the tyype type 2 diabetes clinic"]);
+    learn(&fixture, "tyype", "type");
+    run_saying_yes(&fixture, "tyype", "type");
+    assert!(
+        matches!(
+            decided_on(&fixture, "tyype", "type"),
+            Decided::Refused {
+                rule: Refusal::ReadsTwice,
+                ..
+            }
+        ),
+        "{:?}",
+        fixture.proposals()
+    );
+    assert_eq!(fixture.shown(), ["the tyype type 2 diabetes clinic"]);
+}
+
+/// Acceptance (#322), the twin: the same later yes beside other words
+/// than the earlier fix's is applied, with the earlier fix kept.
+#[test]
+fn a_later_yes_beside_other_words_than_an_earlier_fix_is_applied() {
+    let fixture = Fixture::new("twice-apart", &["a tyype of two diabetes"], &["amlodipine"]);
+    learn(&fixture, "tyype", "type");
+    run_saying_yes(&fixture, "tyype", "type");
+    learn(&fixture, "two diabetes", "type 2 diabetes");
+    run_saying_yes(&fixture, "two diabetes", "type 2 diabetes");
+    assert!(
+        matches!(
+            decided_on(&fixture, "two diabetes", "type 2 diabetes"),
+            Decided::Applied { .. }
+        ),
+        "{:?}",
+        fixture.proposals()
+    );
+    assert_eq!(fixture.shown(), ["a type of type 2 diabetes"]);
+}
+
+/// Acceptance (#326): the hotword diff's offer of a listed term that
+/// doubles a word, which the beam's words hold whole, is applied on a
+/// yes: the gate looks for the whole term, which holds the doubled word.
+#[test]
+fn a_hotword_offer_of_a_doubled_term_is_applied() {
+    let fixture = Fixture::new(
+        "hotword-doubled",
+        &["she had may he may he once"],
+        &["mahi mahi"],
+    );
+    fixture.boosted(&[Some("she had mahi mahi once")]);
+    let fake = Fake::saying_yes([("may he may he", "mahi mahi")]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake.clone()));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    // The diff's offer, not the lookup's: the lookup's term was always the
+    // whole term.
+    assert_eq!(asked(&fake), [["may he may he -> mahi mahi"]]);
+    assert!(
+        matches!(
+            decided_on(&fixture, "may he may he", "mahi mahi"),
+            Decided::Applied { .. }
+        ),
+        "{:?}",
+        fixture.proposals()
+    );
+    assert_eq!(fixture.shown(), ["she had mahi mahi once"]);
+}
+
+/// Acceptance (#326): a beam's words that double a word the listed term
+/// doesn't ("type type 2 diabetes" for "type 2 diabetes") are still
+/// refused for reading twice, now that the gate looks for the whole term.
+#[test]
+fn a_hotword_offer_that_doubles_a_word_outside_its_term_is_refused() {
+    let heard = "the tie per two die a beat us clinic";
+    let fixture = Fixture::new("hotword-doubles", &[heard], &["type 2 diabetes"]);
+    fixture.boosted(&[Some("the type type 2 diabetes clinic")]);
+    let fake = Fake::saying_yes([("tie per two die a beat us", "type type 2 diabetes")]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake.clone()));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    assert_eq!(
+        asked(&fake),
+        [["tie per two die a beat us -> type type 2 diabetes"]]
+    );
+    assert!(
+        matches!(
+            decided_on(&fixture, "tie per two die a beat us", "type 2 diabetes"),
+            Decided::Refused {
+                rule: Refusal::ReadsTwice,
+                ..
+            }
+        ),
+        "{:?}",
+        fixture.proposals()
+    );
+    assert_eq!(fixture.shown(), [heard]);
+}
+
 /// Acceptance (#306): a hotword pass waiting for an engine this nota
 /// hasn't got (the runner marks it so) doesn't hold clean-up up: it runs
 /// with the lookup alone, its wait and its run agreeing. A pass waiting

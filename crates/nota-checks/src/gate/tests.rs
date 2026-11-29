@@ -799,3 +799,181 @@ fn a_fix_with_two_doubled_terms_needs_one_term_that_holds_both() {
     let gated = gate(heard, &together, &[propose(heard, replacement)]);
     assert_eq!(gated.text(), replacement);
 }
+
+/// An earlier gate call's fix of `heard` in `chunk` (at its first place)
+/// to `replacement`.
+fn earlier(chunk: &str, heard: &str, replacement: &str) -> Earlier {
+    let start = chunk.find(heard).unwrap();
+    Earlier {
+        range: start..start + heard.len(),
+        replacement: replacement.to_owned(),
+    }
+}
+
+/// `chunk` with the earlier fixes `fixes`, each `(heard, replacement)`.
+fn changed<'c>(chunk: &'c str, fixes: &[(&str, &str)]) -> Changed<'c> {
+    let earlier = fixes
+        .iter()
+        .map(|(heard, replacement)| earlier(chunk, heard, replacement))
+        .collect();
+    Changed::new(chunk, earlier).unwrap()
+}
+
+/// A proposal whose replacement starts with the word an earlier call's fix
+/// put just before it reads that word twice, so rule 5 refuses it, with
+/// the score it passed with, though that fix isn't one of this call's.
+#[test]
+fn a_fix_that_repeats_an_earlier_calls_fix_before_it_reads_twice() {
+    let chunk = "She has tyype two diabetes";
+    let gated = gate_changed(
+        &changed(chunk, &[("tyype", "type")]),
+        &diabetes(),
+        &[propose("two diabetes", "type 2 diabetes")],
+    );
+    let similarity = score("two diabetes", "type 2 diabetes");
+    assert_eq!(
+        gated.decisions(),
+        [Decision::rejected(Rejection::ReadsTwice, Some(similarity))]
+    );
+    assert_eq!(gated.text(), "She has type two diabetes");
+}
+
+/// A proposal that alone is a term said twice, but makes an earlier call's
+/// fix after it start with the word before it, is refused: the earlier fix
+/// is read again with it in place.
+#[test]
+fn a_fix_that_makes_an_earlier_calls_fix_repeat_reads_twice() {
+    let chunk = "She has tyype two diabetes";
+    let gated = gate_changed(
+        &changed(chunk, &[("two diabetes", "type 2 diabetes")]),
+        &diabetes(),
+        &[propose("tyype", "type")],
+    );
+    assert_eq!(rejections(&gated), [Some(Rejection::ReadsTwice)]);
+    assert_eq!(gated.text(), "She has tyype type 2 diabetes");
+}
+
+/// With a word between it and the earlier call's fix, the same proposal
+/// is applied, and the revised text has both fixes.
+#[test]
+fn a_fix_apart_from_an_earlier_calls_fix_is_applied() {
+    let chunk = "a tyype of two diabetes";
+    let gated = gate_changed(
+        &changed(chunk, &[("tyype", "type")]),
+        &diabetes(),
+        &[propose("two diabetes", "type 2 diabetes")],
+    );
+    assert_eq!(rejections(&gated), [None]);
+    assert_eq!(gated.text(), "a type of type 2 diabetes");
+}
+
+/// Earlier fixes that already read a word twice among themselves (a chunk
+/// changed before rule 5) refuse no proposal that leaves them as they
+/// are, and still refuse one that reads twice beside them.
+#[test]
+fn earlier_fixes_that_already_read_twice_refuse_only_what_reads_twice_beside_them() {
+    let chunk = "She has tyype two diabetes diabeetus tyype and amylo diping daily";
+    let changed = changed(
+        chunk,
+        &[("tyype", "type"), ("two diabetes", "type 2 diabetes")],
+    );
+    let offered = [amlodipine(), offer("diabeetus tyype", "diabetes type")];
+    let gated = gate_changed(
+        &changed,
+        &offered,
+        &[
+            propose("amylo diping", "amlodipine"),
+            // It starts with "diabetes", the word just before it.
+            propose("diabeetus tyype", "diabetes type"),
+        ],
+    );
+    assert_eq!(rejections(&gated), [None, Some(Rejection::ReadsTwice)]);
+    assert_eq!(
+        gated.text(),
+        "She has type type 2 diabetes diabeetus tyype and amlodipine daily"
+    );
+}
+
+/// A proposal whose span overlaps an earlier call's fix has nothing left
+/// to change there.
+#[test]
+fn a_fix_over_an_earlier_calls_fix_is_already_changed() {
+    let chunk = "She has tyype two diabetes";
+    let gated = gate_changed(
+        &changed(chunk, &[("two diabetes", "type 2 diabetes")]),
+        &[offer("tyype two", "type 2")],
+        &[propose("tyype two", "type 2")],
+    );
+    assert_eq!(rejections(&gated), [Some(Rejection::AlreadyChanged)]);
+    assert_eq!(gated.text(), "She has tyype type 2 diabetes");
+}
+
+/// With no earlier fix, the gate on a changed chunk decides as the plain
+/// gate does.
+#[test]
+fn an_unchanged_chunk_is_gated_as_plain_text() {
+    let chunk = "She has tyype two diabetes";
+    let proposals = [
+        propose("two diabetes", "type 2 diabetes"),
+        propose("tyype", "type"),
+    ];
+    assert_eq!(
+        gate_changed(&Changed::unchanged(chunk), &diabetes(), &proposals),
+        gate(chunk, &diabetes(), &proposals)
+    );
+}
+
+/// Earlier fixes given out of order are taken by where they start.
+#[test]
+fn earlier_fixes_may_come_in_any_order() {
+    let chunk = "She has tyype two diabetes";
+    let given = vec![
+        earlier(chunk, "two diabetes", "type 2 diabetes"),
+        earlier(chunk, "tyype", "type"),
+    ];
+    let changed = Changed::new(chunk, given).unwrap();
+    assert_eq!(
+        gate_changed(&changed, &[], &[]).text(),
+        "She has type type 2 diabetes"
+    );
+}
+
+/// An earlier fix the gate couldn't cut the text at is refused, named by
+/// its range: empty, backwards, past the end, inside a character, or over
+/// another earlier fix.
+#[test]
+fn an_earlier_fix_that_isnt_in_the_text_is_refused() {
+    let chunk = "naïve dose";
+    let fix = |range: Range<usize>| Earlier {
+        range,
+        replacement: "x".to_owned(),
+    };
+    // Empty, backwards, past the end, and inside "ï".
+    let backwards = Range { start: 5, end: 2 };
+    for bad in [3..3, backwards, 6..12, 2..3] {
+        assert_eq!(
+            Changed::new(chunk, vec![fix(bad.clone())]),
+            Err(NotInText { range: bad })
+        );
+    }
+    assert_eq!(
+        Changed::new(chunk, vec![fix(7..11), fix(0..8)]),
+        Err(NotInText { range: 7..11 })
+    );
+    assert_eq!(
+        NotInText { range: 7..11 }.to_string(),
+        "an earlier fix at bytes 7..11 isn't on the chunk's characters or overlaps another"
+    );
+}
+
+/// Earlier fixes that touch end to end are clear of each other.
+#[test]
+fn earlier_fixes_end_to_end_are_in_the_text() {
+    let chunk = "abcd";
+    let fix = |range: Range<usize>| Earlier {
+        range,
+        replacement: "x".to_owned(),
+    };
+    let changed = Changed::new(chunk, vec![fix(2..4), fix(0..2)]).unwrap();
+    assert_eq!(gate_changed(&changed, &[], &[]).text(), "xx");
+}
