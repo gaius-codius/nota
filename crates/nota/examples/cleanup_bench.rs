@@ -215,6 +215,7 @@ fn proposal_json(p: &Proposal) -> Value {
         Outcome::ToRank => "to_rank",
         Outcome::Card => "card",
         Outcome::OverCap => "over_cap",
+        Outcome::Superseded => "superseded",
     };
     json!({
         "track": p.proposed.chunk.track.get(),

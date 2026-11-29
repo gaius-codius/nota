@@ -47,7 +47,7 @@ use crate::sessions::{NewSession, SessionState, insert_session, insert_tracks};
 use crate::{Store, StoreError, session_key};
 
 /// The schema version this code writes and understands.
-pub const VERSION: i64 = 16;
+pub const VERSION: i64 = 17;
 
 /// The first library version: what [`STEPS`]' first step makes.
 const FIRST: i64 = 2;
@@ -56,7 +56,7 @@ const FIRST: i64 = 2;
 const PER_SESSION: i64 = 1;
 
 /// The SQL that makes each version from the one before, in order: version
-/// 2 (from an empty file), then 3 to 16. There's no step from 1, which is
+/// 2 (from an empty file), then 3 to 17. There's no step from 1, which is
 /// never a library. [`upgrade`] runs the steps above the file's version.
 const STEPS: &[&str] = &[
     schema::V2,
@@ -74,6 +74,7 @@ const STEPS: &[&str] = &[
     schema::V14,
     schema::V15,
     schema::V16,
+    schema::V17,
 ];
 
 fn version(conn: &Connection) -> Result<i64, StoreError> {

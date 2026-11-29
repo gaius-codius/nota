@@ -698,6 +698,82 @@ fn a_reviewed_card_holds_its_words() {
     );
 }
 
+/// Acceptance (#319): a card the user hasn't reviewed, whose words a later
+/// run fixes, is no longer a "to check" card and is kept; it takes no
+/// place under the cap, so that run's own refused yes becomes the card.
+/// Two chunks each have a yes the gate refuses: one card, one over the
+/// cap. Pairs learned since apply a fix over both, and offer a yes the
+/// gate refuses on other words.
+#[test]
+fn a_card_a_later_fix_covers_is_superseded() {
+    let chunks = [
+        "patients with chronic conditions here",
+        "more chronic conditions here",
+    ];
+    let fixture = Fixture::new("superseded-card", &chunks, &["chronic kidney disease"]);
+    let fake = Fake::saying_yes([
+        ("chronic conditions", "chronic kidney disease"),
+        ("chronic conditions", "chronic condition"),
+        ("patients", "haemoglobin"),
+    ]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    let first = fixture.proposals();
+    let outcomes: Vec<Outcome> = first.iter().map(|p| p.outcome).collect();
+    assert_eq!(outcomes, [Outcome::Card, Outcome::OverCap]);
+    let at = WallTime::from_unix_seconds(1_762_765_200).unwrap();
+    fixture
+        .db
+        .with(|db| {
+            db.learn(
+                SESSION,
+                "chronic conditions",
+                "chronic condition",
+                Verdict::Accepted,
+                at,
+            )?;
+            db.learn(SESSION, "patients", "haemoglobin", Verdict::Accepted, at)
+        })
+        .unwrap();
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    let proposals = fixture.proposals();
+    // The first card is kept as it was recorded, but superseded.
+    let mut was = first[0].clone();
+    was.outcome = Outcome::Superseded;
+    assert_eq!(unnumbered(&proposals[0]), unnumbered(&was));
+    let written = fixture.revisions()[1];
+    let added: Vec<(u64, &str, Outcome)> = proposals[2..]
+        .iter()
+        .map(|p| {
+            (
+                p.proposed.chunk.start.get(),
+                p.proposed.term.as_str(),
+                p.outcome,
+            )
+        })
+        .collect();
+    assert_eq!(
+        added,
+        [
+            (0, "haemoglobin", Outcome::Card),
+            (0, "chronic condition", Outcome::Applied(Some(written))),
+            (CHUNK, "chronic condition", Outcome::Applied(Some(written))),
+        ]
+    );
+    let cards = proposals
+        .iter()
+        .filter(|p| p.outcome == Outcome::Card)
+        .count();
+    assert_eq!(cards, 1);
+    assert_eq!(
+        fixture.shown(),
+        [
+            "patients with chronic condition here",
+            "more chronic condition here"
+        ]
+    );
+}
+
 /// Acceptance: words a review holds don't stop the same words elsewhere in
 /// the chunk being fixed. One chunk says "chronic conditions" twice; both
 /// yeses are refused, the first as a card the user reviews, the second over

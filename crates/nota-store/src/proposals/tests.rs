@@ -229,6 +229,7 @@ fn placing_ranks_cards_and_writes_one_revision() {
             text: "amlodipine".to_owned(),
         }],
         applied: vec![read[0].id],
+        superseded: vec![],
     };
     let made = store.place_proposals(S1, &placing).unwrap();
     assert_eq!(made, Some(RevisionNumber::stored(1)));
@@ -327,6 +328,57 @@ fn a_placing_that_fails_changes_nothing() {
     ));
 }
 
+/// A card the user hasn't reviewed can be superseded once, at a run's
+/// end, and is kept as it was recorded; a card reviewed since the placing
+/// was worked out stays a card without failing the placing; a proposal
+/// that isn't a card, and another session's card, can't be superseded,
+/// and a failed placing changes nothing. A superseded card can still be
+/// reviewed.
+#[test]
+fn only_a_card_not_reviewed_is_superseded() {
+    let (_dir, mut store, chunk) = store("proposals-superseded");
+    store.add_proposals(S1, &every_decision(chunk)).unwrap();
+    let read = store.proposals(S1).unwrap();
+    let (applied, kept, reviewed) = (read[0].id, read[1].id, read[2].id);
+    let cards = Placing {
+        cards: vec![kept, reviewed],
+        ..Placing::default()
+    };
+    store.place_proposals(S1, &cards).unwrap();
+    store.review_proposal(reviewed, Reviewed::Accepted).unwrap();
+    let before = store.proposals(S1).unwrap();
+    let supersede = |ids: Vec<ProposalId>| Placing {
+        superseded: ids,
+        ..Placing::default()
+    };
+    for (ids, session) in [(vec![kept, applied], S1), (vec![kept], S2)] {
+        let placing = supersede(ids);
+        assert!(
+            matches!(
+                store.place_proposals(session, &placing),
+                Err(StoreError::NoProposal(_))
+            ),
+            "{placing:?}"
+        );
+        assert_eq!(store.proposals(S1).unwrap(), before, "{placing:?}");
+    }
+    store
+        .place_proposals(S1, &supersede(vec![kept, reviewed]))
+        .unwrap();
+    let after = store.proposals(S1).unwrap();
+    let mut was = before[1].clone();
+    was.outcome = Outcome::Superseded;
+    assert_eq!(after[1], was);
+    assert_eq!(after[2], before[2]);
+    // Superseded once: it isn't a card to supersede again.
+    assert!(store.place_proposals(S1, &supersede(vec![kept])).is_err());
+    store.review_proposal(kept, Reviewed::Rejected).unwrap();
+    assert_eq!(
+        store.proposals(S1).unwrap()[1].review,
+        Some(Reviewed::Rejected)
+    );
+}
+
 /// A review is recorded once, and only on a proposal that exists.
 #[test]
 fn a_proposal_is_reviewed_once() {
@@ -355,14 +407,15 @@ fn a_proposal_is_reviewed_once() {
 
 /// The schema keeps what a proposal records, whatever connection tries:
 /// it's never deleted or replaced, its record never changes, its outcome
-/// moves only from to-rank to a card or over the cap, and its revision
-/// and review are set once.
+/// moves only from to-rank to a card or over the cap, and from a card
+/// nobody reviewed to superseded, and its revision and review are set
+/// once.
 #[test]
 fn the_schema_keeps_proposals_as_recorded() {
     let (dir, mut store, chunk) = store("proposals-schema");
     store.add_proposals(S1, &every_decision(chunk)).unwrap();
     let read = store.proposals(S1).unwrap();
-    let (applied, ranked) = (read[0].id.get(), read[1].id.get());
+    let (applied, ranked, still) = (read[0].id.get(), read[1].id.get(), read[2].id.get());
     drop(store);
     let conn = raw(&dir.db());
     for sql in [
@@ -387,6 +440,38 @@ fn the_schema_keeps_proposals_as_recorded() {
     assert!(refused(
         &conn,
         &format!("UPDATE proposal SET outcome = 'over-cap' WHERE id = {ranked}")
+    ));
+    // A card may be superseded only with no review, before or with it,
+    // and to-rank never is.
+    assert!(refused(
+        &conn,
+        &format!("UPDATE proposal SET outcome = 'superseded' WHERE id = {still}")
+    ));
+    assert!(refused(
+        &conn,
+        &format!(
+            "UPDATE proposal SET outcome = 'superseded', review = 'rejected' WHERE id = {ranked}"
+        )
+    ));
+    conn.execute_batch(&format!(
+        "UPDATE proposal SET outcome = 'superseded' WHERE id = {ranked}"
+    ))
+    .unwrap();
+    for to in ["card", "over-cap", "to-rank", "applied"] {
+        let sql = format!("UPDATE proposal SET outcome = '{to}' WHERE id = {ranked}");
+        assert!(refused(&conn, &sql), "{sql}");
+    }
+    conn.execute_batch(&format!(
+        "UPDATE proposal SET outcome = 'card' WHERE id = {still}"
+    ))
+    .unwrap();
+    conn.execute_batch(&format!(
+        "UPDATE proposal SET review = 'accepted' WHERE id = {still}"
+    ))
+    .unwrap();
+    assert!(refused(
+        &conn,
+        &format!("UPDATE proposal SET outcome = 'superseded' WHERE id = {still}")
     ));
     // A review is set once.
     conn.execute_batch(&format!(
