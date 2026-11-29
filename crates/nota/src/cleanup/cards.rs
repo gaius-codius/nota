@@ -41,10 +41,14 @@
 //! "tyype" just before a later fix's "type 2 diabetes". A card shown
 //! already that fails it, if not reviewed, is superseded as one on changed
 //! words is, freeing its place; a refused yes still to rank that fails it
-//! is left out, as one that reads twice is. A card whose words a fix
-//! changed, or whose chunk's changes clash, is left out without the test:
-//! rule 5 can't place it. Rule 5's inner part, a doubled run inside the
-//! replacement, needs the term the gate let through, so it isn't read.
+//! is left out, as one that reads twice is. The test is the gate's as it
+//! stands, so a card that would read twice beside the text alone is left
+//! out too: the lookup offers inside one chunk, so one can repeat a
+//! neighbour's last words. A card whose words a fix
+//! changed, or where the changes in its chunk or a chunk beside it clash,
+//! is left out without the test: rule 5 can't place it. Rule 5's inner
+//! part, a doubled run inside the replacement, needs the term the gate let
+//! through, so it isn't read.
 //!
 //! **The ranking**, best first, is a total order, so the same proposals
 //! always rank the same way whatever order they're read in: the decider's

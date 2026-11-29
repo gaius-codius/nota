@@ -666,3 +666,58 @@ fn a_yes_a_fix_beside_it_would_make_read_twice_is_no_card() {
     assert_eq!(placing.cards, [next]);
     assert_eq!(placing.over_cap, [beside]);
 }
+
+/// The chunk before counts too: a card opening a chunk is superseded by a
+/// fix ending the chunk before it that its reading would repeat.
+#[test]
+fn a_card_after_a_fix_in_the_chunk_before_that_it_would_repeat_is_superseded() {
+    let (_dir, mut store) = library("twice-after-edge");
+    let chunks = [
+        words_in(chunk(), "she has tyype"),
+        words_in(later_chunk(), "two diabetes daily"),
+    ];
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                applied(2, 2, "type"),
+                refused(0, "type 2 diabetes", Some(0.9), None, None),
+            ],
+        )
+        .unwrap();
+    let mut proposals = store.proposals(SESSION).unwrap();
+    // The card opens the later chunk: "two" read as "type 2 diabetes".
+    proposals[1].proposed.chunk = later_chunk();
+    proposals[1].outcome = Outcome::Card;
+    let placing = placing(&proposals, Duration::from_mins(10), &chunks);
+    assert_eq!(placing.superseded, [proposals[1].id]);
+}
+
+/// A card rule 5 can't place is read as reading twice: one over an
+/// applied change, and one in a chunk whose changes clash. Neither can be
+/// put to the test, so neither is offered.
+#[test]
+fn a_card_rule_5_cannot_place_reads_twice() {
+    let (_dir, mut store) = library("cannot-place");
+    let chunks = [words_in(chunk(), "she has tyype two diabetes daily")];
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                applied(2, 3, "type 2"),
+                refused(3, "two", Some(0.9), None, None),
+                applied(3, 4, "2 diabetes"),
+                refused(5, "daily", Some(0.9), None, None),
+            ],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let fixes = applied_fixes(&proposals);
+    // The changes over words 2-3 and 3-4 share word 3: they clash.
+    let clashing = Text::new(&chunks, &fixes);
+    assert!(clashing.reads_twice(&proposals[3]));
+    // Over word 2-3 alone, a card on word 3 overlaps it.
+    let over = Text::new(&chunks, &fixes[..1]);
+    assert!(over.reads_twice(&proposals[1]));
+    assert!(!over.reads_twice(&proposals[3]));
+}

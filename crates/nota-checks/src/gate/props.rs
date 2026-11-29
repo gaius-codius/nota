@@ -1184,14 +1184,23 @@ fn the_earlier_cases_reach_refusals_and_fixes_beside_earlier_ones() {
     assert!(past >= 4, "{past} applied past doubled ones"); // check-bound
 }
 
-/// The neighbour cases refuse proposals for reading twice across an edge
-/// that would be applied without the neighbours, and apply fixes at an
-/// edge beside other words, so their property isn't passing on cases
-/// where the neighbours never matter.
+/// The neighbour cases refuse proposals for reading twice across each
+/// edge that would be applied without the neighbours, and apply fixes at
+/// an edge beside other words, so their property isn't passing on cases
+/// where a neighbour, before or after, never matters.
 #[test]
 fn the_neighbour_cases_reach_refusals_and_fixes_at_the_edges() {
     let mut runner = TestRunner::deterministic();
-    let (mut refused, mut at_edge) = (0, 0);
+    let (mut before_refused, mut after_refused, mut at_edge) = (0, 0, 0);
+    // Refused for reading twice with `with`, applied alone: a neighbour
+    // is why.
+    let refused_for = |with: &Gated, plain: &Gated| {
+        with.decisions()
+            .iter()
+            .zip(plain.decisions())
+            .filter(|(d, p)| d.rejection() == Some(Rejection::ReadsTwice) && p.applied().is_some())
+            .count()
+    };
     for _ in 0..512 {
         let (case, earlier, before, after) =
             any_beside_case().new_tree(&mut runner).unwrap().current();
@@ -1202,20 +1211,15 @@ fn the_neighbour_cases_reach_refusals_and_fixes_at_the_edges() {
             .as_ref()
             .map(|(text, fixes)| Changed::new(text, fixes.clone()).unwrap());
         let alone = Changed::new(&case.chunk, earlier.clone()).unwrap();
-        let between = alone.clone().between(b.as_ref(), a.as_ref());
-        let gated = gate_changed(&between, &case.offered, &case.proposals);
+        let gate_with = |b: Option<&Changed<'_>>, a: Option<&Changed<'_>>| {
+            gate_changed(&alone.clone().between(b, a), &case.offered, &case.proposals)
+        };
         let plain = gate_changed(&alone, &case.offered, &case.proposals);
-        // Refused for reading twice between them, applied alone: a
-        // neighbour is why.
-        refused += gated
-            .decisions()
-            .iter()
-            .zip(plain.decisions())
-            .filter(|(d, p)| d.rejection() == Some(Rejection::ReadsTwice) && p.applied().is_some())
-            .count();
+        before_refused += refused_for(&gate_with(b.as_ref(), None), &plain);
+        after_refused += refused_for(&gate_with(None, a.as_ref()), &plain);
         // Applied at the chunk's first or last byte, with a neighbour
         // across that edge.
-        at_edge += gated
+        at_edge += gate_with(b.as_ref(), a.as_ref())
             .applied()
             .filter(|f| {
                 let r = f.range();
@@ -1223,7 +1227,15 @@ fn the_neighbour_cases_reach_refusals_and_fixes_at_the_edges() {
             })
             .count();
     }
-    // 12 refused and 89 at an edge with this seed.
-    assert!(refused >= 8, "{refused} refused for a neighbour"); // check-bound
+    // 5 refused for the chunk before, 7 for the one after and 89 at an
+    // edge with this seed.
+    assert!(
+        before_refused >= 3,
+        "{before_refused} refused for the chunk before"
+    ); // check-bound
+    assert!(
+        after_refused >= 4,
+        "{after_refused} refused for the chunk after"
+    ); // check-bound
     assert!(at_edge >= 60, "{at_edge} applied at an edge"); // check-bound
 }

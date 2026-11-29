@@ -1143,7 +1143,7 @@ fn a_neighbours_words_are_not_searched_for_the_span() {
 
 /// Fixes that already read a word twice across the edge (a library from
 /// before neighbours were read) refuse no proposal that leaves them as
-/// they read, and still refuse one that reads twice beside them.
+/// they read.
 #[test]
 fn fixes_that_already_read_twice_across_the_edge_refuse_only_what_reads_twice() {
     let before = changed("She has tyype", &[("tyype", "type")]);

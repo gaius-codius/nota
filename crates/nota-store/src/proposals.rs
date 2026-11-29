@@ -18,9 +18,9 @@
 //! writes the applied ones' changes as one new revision, all in one
 //! transaction, so a run killed before it leaves its proposals to be
 //! placed by the next. **A card moves once more** if a later run's end
-//! finds a fix applied over its words, or one its reading would read words
-//! twice beside, before the user reviewed it: it is superseded by the fix
-//! ([`Outcome::Superseded`]). A review, by the user,
+//! finds a fix applied over its words, or finds its reading would read
+//! words twice with the applied fixes in place, before the user reviewed
+//! it: it is superseded ([`Outcome::Superseded`]). A review, by the user,
 //! is set once ([`Store::review_proposal`]). The schema's triggers
 //! (versions 12 and 13, made again by 14, 16 and 17) refuse anything
 //! else.
@@ -291,8 +291,8 @@ pub enum Outcome {
     /// A "to check" card.
     Card,
     /// A yes the gate refused that isn't a card: it ranked past the card
-    /// cap, or an applied fix leaves it out (the fix changed its words, or
-    /// its reading would read words twice beside the fixes). Logged.
+    /// cap, an applied fix changed its words, or its reading would read
+    /// words twice with the applied fixes in place. Logged.
     OverCap,
     /// A card the user hadn't reviewed when a run's end found a fix applied
     /// over its words, or found that its reading would read words twice
@@ -350,10 +350,11 @@ pub struct Placing {
     /// Yeses the gate refused that become cards.
     pub cards: Vec<ProposalId>,
     /// Yeses the gate refused that aren't cards: ranked past the cap, or
-    /// left out by an applied fix.
+    /// left out by the applied fixes.
     pub over_cap: Vec<ProposalId>,
-    /// Cards, not reviewed, that an applied fix supersedes: over their
-    /// words, or beside them so their reading would read words twice.
+    /// Cards, not reviewed, that are superseded: a fix was applied over
+    /// their words, or their reading would read words twice with the
+    /// applied fixes in place.
     pub superseded: Vec<ProposalId>,
     /// The changes the applied proposals make, none sharing a word.
     pub changes: Vec<Change>,

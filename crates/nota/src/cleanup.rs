@@ -9,8 +9,8 @@
 //! after it, with the fixes applied in them so far, this run's included
 //! ([`chunk`]). At the end, the yeses the gate refused are ranked as "to
 //! check" cards up to the cap, leaving out those on words an applied fix
-//! changed or whose reading would read words twice beside the applied
-//! fixes, a card shown before that the user hasn't reviewed is superseded
+//! changed or whose reading would read words twice with the applied fixes
+//! in place, a card shown before that the user hasn't reviewed is superseded
 //! for the same reasons, freeing its place, and the applied fixes become
 //! one new revision, together in one transaction ([`cards`]).
 //!
@@ -725,13 +725,14 @@ impl Held {
         held
     }
 
-    /// Notes the fixes `proposals`, just stored for `chunk`, applied: a
-    /// chunk gated later in the run reads them as in place beside it.
+    /// Notes the changes the fixes among `proposals`, just stored for
+    /// `chunk`, apply: a chunk gated later in the run reads them as in
+    /// place beside it. Their words aren't held for `chunk` itself, which
+    /// a run asks once.
     fn add(&mut self, chunk: ChunkKey, proposals: &[NewProposal]) {
         for p in proposals {
             if matches!(p.decided, nota_store::Decided::Applied { .. }) {
                 let at = &p.proposed;
-                self.blocked.entry(chunk).or_default().push(at.words);
                 self.applied.add(chunk, at.words, &at.replacement);
             }
         }
@@ -1034,7 +1035,8 @@ pub(crate) struct Ask<'a> {
     pub(crate) asked: &'a [Offer],
     /// The new ones it skipped, with C1's score on each.
     pub(crate) skipped: &'a [(Offer, Skipped)],
-    /// What earlier runs left in it.
+    /// What's settled in and around it: what earlier runs left in it, and
+    /// the chunks beside it with the changes applied in them so far.
     pub(crate) before: Before<'a>,
 }
 

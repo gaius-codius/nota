@@ -281,7 +281,8 @@ pub(crate) struct Neighbour<'a> {
 pub(crate) struct Before<'a> {
     /// Words a review or an earlier fix holds.
     pub(crate) blocked: &'a [WordSpan],
-    /// The changes earlier runs applied, each once and clear of the others.
+    /// The changes applied in it so far, each once and clear of the
+    /// others.
     pub(crate) applied: &'a [Change],
     /// The chunk just before it in session order, if any.
     pub(crate) previous: Option<Neighbour<'a>>,
@@ -377,8 +378,9 @@ fn per_candidate(answers: &Answers, n: usize) -> Vec<Result<Said, Decided>> {
 /// Settles a chunk: the outcome of each of `asked` (the candidates put to
 /// the decider, in order), given `answers`. `offered` is every candidate
 /// the lookup offered in the chunk, which the gate checks a yes against;
-/// `before` is what earlier runs left: words no new fix may change, and
-/// changes the gate reads as in place. Gives one proposal per asked
+/// `before` is what's settled in and around it: words no new fix may
+/// change, and the changes in it and in the chunks beside it, which the
+/// gate reads as in place. Gives one proposal per asked
 /// candidate, in order.
 pub(crate) fn settle(
     chunk: &Chunk,

@@ -79,10 +79,11 @@
 //! - **A chunk may be read between its neighbours** (#331), the chunks read
 //!   just before and after it, each with its own fixes in place
 //!   ([`Changed::between`]). Rule 5 then reads the three joined by single
-//!   spaces, so a fix at the chunk's start may not repeat the last words of
-//!   the chunk before ("type" ending it, "type 2 diabetes" opening this
-//!   one), and a fix at its end may not make a fix at the next chunk's
-//!   start read twice. A neighbour's fix counts as an earlier fix: one that
+//!   spaces, so no fix may read words twice, or make another read twice,
+//!   across either edge: a fix at the chunk's start may not repeat the last
+//!   words of the chunk before ("type" ending it, "type 2 diabetes" opening
+//!   this one), and a fix at its end may not make a fix at the next chunk's
+//!   start read twice, nor the mirrors of those. A neighbour's fix counts as an earlier fix: one that
 //!   already reads twice across the edge refuses only what changes how it
 //!   reads. Rules 1 to 4 read only the chunk's own text, so a span is never
 //!   found, nor a fix placed, in a neighbour. [`would_read_twice`] puts one
@@ -223,9 +224,8 @@ impl<'a> Changed<'a> {
 
     /// This chunk read between the chunks `before` and `after`, each with
     /// its own fixes in place (#331): rule 5 reads the words across each
-    /// edge as the words beside a fix, so a fix at the chunk's start may
-    /// not repeat the last words of the chunk before, and one at its end
-    /// may not make a fix at the next chunk's start read twice. The
+    /// edge as the words beside a fix, so no fix may read words twice, or
+    /// make another read twice, across either edge. The
     /// neighbours' own neighbours, if they have any, aren't read. `None`
     /// for an edge with no chunk across it.
     #[must_use]
