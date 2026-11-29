@@ -686,11 +686,16 @@ fn a_card_after_a_fix_in_the_chunk_before_that_it_would_repeat_is_superseded() {
         )
         .unwrap();
     let mut proposals = store.proposals(SESSION).unwrap();
-    // The card opens the later chunk: "two" read as "type 2 diabetes".
+    // The card opens the later chunk: "two diabetes" read as "type 2
+    // diabetes", which reads nothing twice but for the chunk before.
     proposals[1].proposed.chunk = later_chunk();
+    proposals[1].proposed.words = WordSpan::new(0, 1).unwrap();
     proposals[1].outcome = Outcome::Card;
     let placing = placing(&proposals, Duration::from_mins(10), &chunks);
     assert_eq!(placing.superseded, [proposals[1].id]);
+    // Read without the chunk before, it stays shown.
+    let alone = super::placing(&proposals, Duration::from_mins(10), &chunks[1..]);
+    assert_eq!(alone.superseded, []);
 }
 
 /// A card rule 5 can't place is read as reading twice: one over an
