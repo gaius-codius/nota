@@ -1566,6 +1566,81 @@ fn a_later_yes_beside_other_words_than_an_earlier_fix_is_applied() {
     assert_eq!(fixture.shown(), ["a type of type 2 diabetes"]);
 }
 
+/// Whether `fixture`'s proposal of `heard -> term` was refused for
+/// reading twice.
+fn refused_as_reading_twice(fixture: &Fixture, heard: &str, term: &str) -> bool {
+    matches!(
+        decided_on(fixture, heard, term),
+        Decided::Refused {
+            rule: Refusal::ReadsTwice,
+            ..
+        }
+    )
+}
+
+/// Acceptance (#331): in one run, a yes opening a chunk that would repeat
+/// the word a fix just put at the end of the chunk before it is refused
+/// for reading twice: the run reads its own fixes beside the next chunk.
+#[test]
+fn a_yes_that_reads_twice_after_the_chunk_before_in_one_run_is_refused() {
+    let fixture = Fixture::new(
+        "twice-across-one-run",
+        &["she has tyype", "two diabetes daily"],
+        &["amlodipine"],
+    );
+    learn(&fixture, "tyype", "type");
+    learn(&fixture, "two diabetes", "type 2 diabetes");
+    let fake = Fake::saying_yes([("tyype", "type"), ("two diabetes", "type 2 diabetes")]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    assert!(
+        refused_as_reading_twice(&fixture, "two diabetes", "type 2 diabetes"),
+        "{:?}",
+        fixture.proposals()
+    );
+    assert_eq!(fixture.shown(), ["she has type", "two diabetes daily"]);
+}
+
+/// Acceptance (#331), across runs and the other way: a later run's yes
+/// at the end of a chunk that would make an earlier run's fix opening the
+/// next chunk read twice is refused, though it reads nothing twice itself.
+#[test]
+fn a_later_yes_that_makes_the_next_chunks_fix_read_twice_is_refused() {
+    let fixture = Fixture::new(
+        "twice-across-runs",
+        &["she has tyype", "two diabetes daily"],
+        &["amlodipine"],
+    );
+    learn(&fixture, "two diabetes", "type 2 diabetes");
+    run_saying_yes(&fixture, "two diabetes", "type 2 diabetes");
+    assert_eq!(fixture.shown(), ["she has tyype", "type 2 diabetes daily"]);
+    learn(&fixture, "tyype", "type");
+    run_saying_yes(&fixture, "tyype", "type");
+    assert!(
+        refused_as_reading_twice(&fixture, "tyype", "type"),
+        "{:?}",
+        fixture.proposals()
+    );
+    assert_eq!(fixture.shown(), ["she has tyype", "type 2 diabetes daily"]);
+}
+
+/// Acceptance (#331), the twin: the same yeses beside other words across
+/// the edge are both applied, in one run.
+#[test]
+fn yeses_beside_other_words_across_the_edge_are_applied() {
+    let fixture = Fixture::new(
+        "apart-across",
+        &["she has a tyype", "of two diabetes"],
+        &["amlodipine"],
+    );
+    learn(&fixture, "tyype", "type");
+    learn(&fixture, "two diabetes", "type 2 diabetes");
+    let fake = Fake::saying_yes([("tyype", "type"), ("two diabetes", "type 2 diabetes")]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    assert_eq!(fixture.shown(), ["she has a type", "of type 2 diabetes"]);
+}
+
 /// Every fix of one change records its words and text, so earlier runs'
 /// changes are held once each: the gate gets each change once, which it
 /// could not take twice (two changes on the same words overlap).
@@ -1580,15 +1655,17 @@ fn a_change_of_two_fixes_is_held_once() {
     // A second fix of the same change, as two fixes sharing a word store.
     let both = [fix.clone(), fix.clone()];
     let held = Held::new(&both);
-    let before = held.before(fix.proposed.chunk);
     assert_eq!(
-        before.applied,
-        [Change {
+        held.applied.of(fix.proposed.chunk),
+        [chunk::Change {
             words: fix.proposed.words,
             text: "amlodipine".to_owned(),
         }]
     );
-    assert_eq!(before.blocked, [fix.proposed.words, fix.proposed.words]);
+    assert_eq!(
+        held.blocked(fix.proposed.chunk),
+        [fix.proposed.words, fix.proposed.words]
+    );
 }
 
 /// Acceptance (#326): the hotword diff's offer of a listed term that

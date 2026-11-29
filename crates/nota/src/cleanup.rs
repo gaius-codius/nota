@@ -5,12 +5,14 @@
 //! **propose**, **decide** (the decider answers yes or no on each
 //! candidate), **gate** (C2 checks every yes), and store every candidate
 //! as a proposal with its outcome ([`chunk`]). A chunk's proposals are
-//! committed together. At the end, the yeses the gate refused are ranked
-//! as "to check" cards up to the cap, leaving out those on words an
-//! applied fix changed, a card shown before that the user hasn't
-//! reviewed is superseded if a fix since changed its words, freeing its
-//! place, and the applied fixes become one new revision, together in one
-//! transaction ([`cards`]).
+//! committed together. Each chunk is gated between the chunks before and
+//! after it, with the fixes applied in them so far, this run's included
+//! ([`chunk`]). At the end, the yeses the gate refused are ranked as "to
+//! check" cards up to the cap, leaving out those on words an applied fix
+//! changed or whose reading would read words twice beside the applied
+//! fixes, a card shown before that the user hasn't reviewed is superseded
+//! for the same reasons, freeing its place, and the applied fixes become
+//! one new revision, together in one transaction ([`cards`]).
 //!
 //! **Two sources of candidates.** C4's lookup offers terms from the
 //! session's packs and the learned pairs. Then the hotword diff compares
@@ -102,7 +104,7 @@ mod repeats;
 pub(crate) mod sources;
 pub(crate) mod suspects;
 
-use chunk::{Answers, Before, Change, Chunk, Context, Offer};
+use chunk::{Answers, Applied, Before, Chunk, Context, Offer};
 use suspects::{Failed, Suspects, probe};
 
 #[cfg(test)]
@@ -698,9 +700,8 @@ struct Held {
     proposed: BTreeSet<(ChunkKey, WordSpan, String, String)>,
     /// The words a review or an applied fix holds, by chunk.
     blocked: BTreeMap<ChunkKey, Vec<WordSpan>>,
-    /// The changes applied, by chunk, each once: every fix of a change
-    /// records its words and text.
-    applied: BTreeMap<ChunkKey, Vec<Change>>,
+    /// The changes applied, by chunk, each once.
+    applied: Applied,
 }
 
 impl Held {
@@ -718,24 +719,43 @@ impl Held {
                 held.blocked.entry(at.chunk).or_default().push(at.words);
             }
             if applied {
-                let changes = held.applied.entry(at.chunk).or_default();
-                if !changes.iter().any(|c| c.words == at.words) {
-                    changes.push(Change {
-                        words: at.words,
-                        text: at.replacement.clone(),
-                    });
-                }
+                held.applied.add(at.chunk, at.words, &at.replacement);
             }
         }
         held
     }
 
-    /// What earlier runs left in `chunk`.
-    fn before(&self, chunk: ChunkKey) -> Before<'_> {
-        Before {
-            blocked: self.blocked.get(&chunk).map_or(&[], Vec::as_slice),
-            applied: self.applied.get(&chunk).map_or(&[], Vec::as_slice),
+    /// Notes the fixes `proposals`, just stored for `chunk`, applied: a
+    /// chunk gated later in the run reads them as in place beside it.
+    fn add(&mut self, chunk: ChunkKey, proposals: &[NewProposal]) {
+        for p in proposals {
+            if matches!(p.decided, nota_store::Decided::Applied { .. }) {
+                let at = &p.proposed;
+                self.blocked.entry(chunk).or_default().push(at.words);
+                self.applied.add(chunk, at.words, &at.replacement);
+            }
         }
+    }
+
+    /// What's settled in and around `chunk`, read between the chunks
+    /// `previous` and `next`.
+    fn before<'a>(
+        &'a self,
+        chunk: &Chunk,
+        previous: Option<&'a Chunk>,
+        next: Option<&'a Chunk>,
+    ) -> Before<'a> {
+        Before {
+            blocked: self.blocked(chunk.key()),
+            applied: self.applied.of(chunk.key()),
+            previous: self.applied.beside(previous),
+            next: self.applied.beside(next),
+        }
+    }
+
+    /// The words a review or an applied fix holds in `chunk`.
+    fn blocked(&self, chunk: ChunkKey) -> &[WordSpan] {
+        self.blocked.get(&chunk).map_or(&[], Vec::as_slice)
     }
 
     /// Whether `offer` in `chunk` is new: not proposed before, and in no
@@ -743,11 +763,7 @@ impl Held {
     fn is_new(&self, chunk: ChunkKey, offer: &Offer) -> bool {
         let key = (chunk, offer.words, offer.window.clone(), offer.term.clone());
         !self.proposed.contains(&key)
-            && !self
-                .before(chunk)
-                .blocked
-                .iter()
-                .any(|b| b.overlaps(offer.words))
+            && !self.blocked(chunk).iter().any(|b| b.overlaps(offer.words))
     }
 }
 
@@ -804,8 +820,9 @@ struct Pass<'a> {
 
 /// How a chunk's question went.
 enum Asked {
-    /// Answered, or no answer to read: the chunk's proposals are stored.
-    Settled,
+    /// Answered, or no answer to read: the chunk's proposals, given, are
+    /// stored.
+    Settled(Vec<NewProposal>),
     /// The run must end here, as given.
     Ended(JobEnd),
 }
@@ -839,7 +856,7 @@ impl Pass<'_> {
     /// storing each one's proposals, and drops the decider once done.
     /// Gives how the run ends if it must end before placing.
     fn ask_each(&mut self, read: &Read, mut decider: Box<dyn Decider + Send>) -> Option<JobEnd> {
-        let held = Held::new(&read.proposals);
+        let mut held = Held::new(&read.proposals);
         let offering = offering(self.english, read);
         let total = u64::try_from(offering.len()).unwrap_or(u64::MAX);
         for (n, i) in self.order(&offering).into_iter().enumerate() {
@@ -866,16 +883,20 @@ impl Pass<'_> {
                 .checked_sub(1)
                 .and_then(|p| offering.get(p))
                 .map(|(c, _)| c);
+            let next = offering.get(i + 1).map(|(c, _)| c);
             let ask = Ask {
                 chunk,
                 previous,
                 offered,
                 asked: &asked,
                 skipped: &skipped,
-                before: held.before(chunk.key()),
+                before: held.before(chunk, previous, next),
             };
             match self.ask(&ask, &mut *decider) {
-                Asked::Settled => self.suspects.settled(self.session, chunk.key()),
+                Asked::Settled(proposals) => {
+                    self.suspects.settled(self.session, chunk.key());
+                    held.add(chunk.key(), &proposals);
+                }
                 Asked::Ended(end) => return Some(end),
             }
         }
@@ -921,7 +942,7 @@ impl Pass<'_> {
             .db
             .with(|db| db.add_proposals(self.session, &proposals))
         {
-            Ok(()) => Asked::Settled,
+            Ok(()) => Asked::Settled(proposals),
             Err(e) => Asked::Ended(stored(&e)),
         }
     }
@@ -990,7 +1011,8 @@ impl Pass<'_> {
     fn place(&self, lines: &[FinalLine], rate: SampleRate) -> JobEnd {
         let placed = self.db.with(|db| {
             let proposals = db.proposals(self.session)?;
-            let placing = cards::placing(&proposals, recorded(lines, rate));
+            let chunks: Vec<Chunk> = lines.iter().filter_map(chunk_of).collect();
+            let placing = cards::placing(&proposals, recorded(lines, rate), &chunks);
             db.place_proposals(self.session, &placing)
         });
         match placed {

@@ -30,6 +30,22 @@
 //! out the same way: its card would offer the doubled reading ("type 2
 //! diabetes" just after "type") that the gate refused.
 //!
+//! **Cards that would read words twice beside a fix** (#333). A card's
+//! reading is put to rule 5 at the run's end, with every applied fix in
+//! place, in its chunk and in the chunks just before and after it
+//! ([`nota_checks::would_read_twice`]): its text in place of its words may
+//! not read words twice beside the text around it, nor make an applied fix
+//! read twice in a way it didn't. A card the gate refused for another rule
+//! never met rule 5, and a fix applied since, beside it or just across a
+//! chunk's edge, can change what it reads beside: a card "type" for
+//! "tyype" just before a later fix's "type 2 diabetes". A card shown
+//! already that fails it, if not reviewed, is superseded as one on changed
+//! words is, freeing its place; a refused yes still to rank that fails it
+//! is left out, as one that reads twice is. A card whose words a fix
+//! changed, or whose chunk's changes clash, is left out without the test:
+//! rule 5 can't place it. Rule 5's inner part, a doubled run inside the
+//! replacement, needs the term the gate let through, so it isn't read.
+//!
 //! **The ranking**, best first, is a total order, so the same proposals
 //! always rank the same way whatever order they're read in: the decider's
 //! yes probability (highest first, none last); then the lowest
@@ -39,11 +55,14 @@
 //! then the proposal's number.
 
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use nota_checks::would_read_twice;
 use nota_core::decide::Probability;
-use nota_store::{Change, Decided, Outcome, Placing, Proposal, Refusal};
+use nota_store::{Change, ChunkKey, Decided, Outcome, Placing, Proposal, Refusal};
+
+use super::chunk::{self, Applied, Before, Chunk};
 
 #[cfg(test)]
 mod tests;
@@ -113,6 +132,66 @@ fn reads_twice(yes: &Proposal) -> bool {
     )
 }
 
+/// A session's text as rule 5 reads a card in it: its chunks in session
+/// order, and the changes applied in each.
+struct Text<'a> {
+    /// The chunks with words, in session order.
+    chunks: &'a [Chunk],
+    /// Where each chunk is in `chunks`.
+    at: BTreeMap<ChunkKey, usize>,
+    /// The changes applied in each chunk, written or not.
+    applied: Applied,
+}
+
+impl<'a> Text<'a> {
+    /// The session's `chunks`, with the changes the applied `fixes` make.
+    fn new(chunks: &'a [Chunk], fixes: &[&Proposal]) -> Self {
+        let mut applied = Applied::default();
+        for fix in fixes {
+            let at = &fix.proposed;
+            applied.add(at.chunk, at.words, &at.replacement);
+        }
+        let at = chunks
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.key(), i))
+            .collect();
+        Self {
+            chunks,
+            at,
+            applied,
+        }
+    }
+
+    /// Whether `card`'s reading, its text in place of its words, would
+    /// read words twice with every applied fix in place, in its chunk and
+    /// the chunks beside it, or make one of those fixes read twice (the
+    /// module's docs). A card whose chunk has no words stored has nothing
+    /// to read beside, so it doesn't; one whose chunk's changes clash, or
+    /// that overlaps a change, can't be placed, so it does.
+    fn reads_twice(&self, card: &Proposal) -> bool {
+        let at = &card.proposed;
+        let Some((&i, chunk)) = self
+            .at
+            .get(&at.chunk)
+            .and_then(|i| Some((i, self.chunks.get(*i)?)))
+        else {
+            return false;
+        };
+        let previous = i.checked_sub(1).and_then(|p| self.chunks.get(p));
+        let before = Before {
+            applied: self.applied.of(at.chunk),
+            previous: self.applied.beside(previous),
+            next: self.applied.beside(self.chunks.get(i + 1)),
+            ..Before::NONE
+        };
+        let Some(changed) = chunk::changed(chunk, &before) else {
+            return true;
+        };
+        would_read_twice(&changed, chunk.bytes(at.words), &at.replacement).unwrap_or(true)
+    }
+}
+
 /// The applied fixes among `proposals`, written or not.
 fn applied_fixes(proposals: &[Proposal]) -> Vec<&Proposal> {
     proposals
@@ -121,47 +200,58 @@ fn applied_fixes(proposals: &[Proposal]) -> Vec<&Proposal> {
         .collect()
 }
 
+/// Whether `card` is left out by the applied `fixes`: on words one
+/// changed, or reading words twice with them all in place in `text` (the
+/// module's docs).
+fn left_out(card: &Proposal, fixes: &[&Proposal], text: &Text<'_>) -> bool {
+    on_changed_words(card, fixes) || text.reads_twice(card)
+}
+
 /// The cards shown already, split into those still shown and those not
-/// reviewed on words one of the applied `fixes` changed, which it
-/// supersedes (the module's docs), each in the order they were stored.
+/// reviewed that the applied `fixes` leave out ([`left_out`]), which they
+/// supersede (the module's docs), each in the order they were stored.
 fn shown<'a>(
     proposals: &'a [Proposal],
     fixes: &[&Proposal],
+    text: &Text<'_>,
 ) -> (Vec<&'a Proposal>, Vec<&'a Proposal>) {
     proposals
         .iter()
         .filter(|p| p.outcome == Outcome::Card)
-        .partition(|p| p.reviewed() || !on_changed_words(p, fixes))
+        .partition(|p| p.reviewed() || !left_out(p, fixes, text))
 }
 
 /// The refused yeses still to rank, split into those that can be cards,
-/// best first, and those left out: on words one of the applied `fixes`
-/// changed, or reading words twice (the module's docs), in the order they
-/// were stored.
+/// best first, and those left out: refused for reading twice, or left out
+/// by the applied `fixes` ([`left_out`]; the module's docs), in the order
+/// they were stored.
 fn to_rank<'a>(
     proposals: &'a [Proposal],
     fixes: &[&Proposal],
+    text: &Text<'_>,
 ) -> (Vec<&'a Proposal>, Vec<&'a Proposal>) {
     let (changed, mut rankable): (Vec<&Proposal>, Vec<&Proposal>) = proposals
         .iter()
         .filter(|p| p.outcome == Outcome::ToRank)
-        .partition(|p| on_changed_words(p, fixes) || reads_twice(p));
+        .partition(|p| reads_twice(p) || left_out(p, fixes, text));
     rankable.sort_by(|a, b| rank(a, b));
     (rankable, changed)
 }
 
-/// What the end of a run writes for a session with `proposals` and
-/// `recorded` of recording: the cards shown already that an applied fix
-/// supersedes, which take no place under the cap; its cards up to the
-/// cap; the rest over it, after them the yeses on words an applied fix
-/// changed, which take no place under the cap either; and the change each
-/// applied fix not yet written makes (fixes merged into one change carry
-/// the same words and text, so each is written once).
-pub(crate) fn placing(proposals: &[Proposal], recorded: Duration) -> Placing {
+/// What the end of a run writes for a session with `proposals`,
+/// `recorded` of recording and its `chunks` with words, in session order:
+/// the cards shown already that the applied fixes supersede, which take
+/// no place under the cap; its cards up to the cap; the rest over it,
+/// after them the yeses the applied fixes leave out, which take no place
+/// under the cap either; and the change each applied fix not yet written
+/// makes (fixes merged into one change carry the same words and text, so
+/// each is written once).
+pub(crate) fn placing(proposals: &[Proposal], recorded: Duration, chunks: &[Chunk]) -> Placing {
     let fixes = applied_fixes(proposals);
-    let (shown, superseded) = shown(proposals, &fixes);
+    let text = Text::new(chunks, &fixes);
+    let (shown, superseded) = shown(proposals, &fixes, &text);
     let room = card_cap(recorded).saturating_sub(shown.len());
-    let (ranked, changed) = to_rank(proposals, &fixes);
+    let (ranked, changed) = to_rank(proposals, &fixes, &text);
     let (cards, over) = ranked.split_at(room.min(ranked.len()));
     let mut seen = BTreeSet::new();
     let mut placing = Placing {

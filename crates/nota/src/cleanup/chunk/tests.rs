@@ -203,7 +203,7 @@ fn held_words_leave_another_occurrence_free_to_fix() {
             &Answers::Given(vec![yes()]),
             &Before {
                 blocked: &[held],
-                applied: &[],
+                ..Before::NONE
             },
             &context(),
         );
@@ -225,7 +225,7 @@ fn a_fix_on_held_words_is_covered() {
         &Answers::Given(vec![yes()]),
         &Before {
             blocked: &[span(2, 2)],
-            applied: &[],
+            ..Before::NONE
         },
         &context(),
     );
@@ -404,6 +404,7 @@ fn a_yes_beside_an_earlier_change_is_gated_with_it_in_place() {
         let before = Before {
             blocked: &[earlier.words],
             applied: &[earlier],
+            ..Before::NONE
         };
         let answers = Answers::Given(vec![yes()]);
         settle(&c, &offers, &offers, &answers, &before, &context())
@@ -454,6 +455,7 @@ fn earlier_changes_that_share_words_refuse_every_yes() {
     let before = Before {
         blocked: &[span(1, 3)],
         applied: &applied,
+        ..Before::NONE
     };
     let answers = Answers::Given(vec![yes()]);
     let settled = settle(&c, &offers, &offers, &answers, &before, &context());
@@ -468,4 +470,80 @@ fn earlier_changes_that_share_words_refuse_every_yes() {
             similarity: None,
         }]
     );
+}
+
+/// What the gate makes of a yes to "two diabetes" -> "type 2 diabetes"
+/// opening the chunk "two diabetes daily", read after `previous` with the
+/// changes `applied` in it.
+fn settle_after(previous: &Chunk, applied: &[Change]) -> Vec<NewProposal> {
+    let c = chunk("two diabetes daily", &[]);
+    let offers = [offer(&c, "two diabetes", 0, "type 2 diabetes")];
+    let before = Before {
+        previous: Some(Neighbour {
+            chunk: previous,
+            applied,
+        }),
+        ..Before::NONE
+    };
+    settle(
+        &c,
+        &offers,
+        &offers,
+        &Answers::Given(vec![yes()]),
+        &before,
+        &context(),
+    )
+}
+
+/// Whether `settled` is one yes refused for reading twice.
+fn refused_as_reading_twice(settled: &[NewProposal]) -> bool {
+    matches!(
+        settled,
+        [NewProposal {
+            decided: Decided::Refused {
+                rule: Refusal::ReadsTwice,
+                ..
+            },
+            ..
+        }]
+    )
+}
+
+/// Acceptance (#331): a yes opening a chunk is gated after the chunk
+/// before it, with that chunk's changes in place: one that would repeat a
+/// change to its last word is refused as reading twice, and the same yes
+/// after other words is applied.
+#[test]
+fn a_yes_after_a_neighbours_change_is_gated_with_it_in_place() {
+    let previous = chunk("she has tyype", &[]);
+    let type_at_2 = [Change {
+        words: span(2, 2),
+        text: "type".to_owned(),
+    }];
+    let beside = settle_after(&previous, &type_at_2);
+    assert!(refused_as_reading_twice(&beside), "{beside:?}");
+    let other = settle_after(&chunk("she has a", &[]), &[]);
+    assert_eq!(
+        summary(&other),
+        [(span(0, 1), "type 2 diabetes", "applied")]
+    );
+}
+
+/// A neighbour whose changes share words leaves no text for rule 5 to
+/// read: each yes is refused as reading twice, as for the chunk's own.
+#[test]
+fn a_neighbours_changes_that_share_words_refuse_every_yes() {
+    let previous = chunk("she has a tyype", &[]);
+    let clash = [
+        Change {
+            words: span(2, 3),
+            text: "a type".to_owned(),
+        },
+        Change {
+            words: span(3, 3),
+            text: "type".to_owned(),
+        },
+    ];
+    let settled = settle_after(&previous, &clash);
+    assert!(refused_as_reading_twice(&settled), "{settled:?}");
 }
