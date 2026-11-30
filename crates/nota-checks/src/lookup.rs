@@ -32,7 +32,13 @@
 //! - **Repeats.** A term that starts with the words just before its window
 //!   and goes on past them ("type 2 diabetes" for "2 diabetes" after
 //!   "type") is passed over too, as [`crate::repeats_before`] says: a yes
-//!   would make the text read them twice.
+//!   would make the text read them twice. So is the mirror, a term that
+//!   ends with the words just after its window and has words of its own
+//!   before them ("chronic kidney disease" for "chronic kidney" before
+//!   "disease"), as [`crate::repeats_after`] says. A term wholly the words
+//!   on either side is a term said twice, and is offered. Each side is read
+//!   as the gate reads a fix's, so a word across the window's edge is cut
+//!   there.
 //!
 //! The same text and terms always give the same candidates.
 
@@ -283,8 +289,10 @@ impl<'a> Lookup<'a> {
     /// whether `term` may be offered for `window`; a term it refuses is
     /// passed over (the user's rejected pairs). So is a term that starts
     /// with the words just before the window in `text`
-    /// ([`repeats_before`](crate::repeats_before)), which a yes would make
-    /// read twice.
+    /// and goes on past them ([`repeats_before`](crate::repeats_before)),
+    /// or ends with the words just after it and has words of its own before
+    /// them ([`repeats_after`](crate::repeats_after)), which a yes would
+    /// make read twice.
     #[must_use]
     pub fn find(&self, text: &str, allows: &dyn Fn(&str, &str) -> bool) -> Vec<Candidate> {
         let words: Vec<Word<'_>> = window_words(text)
@@ -295,9 +303,17 @@ impl<'a> Lookup<'a> {
                 zipf: self.language.zipf(text).value(),
             })
             .collect();
-        // The chunk's words for the repeat check, split once: those before
-        // a window are the ones that end by its start.
-        let (ends, said): (Vec<usize>, Vec<String>) = repeat::spans(text).into_iter().unzip();
+        // The chunk's words for the repeat check, split once, and read on
+        // each side of a window as the gate reads a fix's sides.
+        let said = repeat::Split::new(text);
+        // The repeat tests read no further from a window than a term's
+        // count of words.
+        let reach = self
+            .entries
+            .iter()
+            .map(|e| e.words.len())
+            .max()
+            .unwrap_or(0);
         let mut exact = Vec::new();
         let mut scored = Vec::new();
         // An alias may be heard as more words than it's written in ("endside"
@@ -313,9 +329,13 @@ impl<'a> Lookup<'a> {
                 if window.letters.len() < MIN_LETTERS || self.has_known_word(&window) {
                     continue;
                 }
-                let before = &said[..ends.partition_point(|&end| end <= run[0].span.start)];
-                let fits =
-                    |e: &Entry| allows(&window.text, &e.term) && !repeat::repeats(before, &e.words);
+                let before = said.before(run[0].span.start, reach);
+                let after = said.after(run[n - 1].span.end, reach);
+                let fits = |e: &Entry| {
+                    allows(&window.text, &e.term)
+                        && !repeat::repeats(&before, &e.words)
+                        && !repeat::repeats_next(&after, &e.words)
+                };
                 if let Some(hit) = self.exact(&window, start, &fits) {
                     exact.push(hit);
                 } else if n <= MAX_WORDS

@@ -2,10 +2,10 @@
 //! replaces: "type 2 diabetes" for "2 diabetes" where the chunk reads "type
 //! 2 diabetes" would make it read "type type 2 diabetes". Neither source of
 //! candidates offers one (the code checks spec, C4 and the hotword diff),
-//! the hotword diff offers none that repeats the words after its span
-//! either ([`repeats_after`]), and the gate refuses a fix that reads words
-//! twice beside the words around it once it's placed, after them as well
-//! as before, each side read apart ([`readings`]).
+//! nor one that repeats the words after its span ([`repeats_after`]), and
+//! the gate refuses a fix that reads words twice beside the words around
+//! it once it's placed, after them as well as before, each side read apart
+//! ([`readings`]).
 //!
 //! A replacement that is **wholly** the words before isn't a repeat here:
 //! "furosemide" for "horosemi de" in "furosemide horosemi de" is a term
@@ -27,6 +27,8 @@
 //! same run reads twice too: the beam's "type type 2 diabetes". Real terms
 //! double a word ("beri beri", "mahi mahi"), so a doubled run counts only
 //! where the term it was offered through doesn't hold it ([`doubles_outside`]).
+
+use std::ops::Range;
 
 use crate::gate::fold;
 
@@ -95,7 +97,7 @@ pub(crate) fn readings(before: &str, replacement: &str, after: &str) -> Readings
     let replacement = words(replacement);
     Readings {
         before: repeat_lengths(&words(before), &replacement),
-        after: after_lengths(after, &replacement),
+        after: after_lengths(&words(after), &replacement),
     }
 }
 
@@ -104,20 +106,38 @@ pub(crate) fn readings(before: &str, replacement: &str, after: &str) -> Readings
 /// count k of one or more, fewer than its own words, its last k words are
 /// the first k words of `after`. The mirror of [`repeats_before`]; a
 /// replacement wholly the words after is a term said twice, so isn't one.
-pub(crate) fn repeats_after(after: &str, replacement: &str) -> bool {
-    !after_lengths(after, &words(replacement)).is_empty()
+///
+/// ```
+/// use nota_checks::repeats_after;
+///
+/// assert!(repeats_after(" diabetes now", "type 2 diabetes"));
+/// assert!(repeats_after(" 2 Diabetes now", "type 2 diabetes"));
+/// assert!(!repeats_after(" now", "type 2 diabetes"));
+/// // A term said twice.
+/// assert!(!repeats_after(" furosemide then", "furosemide"));
+/// ```
+#[must_use]
+pub fn repeats_after(after: &str, replacement: &str) -> bool {
+    repeats_next(&words(after), &words(replacement))
+}
+
+/// Whether `replacement`'s words end with the first of `after`'s: the same
+/// test as [`repeats_after`], on words already split.
+pub(crate) fn repeats_next(after: &[String], replacement: &[String]) -> bool {
+    !after_lengths(after, replacement).is_empty()
 }
 
 /// How many of `replacement`'s last words are the first of `after`'s, for
-/// each count that is.
-fn after_lengths(after: &str, replacement: &[String]) -> Vec<usize> {
-    // The mirror of the test before: read backwards, the words after come
-    // before the replacement, and its last words are its first.
-    let mut after = words(after);
-    after.reverse();
-    let mut backwards = replacement.to_vec();
-    backwards.reverse();
-    repeat_lengths(&after, &backwards)
+/// each count that is: none for a replacement wholly the words after,
+/// which is a term said twice. The mirror of [`repeat_lengths`].
+fn after_lengths(after: &[String], replacement: &[String]) -> Vec<usize> {
+    if after.starts_with(replacement) {
+        return Vec::new();
+    }
+    let most = after.len().min(replacement.len().saturating_sub(1));
+    (1..=most)
+        .filter(|&k| after[..k] == replacement[replacement.len() - k..])
+        .collect()
 }
 
 /// Whether `replacement` holds a run of words followed at once by the same
@@ -177,31 +197,89 @@ fn held_from(replacement: &[String], term: &[String]) -> Vec<usize> {
     held
 }
 
+/// A text's words, split once, to read the words on either side of a place
+/// in it as [`words`] reads the text on that side: the words that end by
+/// the place, or start from it, and the part of a word across it. So the
+/// lookup reads each window's sides as the gate reads a fix's, without
+/// splitting the text again for each window. Each side is read only as far
+/// as `limit` words from the place: the repeat tests read no further than
+/// the replacement's own count of words.
+#[derive(Debug)]
+pub(crate) struct Split<'t> {
+    /// The text.
+    text: &'t str,
+    /// Each word's bytes in the text, in order.
+    spans: Vec<Range<usize>>,
+    /// Each word, as [`spans`] gives it.
+    words: Vec<String>,
+}
+
+impl<'t> Split<'t> {
+    /// `text`'s words, split once.
+    pub(crate) fn new(text: &'t str) -> Self {
+        let (spans, words) = spans(text).into_iter().unzip();
+        Self { text, spans, words }
+    }
+
+    /// The last `limit` words of the text before byte `at`, a character
+    /// boundary: those of `words(&text[..at])`.
+    pub(crate) fn before(&self, at: usize, limit: usize) -> Vec<String> {
+        let whole = self.spans.partition_point(|s| s.end <= at);
+        // A word across `at` has its part before as a word too; where none
+        // is across, the part is empty.
+        let cut = self.spans.get(whole).map_or(at, |s| s.start.min(at));
+        let mut out = self.words[whole.saturating_sub(limit)..whole].to_vec();
+        out.extend(words(&self.text[cut..at]));
+        out.drain(..out.len().saturating_sub(limit));
+        out
+    }
+
+    /// The first `limit` words of the text from byte `at`, a character
+    /// boundary: those of `words(&text[at..])`.
+    pub(crate) fn after(&self, at: usize, limit: usize) -> Vec<String> {
+        let first = self.spans.partition_point(|s| s.end <= at);
+        // The first word that ends past `at`, or its part after `at` if it
+        // starts before it.
+        let mut out = self
+            .spans
+            .get(first)
+            .map_or_else(Vec::new, |s| words(&self.text[s.start.max(at)..s.end]));
+        out.extend(self.words.iter().skip(first + 1).take(limit).cloned());
+        out.truncate(limit);
+        out
+    }
+}
+
 /// The words of `s`, in order: see [`spans`].
 pub(crate) fn words(s: &str) -> Vec<String> {
     spans(s).into_iter().map(|(_, word)| word).collect()
 }
 
-/// The words of `s`, in order, each with the byte where it ends: runs of
-/// letters and digits of any script, each lowercased as the gate's span
-/// match does, with an apostrophe between two of them kept inside the word
-/// ("patient's" is one word, so it isn't "s").
-pub(crate) fn spans(s: &str) -> Vec<(usize, String)> {
+/// The words of `s`, in order, each with its bytes in `s`, from its first
+/// character's start to its last one's end: runs of letters and digits of
+/// any script, each lowercased as the gate's span match does, with an
+/// apostrophe between two of them kept inside the word ("patient's" is one
+/// word, so it isn't "s").
+fn spans(s: &str) -> Vec<(Range<usize>, String)> {
     let mut out = Vec::new();
     let mut word = String::new();
+    let mut start = 0;
     let mut chars = s.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         let next_in_word = chars.peek().is_some_and(|&(_, n)| n.is_alphanumeric());
         if c.is_alphanumeric() {
+            if word.is_empty() {
+                start = i;
+            }
             word.push(fold(c));
         } else if matches!(c, '\'' | '\u{2019}') && !word.is_empty() && next_in_word {
             word.push('\'');
         } else if !word.is_empty() {
-            out.push((i, std::mem::take(&mut word)));
+            out.push((start..i, std::mem::take(&mut word)));
         }
     }
     if !word.is_empty() {
-        out.push((s.len(), word));
+        out.push((start..s.len(), word));
     }
     out
 }

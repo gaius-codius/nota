@@ -18,13 +18,13 @@
 //! - The hotword diff, the second source of candidates:
 //!   [`hotword_candidates`] with a [`HotwordList`].
 //! - Neither source offers a replacement that repeats the words just before
-//!   its span and goes on past them: [`repeats_before`]. The hotword diff
-//!   offers none that ends with the words just after its span and has
-//!   words of its own before them either. One wholly the words on either
-//!   side is a term said twice, and is offered. The gate refuses a fix
-//!   that, among the chunk's other fixes, reads words twice beside it, or
-//!   whose replacement doubles a run of words its candidate's term
-//!   doesn't hold ([`Rejection::ReadsTwice`]).
+//!   its span and goes on past them ([`repeats_before`]), nor one that ends
+//!   with the words just after its span and has words of its own before
+//!   them ([`repeats_after`]). One wholly the words on either side is a
+//!   term said twice, and is offered. The gate refuses a fix that, among
+//!   the chunk's other fixes, reads words twice beside it, or whose
+//!   replacement doubles a run of words its candidate's term doesn't hold
+//!   ([`Rejection::ReadsTwice`]).
 //!
 //! ```
 //! use nota_checks::letter_similarity;
@@ -76,6 +76,6 @@ pub use lookup::{
 };
 pub use phonetic::Sounds;
 pub use precheck::{Asked, LOW_LOG_PROB_PERCENT, LowLogProb, PreCheck, Signal, Skipped, precheck};
-pub use repeat::repeats_before;
+pub use repeat::{repeats_after, repeats_before};
 pub use similarity::{MAX_LETTERS, Similarity, TooLong, letter_similarity};
 pub use words::{WordListError, Zipf};

@@ -5,8 +5,9 @@
 //! - the term list's order, and terms listed twice, don't change the
 //!   result;
 //! - no two candidates share a word, and each one's span holds its window;
-//! - no candidate's term repeats the words just before its window, and so
-//!   no fix the gate applies on a yes to each candidate does.
+//! - no candidate's term repeats the words just before its window, nor
+//!   those just after it, and so no fix the gate applies on a yes to each
+//!   candidate does.
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -17,7 +18,7 @@ use crate::language::english;
 use crate::{Offered, Proposal, gate};
 
 /// Terms the lists are drawn from: one and several words, a digit.
-const TERMS: [&str; 12] = [
+const TERMS: [&str; 13] = [
     "amlodipine",
     "nifedipine",
     "felodipine",
@@ -30,6 +31,7 @@ const TERMS: [&str; 12] = [
     "NSAID",
     "GLP-1",
     "ramipril",
+    "chronic kidney disease",
 ];
 
 /// Aliases a term may have.
@@ -136,6 +138,28 @@ fn any_planted_text() -> impl Strategy<Value = String> {
         .prop_map(|(before, planted, after)| format!("{before} {planted} {after}"))
 }
 
+/// Phrases planted in a chunk so a term's last words come just after words
+/// it may be offered for: the term heard right, or its first words
+/// misheard.
+const PLANTED_AFTER: [&str; 6] = [
+    "chronic kidney disease",
+    "chronic kidny disease",
+    "kronic kidney disease",
+    "beta blocker blocker",
+    "bayta bluker blocker",
+    "hart failyer failure",
+];
+
+/// A chunk with one of [`PLANTED_AFTER`] among words from [`any_text`].
+fn any_planted_after_text() -> impl Strategy<Value = String> {
+    (
+        any_text(),
+        proptest::sample::select(&PLANTED_AFTER[..]),
+        any_text(),
+    )
+        .prop_map(|(before, planted, after)| format!("{before} {planted} {after}"))
+}
+
 /// The candidates `terms` offer in `text`, in English, with nothing
 /// rejected.
 fn find(terms: &[Term], text: &str) -> Vec<Candidate> {
@@ -212,6 +236,21 @@ proptest! {
             prop_assert!(!repeats(&text[..fix.range().start], fix.replacement()), "{:?}", fix);
         }
     }
+
+    /// No candidate's term ends with the words just after its window and
+    /// has words of its own before them, and no fix the gate applies on a
+    /// yes to every candidate does.
+    #[test]
+    fn no_candidate_or_fix_repeats_the_words_after(terms in any_terms(), text in any_planted_after_text()) {
+        let found = find(&terms, &text);
+        for c in &found {
+            prop_assert!(!repeats_after(&text[c.span().end..], c.term()), "{:?}", c);
+        }
+        let gated = gate(&text, &offered(&found), &yeses(&found));
+        for fix in gated.applied() {
+            prop_assert!(!repeats_after(&text[fix.range().end..], fix.replacement()), "{:?}", fix);
+        }
+    }
 }
 
 /// Whether `replacement` starts with the last words of `before` and goes
@@ -219,15 +258,29 @@ proptest! {
 /// properties don't check it with itself: words are runs of ASCII letters
 /// and digits, lowercased (the chunks here have no other letters).
 pub(crate) fn repeats(before: &str, replacement: &str) -> bool {
-    let words = |s: &str| -> Vec<String> {
-        s.to_ascii_lowercase()
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|w| !w.is_empty())
-            .map(str::to_owned)
-            .collect()
-    };
-    let (before, replacement) = (words(before), words(replacement));
-    (1..replacement.len()).any(|k| before.ends_with(&replacement[..k]))
+    let (before, replacement) = (ascii_words(before), ascii_words(replacement));
+    // Wholly the words before: a term said twice.
+    !before.ends_with(&replacement)
+        && (1..replacement.len()).any(|k| before.ends_with(&replacement[..k]))
+}
+
+/// Whether `replacement` ends with the first words of `after` and has
+/// words of its own before them, written apart from
+/// [`crate::repeats_after`] as [`repeats`] is from its mirror.
+fn repeats_after(after: &str, replacement: &str) -> bool {
+    let (after, replacement) = (ascii_words(after), ascii_words(replacement));
+    // Wholly the words after: a term said twice.
+    !after.starts_with(&replacement)
+        && (1..replacement.len()).any(|k| after.starts_with(&replacement[replacement.len() - k..]))
+}
+
+/// The runs of ASCII letters and digits of `s`, lowercased.
+fn ascii_words(s: &str) -> Vec<String> {
+    s.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// `found` as the gate's offered list.
@@ -289,4 +342,41 @@ fn the_planted_chunks_reach_the_repeat() {
         reached += usize::from(offered_there && !covered);
     }
     assert!(reached >= 20, "{reached} planted chunks reach the repeat"); // check-bound
+}
+
+/// The chunks planted for the side after reach the repeat: in many, a term
+/// is offered for the words before a planted phrase's last word once
+/// another word stands after them, and with that last word there, nothing
+/// covers them. So the property above meets terms the lookup passed over
+/// for repeating the words after.
+#[test]
+fn the_planted_chunks_reach_the_repeat_after() {
+    let mut runner = TestRunner::deterministic();
+    let mut reached = 0;
+    for _ in 0..256 {
+        // Drawn as the property draws them.
+        let (terms, text) = (any_terms(), any_planted_after_text())
+            .new_tree(&mut runner)
+            .unwrap()
+            .current();
+        // The planted phrase's last word, and where the words before it end.
+        let Some((last, end)) = PLANTED_AFTER.iter().find_map(|p| {
+            let at = text.find(p)?;
+            let space = p.rfind(' ')?;
+            Some((at + space + 1..at + p.len(), at + space))
+        }) else {
+            continue;
+        };
+        let mut swapped = text.clone();
+        swapped.replace_range(last.clone(), "the");
+        let word = &text[last];
+        let offered_there = find(&terms, &swapped)
+            .iter()
+            .any(|c| c.span().end == end && c.term().ends_with(word));
+        let covered = find(&terms, &text)
+            .iter()
+            .any(|c| c.span().start < end && end <= c.span().end);
+        reached += usize::from(offered_there && !covered);
+    }
+    assert!(reached >= 20, "{reached} reach the repeat after"); // check-bound
 }

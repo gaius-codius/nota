@@ -77,16 +77,21 @@ fn words_are_letters_and_digits_of_any_script() {
     assert_eq!(words("  "), Vec::<String>::new());
 }
 
-/// Each word's span ends where its last character does.
+/// Each word's span runs from its first character's start to its last
+/// one's end.
 #[test]
-fn spans_end_after_each_word() {
+fn spans_hold_each_word() {
     assert_eq!(
         spans("a bé, c"),
         [
-            (1, "a".to_owned()),
-            (5, "bé".to_owned()),
-            (8, "c".to_owned())
+            (0..1, "a".to_owned()),
+            (2..5, "bé".to_owned()),
+            (7..8, "c".to_owned())
         ]
+    );
+    assert_eq!(
+        spans(" é's x"),
+        [(1..5, "é's".to_owned()), (6..7, "x".to_owned())]
     );
 }
 
@@ -215,5 +220,50 @@ fn the_test_after_is_the_gates_side_after() {
             !readings("", replacement, after).after.is_empty(),
             "{after:?} {replacement:?}"
         );
+    }
+}
+
+/// A word across the place read is cut there, as splitting the text on
+/// each side would cut it.
+#[test]
+fn a_split_cuts_a_word_across_the_place() {
+    let split = Split::new("So kidneyé’s now");
+    // "kidneyé’s" runs from byte 3; "kidney" ends at byte 9.
+    assert_eq!(split.before(9, 5), words("So kidney"));
+    assert_eq!(split.after(9, 5), words("é’s now"));
+    assert_eq!(split.before(3, 5), words("So"));
+    assert_eq!(split.after(3, 5), words("kidneyé’s now"));
+    assert_eq!(words("é’s now"), ["é's", "now"]);
+    // Only as far as the limit.
+    assert_eq!(split.before(9, 1), words("kidney"));
+    assert_eq!(split.after(9, 1), words("é’s"));
+    assert_eq!(split.after(3, 0), Vec::<String>::new());
+}
+
+/// The first `limit` of `words`.
+fn first(words: Vec<String>, limit: usize) -> Vec<String> {
+    words.into_iter().take(limit).collect()
+}
+
+/// The last `limit` of `words`.
+fn last(words: Vec<String>, limit: usize) -> Vec<String> {
+    let skip = words.len().saturating_sub(limit);
+    words.into_iter().skip(skip).collect()
+}
+
+proptest::proptest! {
+    /// Reading a split text at any place gives the words of the text on
+    /// each side of it, as far as the limit.
+    #[test]
+    fn a_split_reads_each_side_as_its_words(
+        text in "([a-zé'’ ,.-]|[0-9]){0,40}",
+        place in 0usize..64,
+        limit in 0usize..8,
+    ) {
+        let split = Split::new(&text);
+        let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+        let at = bounds[place % bounds.len()];
+        proptest::prop_assert_eq!(split.before(at, limit), last(words(&text[..at]), limit));
+        proptest::prop_assert_eq!(split.after(at, limit), first(words(&text[at..]), limit));
     }
 }
