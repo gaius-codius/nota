@@ -401,3 +401,33 @@ fn a_doubled_word_of_a_term_not_held_whole_is_not_a_candidate() {
     );
     assert_eq!(changes(&got), Vec::<String>::new());
 }
+
+/// Acceptance (#332): a listed term that doubles a word and is held whole
+/// is offered even when an earlier listed term shares its word: the diff
+/// names the first term, in list order, whose gate term holds every
+/// doubled run, as the gate picks among its offers.
+#[test]
+fn a_doubled_term_after_a_shorter_one_is_still_offered() {
+    let got = found(
+        "she had may he may he once",
+        "she had mahi mahi once",
+        &["mahi", "mahi mahi"],
+    );
+    assert_eq!(
+        changes(&got),
+        ["may he may he -> mahi mahi (mahi mahi, mahi)"]
+    );
+    assert_eq!(gate_terms(&got), ["mahi mahi"]);
+}
+
+/// With no listed term that holds the doubled run, the first term still
+/// names the difference, and rule 5 drops it.
+#[test]
+fn a_doubled_run_no_term_holds_is_dropped_whatever_the_list_order() {
+    let got = found(
+        "she had may he may he once",
+        "she had mahi mahi once",
+        &["mahi", "mahi fish"],
+    );
+    assert_eq!(changes(&got), Vec::<String>::new());
+}
