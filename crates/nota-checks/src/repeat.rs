@@ -20,8 +20,8 @@
 //! ("Type-2 diabetes" repeats "type"), "α" is a word, and an apostrophe
 //! inside a word keeps it whole ("patient's" isn't "s"). Every count of
 //! words is checked, so "type 2" before "diabetes" repeats too. The words
-//! before may be across a sentence's end; a replacement that repeats them
-//! is still passed over.
+//! before or after may be across a sentence's end; a replacement that
+//! repeats them is still passed over.
 //!
 //! **Inside a replacement** (#321), a run of words followed at once by the
 //! same run reads twice too: the beam's "type type 2 diabetes". Real terms
