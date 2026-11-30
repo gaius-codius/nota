@@ -16,10 +16,10 @@
 //!    that heard "type type 2 diabetes" where the final pass heard "type to
 //!    diabeetus" would make the text read "type" twice. Nor do they end
 //!    with the heard words just after it and have words of their own
-//!    before them ([`crate::repeat`]'s test after, #343): "type 2
-//!    diabetes" for "tyipe to diabeetus" before "diabetes" would read
-//!    "diabetes" twice. Boosted words that are wholly the heard words on
-//!    either side are a term said twice, and pass;
+//!    before them ([`crate::repeats_after`], #343): "type 2 diabetes" for
+//!    "tyipe to diabeetus" before "diabetes" would read "diabetes" twice.
+//!    Boosted words that are wholly the heard words on either side are a
+//!    term said twice, and pass;
 //! 5. the boosted words hold no run of words followed at once by the same
 //!    run that the candidate's [`HotwordCandidate::gate_term`] doesn't hold
 //!    ([`crate::repeat`]'s inside test, the gate's own): "type type 2

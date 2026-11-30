@@ -229,25 +229,41 @@ fn the_test_after_is_the_gates_side_after() {
 fn a_split_cuts_a_word_across_the_place() {
     let split = Split::new("So kidneyé’s now");
     // "kidneyé’s" runs from byte 3; "kidney" ends at byte 9.
-    assert_eq!(split.before(9).to_vec(), words("So kidney"));
-    assert_eq!(split.after(9).to_vec(), words("é’s now"));
-    assert_eq!(split.before(3).to_vec(), words("So"));
-    assert_eq!(split.after(3).to_vec(), words("kidneyé’s now"));
+    assert_eq!(split.before(9, 5), words("So kidney"));
+    assert_eq!(split.after(9, 5), words("é’s now"));
+    assert_eq!(split.before(3, 5), words("So"));
+    assert_eq!(split.after(3, 5), words("kidneyé’s now"));
     assert_eq!(words("é’s now"), ["é's", "now"]);
+    // Only as far as the limit.
+    assert_eq!(split.before(9, 1), words("kidney"));
+    assert_eq!(split.after(9, 1), words("é’s"));
+    assert_eq!(split.after(3, 0), Vec::<String>::new());
+}
+
+/// The first `limit` of `words`.
+fn first(words: Vec<String>, limit: usize) -> Vec<String> {
+    words.into_iter().take(limit).collect()
+}
+
+/// The last `limit` of `words`.
+fn last(words: Vec<String>, limit: usize) -> Vec<String> {
+    let skip = words.len().saturating_sub(limit);
+    words.into_iter().skip(skip).collect()
 }
 
 proptest::proptest! {
     /// Reading a split text at any place gives the words of the text on
-    /// each side of it.
+    /// each side of it, as far as the limit.
     #[test]
     fn a_split_reads_each_side_as_its_words(
         text in "([a-zé'’ ,.-]|[0-9]){0,40}",
         place in 0usize..64,
+        limit in 0usize..8,
     ) {
         let split = Split::new(&text);
         let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
         let at = bounds[place % bounds.len()];
-        proptest::prop_assert_eq!(&*split.before(at), &words(&text[..at])[..]);
-        proptest::prop_assert_eq!(&*split.after(at), &words(&text[at..])[..]);
+        proptest::prop_assert_eq!(split.before(at, limit), last(words(&text[..at]), limit));
+        proptest::prop_assert_eq!(split.after(at, limit), first(words(&text[at..]), limit));
     }
 }

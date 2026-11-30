@@ -82,9 +82,9 @@ fn same(got: &[Found], want: &[Found], tolerance: f64) -> bool {
 }
 
 /// Where `window`, words joined by one space, is in `text`: the bytes from
-/// its first word's start to its last word's end. With `at`, the window's first word's index, as the
-/// invented fixture records it, it's there; without, its first occurrence
-/// (the bench's export records no place). Words are the lookup's, runs of
+/// its first word's start to its last word's end. With `at`, the window's
+/// first word's index, as the invented fixture records it, it's there;
+/// without, its first occurrence (the bench's export records no place). Words are the lookup's, runs of
 /// ASCII letters, digits, apostrophes and hyphens.
 fn window_place(text: &str, window: &str, at: Option<usize>) -> Option<Range<usize>> {
     let in_word = |c: char| c.is_ascii_alphanumeric() || c == '\'' || c == '-';

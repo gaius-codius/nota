@@ -21,10 +21,10 @@
 //!   its span and goes on past them ([`repeats_before`]), nor one that ends
 //!   with the words just after its span and has words of its own before
 //!   them ([`repeats_after`]). One wholly the words on either side is a
-//!   term said twice, and is offered. The gate refuses a fix
-//!   that, among the chunk's other fixes, reads words twice beside it, or
-//!   whose replacement doubles a run of words its candidate's term
-//!   doesn't hold ([`Rejection::ReadsTwice`]).
+//!   term said twice, and is offered. The gate refuses a fix that, among
+//!   the chunk's other fixes, reads words twice beside it, or whose
+//!   replacement doubles a run of words its candidate's term doesn't hold
+//!   ([`Rejection::ReadsTwice`]).
 //!
 //! ```
 //! use nota_checks::letter_similarity;

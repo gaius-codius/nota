@@ -3,9 +3,9 @@
 //! 2 diabetes" would make it read "type type 2 diabetes". Neither source of
 //! candidates offers one (the code checks spec, C4 and the hotword diff),
 //! nor one that repeats the words after its span ([`repeats_after`]), and
-//! the gate refuses a fix that reads words
-//! twice beside the words around it once it's placed, after them as well
-//! as before, each side read apart ([`readings`]).
+//! the gate refuses a fix that reads words twice beside the words around
+//! it once it's placed, after them as well as before, each side read apart
+//! ([`readings`]).
 //!
 //! A replacement that is **wholly** the words before isn't a repeat here:
 //! "furosemide" for "horosemi de" in "furosemide horosemi de" is a term
@@ -28,7 +28,6 @@
 //! double a word ("beri beri", "mahi mahi"), so a doubled run counts only
 //! where the term it was offered through doesn't hold it ([`doubles_outside`]).
 
-use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::gate::fold;
@@ -202,7 +201,9 @@ fn held_from(replacement: &[String], term: &[String]) -> Vec<usize> {
 /// in it as [`words`] reads the text on that side: the words that end by
 /// the place, or start from it, and the part of a word across it. So the
 /// lookup reads each window's sides as the gate reads a fix's, without
-/// splitting the text again for each window.
+/// splitting the text again for each window. Each side is read only as far
+/// as `limit` words from the place: the repeat tests read no further than
+/// the replacement's own count of words.
 #[derive(Debug)]
 pub(crate) struct Split<'t> {
     /// The text.
@@ -220,34 +221,32 @@ impl<'t> Split<'t> {
         Self { text, spans, words }
     }
 
-    /// The words of the text before byte `at`, a character boundary:
-    /// `words(&text[..at])`.
-    pub(crate) fn before(&self, at: usize) -> Cow<'_, [String]> {
+    /// The last `limit` words of the text before byte `at`, a character
+    /// boundary: those of `words(&text[..at])`.
+    pub(crate) fn before(&self, at: usize, limit: usize) -> Vec<String> {
         let whole = self.spans.partition_point(|s| s.end <= at);
-        match self.spans.get(whole) {
-            // A word across `at`: its part before is a word too.
-            Some(across) if across.start < at => {
-                let mut out = self.words[..whole].to_vec();
-                out.extend(words(&self.text[across.start..at]));
-                Cow::Owned(out)
-            }
-            _ => Cow::Borrowed(&self.words[..whole]),
-        }
+        // A word across `at` has its part before as a word too; where none
+        // is across, the part is empty.
+        let cut = self.spans.get(whole).map_or(at, |s| s.start.min(at));
+        let mut out = self.words[whole.saturating_sub(limit)..whole].to_vec();
+        out.extend(words(&self.text[cut..at]));
+        out.drain(..out.len().saturating_sub(limit));
+        out
     }
 
-    /// The words of the text from byte `at`, a character boundary:
-    /// `words(&text[at..])`.
-    pub(crate) fn after(&self, at: usize) -> Cow<'_, [String]> {
+    /// The first `limit` words of the text from byte `at`, a character
+    /// boundary: those of `words(&text[at..])`.
+    pub(crate) fn after(&self, at: usize, limit: usize) -> Vec<String> {
         let first = self.spans.partition_point(|s| s.end <= at);
-        match self.spans.get(first) {
-            // A word across `at`: its part after is a word too.
-            Some(across) if across.start < at => {
-                let mut out = words(&self.text[at..across.end]);
-                out.extend_from_slice(&self.words[first + 1..]);
-                Cow::Owned(out)
-            }
-            _ => Cow::Borrowed(&self.words[first..]),
-        }
+        // The first word that ends past `at`, or its part after `at` if it
+        // starts before it.
+        let mut out = self
+            .spans
+            .get(first)
+            .map_or_else(Vec::new, |s| words(&self.text[s.start.max(at)..s.end]));
+        out.extend(self.words.iter().skip(first + 1).take(limit).cloned());
+        out.truncate(limit);
+        out
     }
 }
 
