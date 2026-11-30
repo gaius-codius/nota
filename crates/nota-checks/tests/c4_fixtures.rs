@@ -12,10 +12,13 @@
 // Test code throughout: clippy allows unwraps and panics in it.
 #![cfg(test)]
 
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use nota_checks::{English, Lookup, Matched, Offered, Proposal, Term, gate, repeats_before};
+use nota_checks::{
+    English, Lookup, Matched, Offered, Proposal, Term, gate, repeats_after, repeats_before,
+};
 use serde_json::Value;
 
 /// English's rules, unpacked once per test process.
@@ -78,20 +81,20 @@ fn same(got: &[Found], want: &[Found], tolerance: f64) -> bool {
             .all(|(g, w)| g.0 == w.0 && g.1 == w.1 && (g.2 - w.2).abs() <= tolerance)
 }
 
-/// Where `window`, words joined by one space, is in `text`: the byte its
-/// first word starts at. With `at`, the window's first word's index, as the
+/// Where `window`, words joined by one space, is in `text`: the bytes from
+/// its first word's start to its last word's end. With `at`, the window's first word's index, as the
 /// invented fixture records it, it's there; without, its first occurrence
 /// (the bench's export records no place). Words are the lookup's, runs of
 /// ASCII letters, digits, apostrophes and hyphens.
-fn window_start(text: &str, window: &str, at: Option<usize>) -> Option<usize> {
+fn window_place(text: &str, window: &str, at: Option<usize>) -> Option<Range<usize>> {
     let in_word = |c: char| c.is_ascii_alphanumeric() || c == '\'' || c == '-';
-    let mut words: Vec<(usize, &str)> = Vec::new();
+    let mut words: Vec<(Range<usize>, &str)> = Vec::new();
     let mut start = None;
     for (i, c) in text.char_indices().chain([(text.len(), ' ')]) {
         match (start, in_word(c)) {
             (None, true) => start = Some(i),
             (Some(s), false) => {
-                words.push((s, &text[s..i]));
+                words.push((s..i, &text[s..i]));
                 start = None;
             }
             _ => {}
@@ -104,7 +107,7 @@ fn window_start(text: &str, window: &str, at: Option<usize>) -> Option<usize> {
         .filter(|&(i, _)| at.is_none_or(|at| at == i))
         .find_map(|(_, run)| {
             let joined: Vec<&str> = run.iter().map(|&(_, w)| w).collect();
-            (joined.join(" ") == window).then_some(run[0].0)
+            (joined.join(" ") == window).then(|| run[0].0.start..run[n - 1].0.end)
         })
 }
 
@@ -119,31 +122,50 @@ fn starts(chunk: &Value) -> Vec<Option<usize>> {
         .collect()
 }
 
+/// How many candidates [`without_repeats`] left out, by the side they
+/// repeat.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct LeftOut {
+    /// Terms that repeat the words just before their window.
+    before: usize,
+    /// Terms that repeat the words just after it, and not those before.
+    after: usize,
+}
+
 /// `want`, the bench's candidates for `text`, without those nota passes
 /// over deliberately: a term that starts with the words just before its
 /// window and goes on past them ("beta blocker" for "blocker" after
-/// "beta"), which a yes would make read twice (the spec, C4, "New here").
-/// The bench offered them; the count left out is returned too.
+/// "beta"), or ends with the words just after it and has words of its own
+/// before them ("chronic kidney disease" for "chronic kidney" before
+/// "disease"), which a yes would make read twice (the spec, C4, "New
+/// here"). The bench offered them; the counts left out are returned too.
 /// `at` gives each candidate's first word's index, where the fixture
 /// records it.
-fn without_repeats(text: &str, want: Vec<Found>, at: &[Option<usize>]) -> (Vec<Found>, usize) {
-    let before = want.len();
+fn without_repeats(text: &str, want: Vec<Found>, at: &[Option<usize>]) -> (Vec<Found>, LeftOut) {
+    let mut left_out = LeftOut::default();
     let kept: Vec<Found> = want
         .into_iter()
         .zip(at.iter().copied().chain(std::iter::repeat(None)))
         .filter(|((window, term, _), at)| {
-            let start = window_start(text, window, *at)
+            let place = window_place(text, window, *at)
                 .unwrap_or_else(|| panic!("{window:?} isn't in {text:?} at {at:?}"));
-            !repeats_before(&text[..start], term)
+            if repeats_before(&text[..place.start], term) {
+                left_out.before += 1;
+                false
+            } else if repeats_after(&text[place.end..], term) {
+                left_out.after += 1;
+                false
+            } else {
+                true
+            }
         })
         .map(|(found, _)| found)
         .collect();
-    let left_out = before - kept.len();
     (kept, left_out)
 }
 
 /// Every invented chunk gets the bench's candidates, in its order, with its
-/// scores to the last bits, but for those that repeat the words before
+/// scores to the last bits, but for those that repeat the words beside
 /// their window.
 #[test]
 fn every_invented_chunk_gets_the_bench_candidates() {
@@ -159,12 +181,13 @@ fn every_invented_chunk_gets_the_bench_candidates() {
     let chunks = fixture["chunks"].as_array().expect("a chunk list");
     let mut wrong = Vec::new();
     let mut full = 0;
-    let mut repeats = 0;
+    let mut repeats = LeftOut::default();
     for chunk in chunks {
         let text = chunk["text"].as_str().expect("a text");
         full += usize::from(listed(chunk).len() == nota_checks::MAX_CANDIDATES);
         let (want, left_out) = without_repeats(text, listed(chunk), &starts(chunk));
-        repeats += left_out;
+        repeats.before += left_out.before;
+        repeats.after += left_out.after;
         let got = found(&lookup, text);
         if !same(&got, &want, 1e-12) {
             wrong.push(format!("{text:?}\n  got   {got:?}\n  bench {want:?}"));
@@ -175,9 +198,11 @@ fn every_invented_chunk_gets_the_bench_candidates() {
     let count = chunks.len();
     assert!(count >= 250 && full >= 20, "{count} chunks, {full} full"); // check-bound
     // The bench offered 9 terms that repeat the words before their window
-    // ("beta blocker" for "blocker" after "beta"); a fixture with none
-    // couldn't show they're passed over.
-    assert_eq!(repeats, 9, "{repeats} repeats left out"); // check-bound
+    // ("beta blocker" for "blocker" after "beta"), and 4 that repeat the
+    // words after it ("chronic kidney disease" for "chronic kidney" before
+    // "disease"); a fixture with none on a side couldn't show they're
+    // passed over.
+    assert_eq!((repeats.before, repeats.after), (9, 4), "{repeats:?}"); // check-bound
     assert_eq!(wrong, Vec::<String>::new());
 }
 
@@ -215,7 +240,7 @@ fn with_differences(at: (u64, u64), mut want: Vec<Found>) -> Vec<Found> {
 
 /// Every chunk of the bench gets the candidates the bench offered, but for
 /// the differences the spec explains and those that repeat the words
-/// before their window.
+/// beside their window.
 #[test]
 #[ignore = "needs the local bench fixtures"]
 fn every_bench_chunk_gets_the_bench_candidates() {
@@ -230,7 +255,7 @@ fn every_bench_chunk_gets_the_bench_candidates() {
     let chunks = fixture["chunks"].as_array().expect("a chunk list");
     let mut wrong = Vec::new();
     let mut offered = 0;
-    let mut repeats = 0;
+    let mut repeats = LeftOut::default();
     for chunk in chunks {
         let text = chunk["text"].as_str().expect("a text");
         let at = (
@@ -240,7 +265,8 @@ fn every_bench_chunk_gets_the_bench_candidates() {
         let want = listed(chunk);
         offered += want.len();
         let (want, left_out) = without_repeats(text, with_differences(at, want), &starts(chunk));
-        repeats += left_out;
+        repeats.before += left_out.before;
+        repeats.after += left_out.after;
         let got = found(&lookup, text);
         // The bench's scores are rounded to three places.
         if !same(&got, &want, 0.000_5 + 1e-9) {
@@ -251,8 +277,9 @@ fn every_bench_chunk_gets_the_bench_candidates() {
     let count = chunks.len();
     assert!(count == 60 && offered == 74, "{count} chunks, {offered}"); // check-bound
     // The T3 bench's one wrong fix: "type 2 diabetes" for "2 diabetes"
-    // after "type" (excerpt 8400, chunk 16).
-    assert_eq!(repeats, 1, "{repeats} repeats left out"); // check-bound
+    // after "type" (excerpt 8400, chunk 16), and no term that repeats the
+    // words after its window.
+    assert_eq!((repeats.before, repeats.after), (1, 0), "{repeats:?}"); // check-bound
     assert_eq!(wrong, Vec::<String>::new());
 }
 

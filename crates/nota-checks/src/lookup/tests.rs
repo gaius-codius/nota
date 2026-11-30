@@ -638,3 +638,80 @@ fn a_term_said_twice_is_still_offered() {
         pairs(&[("horosemi de", "furosemide")])
     );
 }
+
+/// The mirror after the window (#345): "chronic kidney disease" isn't
+/// offered for "chronic kidney" where the word after is its last word, as
+/// the invented fixture's bench offered it: a yes would make "chronic
+/// kidney disease disease".
+#[test]
+fn a_term_that_ends_with_the_word_after_is_not_offered() {
+    let terms = [term("chronic kidney disease", &[])];
+    let text = "She has chronic kidney disease since May.";
+    assert_eq!(offered(english(), &terms, text), pairs(&[]));
+}
+
+/// The term is still offered for words with a different word after them.
+#[test]
+fn a_term_is_offered_where_the_word_after_differs() {
+    let terms = [term("chronic kidney disease", &[])];
+    let text = "She has chronic kidney.";
+    assert_eq!(
+        offered(english(), &terms, text),
+        pairs(&[("chronic kidney", "chronic kidney disease")])
+    );
+}
+
+/// An alias match that repeats the word after is passed over for the next
+/// term with that alias, which doesn't.
+#[test]
+fn an_alias_match_that_repeats_the_word_after_is_passed_over_for_the_next() {
+    let terms = [
+        term("Type 2 diabetes", &["tyipe tu"]),
+        term("type 2", &["tyipe tu"]),
+    ];
+    assert_eq!(
+        offered(english(), &terms, "She has tyipe tu diabetes."),
+        pairs(&[("tyipe tu", "type 2")])
+    );
+}
+
+/// A term said twice is still offered on the side after too: "horosemi de"
+/// just before "furosemide" is offered "furosemide", since the replacement
+/// is wholly the word after.
+#[test]
+fn a_term_said_twice_before_its_window_is_still_offered() {
+    let terms = [term("furosemide", &[])];
+    assert_eq!(
+        offered(english(), &terms, "Then horosemi de furosemide daily."),
+        pairs(&[("horosemi de", "furosemide")])
+    );
+}
+
+/// Each side is read apart, as the gate reads them: a term wholly the
+/// words after that repeats the words before is passed over, and so is one
+/// wholly the words before that repeats the words after. Only the window
+/// "hart failyer" is allowed, so other windows' terms don't stand in.
+#[test]
+fn a_term_said_twice_on_one_side_still_may_not_repeat_the_other() {
+    let terms = [term("heart failure", &["hart failyer"])];
+    let lookup = Lookup::new(english(), &terms);
+    let offered = |text: &str| -> Vec<(String, String)> {
+        lookup
+            .find(text, &|window, _| window == "hart failyer")
+            .iter()
+            .map(|c| (c.window().to_owned(), c.term().to_owned()))
+            .collect()
+    };
+    assert_eq!(offered("So heart hart failyer heart failure."), pairs(&[]));
+    assert_eq!(
+        offered("So heart failure hart failyer failure."),
+        pairs(&[])
+    );
+    // Neither side repeats, or each is the term said twice: offered.
+    let at_window = pairs(&[("hart failyer", "heart failure")]);
+    assert_eq!(offered("So hart failyer now."), at_window);
+    assert_eq!(
+        offered("So heart failure hart failyer heart failure."),
+        at_window
+    );
+}

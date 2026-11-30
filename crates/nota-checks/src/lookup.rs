@@ -32,7 +32,11 @@
 //! - **Repeats.** A term that starts with the words just before its window
 //!   and goes on past them ("type 2 diabetes" for "2 diabetes" after
 //!   "type") is passed over too, as [`crate::repeats_before`] says: a yes
-//!   would make the text read them twice.
+//!   would make the text read them twice. So is the mirror, a term that
+//!   ends with the words just after its window and has words of its own
+//!   before them ("type 2 diabetes" for "type to" before "diabetes"), as
+//!   [`crate::repeats_after`] says. A term wholly the words on either side
+//!   is a term said twice, and is offered.
 //!
 //! The same text and terms always give the same candidates.
 
@@ -283,8 +287,9 @@ impl<'a> Lookup<'a> {
     /// whether `term` may be offered for `window`; a term it refuses is
     /// passed over (the user's rejected pairs). So is a term that starts
     /// with the words just before the window in `text`
-    /// ([`repeats_before`](crate::repeats_before)), which a yes would make
-    /// read twice.
+    /// ([`repeats_before`](crate::repeats_before)), or ends with the words
+    /// just after it ([`repeats_after`](crate::repeats_after)), which a yes
+    /// would make read twice.
     #[must_use]
     pub fn find(&self, text: &str, allows: &dyn Fn(&str, &str) -> bool) -> Vec<Candidate> {
         let words: Vec<Word<'_>> = window_words(text)
@@ -296,8 +301,10 @@ impl<'a> Lookup<'a> {
             })
             .collect();
         // The chunk's words for the repeat check, split once: those before
-        // a window are the ones that end by its start.
-        let (ends, said): (Vec<usize>, Vec<String>) = repeat::spans(text).into_iter().unzip();
+        // a window are the ones that end by its start, and those after it
+        // the ones that start from its end.
+        let (spans, said): (Vec<Range<usize>>, Vec<String>) =
+            repeat::spans(text).into_iter().unzip();
         let mut exact = Vec::new();
         let mut scored = Vec::new();
         // An alias may be heard as more words than it's written in ("endside"
@@ -313,9 +320,14 @@ impl<'a> Lookup<'a> {
                 if window.letters.len() < MIN_LETTERS || self.has_known_word(&window) {
                     continue;
                 }
-                let before = &said[..ends.partition_point(|&end| end <= run[0].span.start)];
-                let fits =
-                    |e: &Entry| allows(&window.text, &e.term) && !repeat::repeats(before, &e.words);
+                let (start_byte, end_byte) = (run[0].span.start, run[n - 1].span.end);
+                let before = &said[..spans.partition_point(|s| s.end <= start_byte)];
+                let after = &said[spans.partition_point(|s| s.start < end_byte)..];
+                let fits = |e: &Entry| {
+                    allows(&window.text, &e.term)
+                        && !repeat::repeats(before, &e.words)
+                        && !repeat::repeats_next(after, &e.words)
+                };
                 if let Some(hit) = self.exact(&window, start, &fits) {
                     exact.push(hit);
                 } else if n <= MAX_WORDS

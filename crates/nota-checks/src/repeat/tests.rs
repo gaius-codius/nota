@@ -77,16 +77,21 @@ fn words_are_letters_and_digits_of_any_script() {
     assert_eq!(words("  "), Vec::<String>::new());
 }
 
-/// Each word's span ends where its last character does.
+/// Each word's span runs from its first character's start to its last
+/// one's end.
 #[test]
-fn spans_end_after_each_word() {
+fn spans_hold_each_word() {
     assert_eq!(
         spans("a bé, c"),
         [
-            (1, "a".to_owned()),
-            (5, "bé".to_owned()),
-            (8, "c".to_owned())
+            (0..1, "a".to_owned()),
+            (2..5, "bé".to_owned()),
+            (7..8, "c".to_owned())
         ]
+    );
+    assert_eq!(
+        spans(" é's x"),
+        [(1..5, "é's".to_owned()), (6..7, "x".to_owned())]
     );
 }
 
