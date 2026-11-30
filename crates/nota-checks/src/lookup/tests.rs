@@ -679,7 +679,7 @@ fn an_alias_match_that_repeats_the_word_after_is_passed_over_for_the_next() {
 /// just before "furosemide" is offered "furosemide", since the replacement
 /// is wholly the word after.
 #[test]
-fn a_term_said_twice_before_its_window_is_still_offered() {
+fn a_term_said_twice_after_its_window_is_still_offered() {
     let terms = [term("furosemide", &[])];
     assert_eq!(
         offered(english(), &terms, "Then horosemi de furosemide daily."),
