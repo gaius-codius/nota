@@ -18,7 +18,8 @@
 //! - The hotword diff, the second source of candidates:
 //!   [`hotword_candidates`] with a [`HotwordList`].
 //! - Neither source offers a replacement that repeats the words just before
-//!   its span: [`repeats_before`]. The gate refuses a fix that, among the
+//!   its span: [`repeats_before`]. The hotword diff offers none that ends
+//!   with the words just after its span either. The gate refuses a fix that, among the
 //!   chunk's other fixes, reads words twice beside it, or whose replacement
 //!   doubles a run of words its candidate's term doesn't hold
 //!   ([`Rejection::ReadsTwice`]).
