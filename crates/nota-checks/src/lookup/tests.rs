@@ -715,3 +715,25 @@ fn a_term_said_twice_on_one_side_still_may_not_repeat_the_other() {
         at_window
     );
 }
+
+/// The words after a window start where it ends, even with no space
+/// between: the window's words are ASCII runs, so "kronic kidney-" ends
+/// before "édisease", which is the first word after it and repeats the
+/// term's last word.
+#[test]
+fn a_word_starting_where_the_window_ends_is_a_word_after() {
+    let terms = [term("chronic kidney édisease", &["kronic kidney-"])];
+    let lookup = Lookup::new(english(), &terms);
+    let offered = |text: &str| -> Vec<(String, String)> {
+        lookup
+            .find(text, &|window, _| window == "kronic kidney-")
+            .iter()
+            .map(|c| (c.window().to_owned(), c.term().to_owned()))
+            .collect()
+    };
+    assert_eq!(offered("So kronic kidney-édisease now."), pairs(&[]));
+    assert_eq!(
+        offered("So kronic kidney- now."),
+        pairs(&[("kronic kidney-", "chronic kidney édisease")])
+    );
+}
