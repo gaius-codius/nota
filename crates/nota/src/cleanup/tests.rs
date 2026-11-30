@@ -1761,32 +1761,20 @@ fn a_hotword_offer_of_a_doubled_term_is_applied() {
     assert_eq!(fixture.shown(), ["she had mahi mahi once"]);
 }
 
-/// Acceptance (#326): a beam's words that double a word the listed term
-/// doesn't ("type type 2 diabetes" for "type 2 diabetes") are still
-/// refused for reading twice, now that the gate looks for the whole term.
+/// Acceptance (#332): a beam's words that double a word the listed term
+/// doesn't ("type type 2 diabetes" for "type 2 diabetes") aren't offered
+/// at all: the gate would refuse them for reading twice (#326), so the
+/// decider isn't asked and no refused yes is left.
 #[test]
-fn a_hotword_offer_that_doubles_a_word_outside_its_term_is_refused() {
+fn a_hotword_offer_that_doubles_a_word_outside_its_term_is_not_asked() {
     let heard = "the tie per two die a beat us clinic";
     let fixture = Fixture::new("hotword-doubles", &[heard], &["type 2 diabetes"]);
     fixture.boosted(&[Some("the type type 2 diabetes clinic")]);
     let fake = Fake::saying_yes([("tie per two die a beat us", "type type 2 diabetes")]);
     let mut clean_up = fixture.clean_up(Gives::Fake(fake.clone()));
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
-    assert_eq!(
-        asked(&fake),
-        [["tie per two die a beat us -> type type 2 diabetes"]]
-    );
-    assert!(
-        matches!(
-            decided_on(&fixture, "tie per two die a beat us", "type 2 diabetes"),
-            Decided::Refused {
-                rule: Refusal::ReadsTwice,
-                ..
-            }
-        ),
-        "{:?}",
-        fixture.proposals()
-    );
+    assert_eq!(asked(&fake), Vec::<Vec<String>>::new());
+    assert_eq!(fixture.proposals(), []);
     assert_eq!(fixture.shown(), [heard]);
 }
 

@@ -14,7 +14,14 @@
 //! 4. the boosted words don't start with the heard words just before the
 //!    difference and go on past them ([`crate::repeats_before`]): a beam
 //!    that heard "type type 2 diabetes" where the final pass heard "type to
-//!    diabeetus" would make the text read "type" twice.
+//!    diabeetus" would make the text read "type" twice;
+//! 5. the boosted words hold no run of words followed at once by the same
+//!    run that the candidate's [`HotwordCandidate::gate_term`] doesn't hold
+//!    ([`crate::repeat`]'s inside test, the gate's own): "type type 2
+//!    diabetes" for "tyipe to diabeetus" is dropped, since the gate would
+//!    refuse it as reading twice, and "mahi mahi", a listed term held
+//!    whole, is kept, even after an earlier listed "mahi" (the term a
+//!    candidate names, below).
 //!
 //! A sentence the beam pass drops is a difference with no boosted words, so
 //! rule 1 refuses it: the beam's known habit of losing whole sentences can't
@@ -30,7 +37,9 @@
 //!   C1 keeps them, as every other check does.
 //! - **Each candidate names its term:** the first listed term, in list
 //!   order, one of whose listed words is among the boosted words, and that
-//!   word.
+//!   word; of those terms, the first whose gate term holds every doubled
+//!   run in the boosted words (rule 5) comes first, as the gate picks
+//!   among its offers.
 //! - **A chunk with more than [`MAX_WORDS`] words on either side gives no
 //!   candidates** ([`TooManyWords`]), which bounds the work; a final-pass
 //!   chunk is at most 25 s of speech, far shorter.
@@ -41,6 +50,8 @@
 //!   `propose.py` compared the alignment alone; no bench chunk is affected.
 //! - **Rule 4 is new.** `propose.py` kept a difference that repeats the
 //!   words before it.
+//! - **Rule 5 is new** (#332). `propose.py` kept a difference that doubles
+//!   a word inside itself.
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -48,7 +59,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::gate::{SIMILARITY_MIN, holds};
-use crate::repeat::repeats_before;
+use crate::repeat::{doubles_outside, repeats_before};
 use crate::similarity::{Block, Region, letter_similarity, longest_match};
 
 /// A listed word is longer than this many characters: `propose.py`'s
@@ -91,14 +102,17 @@ impl HotwordList {
             .any(|part| self.words.contains(part))
     }
 
-    /// The first term, in list order, with a listed word among `words`,
-    /// and the first such word in the order `words` hold them.
-    fn introduced<'s>(&'s self, words: &'s [String]) -> Option<(&'s str, &'s str)> {
+    /// Each term, in list order, with a listed word among `words`, and
+    /// the first such word in the order `words` hold them.
+    fn introduced<'s>(&'s self, words: &'s [String]) -> Vec<(&'s str, &'s str)> {
         let found: Vec<&str> = words.iter().flat_map(|word| parts(word)).collect();
-        self.terms.iter().find_map(|(term, listed)| {
-            let word = found.iter().find(|part| listed.contains(**part))?;
-            Some((term.as_str(), *word))
-        })
+        self.terms
+            .iter()
+            .filter_map(|(term, listed)| {
+                let word = found.iter().find(|part| listed.contains(**part))?;
+                Some((term.as_str(), *word))
+            })
+            .collect()
     }
 }
 
@@ -129,16 +143,19 @@ impl HotwordCandidate {
     /// the whole listed term when the replacement holds it, as the gate
     /// reads letters, and otherwise the listed word it holds. So a term
     /// that doubles a word ("beri beri"), brought in whole, lets its own
-    /// doubled word through the gate, and a replacement that doubles a
-    /// word the term doesn't ("type type 2 diabetes") is still refused.
+    /// doubled word through the gate, and boosted words that double a word
+    /// the term doesn't ("type type 2 diabetes") aren't a candidate (rule
+    /// 5), which the gate would refuse.
     #[must_use]
     pub fn gate_term(&self) -> &str {
-        if holds(&self.replacement, &self.term) {
-            &self.term
-        } else {
-            &self.word
-        }
+        gate_term(&self.replacement, &self.term, &self.word)
     }
+}
+
+/// [`HotwordCandidate::gate_term`] for a candidate that puts `replacement`
+/// in through `term` and its listed `word`.
+fn gate_term<'a>(replacement: &str, term: &'a str, word: &'a str) -> &'a str {
+    if holds(replacement, term) { term } else { word }
 }
 
 /// A chunk had more than [`MAX_WORDS`] words on one side, so it wasn't
@@ -188,6 +205,8 @@ pub fn propose(
         })
         // Rule 4.
         .filter(|c| !repeats_before(&heard[..c.heard.start].join(" "), &c.replacement))
+        // Rule 5.
+        .filter(|c| !doubles_outside(&c.replacement, c.gate_term()))
         .collect())
 }
 
@@ -204,12 +223,20 @@ fn candidate(
     list: &HotwordList,
 ) -> Option<HotwordCandidate> {
     // Rules 1 and 2: a listed word comes in, and none was there before.
-    let (term, word) = list.introduced(b)?;
+    let introduced = list.introduced(b);
+    let &first = introduced.first()?;
     if list.holds_any(a) {
         return None;
     }
     let heard_text = heard[old.clone()].join(" ");
     let replacement = boosted[new].join(" ");
+    // The term it names: the first whose gate term holds every doubled run
+    // in the replacement, as the gate picks among its offers, so an earlier
+    // "mahi" doesn't hide "mahi mahi" from rule 5; with none, the first.
+    let (term, word) = introduced
+        .into_iter()
+        .find(|(term, word)| !doubles_outside(&replacement, gate_term(&replacement, term, word)))
+        .unwrap_or(first);
     // Rule 3. An insertion has no heard words, which C1 scores 0 against
     // any replacement with letters; a side C1 refuses gives nothing.
     let similarity = letter_similarity(&heard_text, &replacement).ok()?.value();

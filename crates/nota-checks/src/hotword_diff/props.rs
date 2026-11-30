@@ -6,6 +6,8 @@
 //! - no candidate's heard words hold a listed word;
 //! - every candidate's similarity is at least [`SIMILARITY_MIN`];
 //! - no candidate's replacement repeats the heard words just before it;
+//! - no candidate's replacement doubles a run of words its gate term
+//!   doesn't hold;
 //! - a beam pass that only drops words (a dropped sentence, or several)
 //!   gives no candidate;
 //! - the same heard and boosted words give no candidate;
@@ -70,7 +72,8 @@ fn kept(words: &[String], drop: &[bool]) -> Vec<String> {
 proptest! {
     /// Every candidate keeps the rules: its term listed, its word among the
     /// boosted words, no listed word in what it replaces, C1 high enough,
-    /// and no repeat of the heard words just before it.
+    /// no repeat of the heard words just before it, and no doubled run its
+    /// gate term doesn't hold.
     #[test]
     fn every_candidate_keeps_the_rules(heard in any_words(), boosted in any_words(), terms in any_terms()) {
         let list = HotwordList::new(terms.iter().map(String::as_str));
@@ -85,6 +88,7 @@ proptest! {
             prop_assert!(c.similarity >= SIMILARITY_MIN, "{c:?}");
             let before = heard[..c.heard.start].join(" ");
             prop_assert!(!crate::lookup::props::repeats(&before, &c.replacement), "{before:?} {c:?}");
+            prop_assert!(!doubles_beyond(&c.replacement, c.gate_term()), "{c:?}");
         }
     }
 
@@ -194,4 +198,90 @@ fn the_planted_cases_reach_rule_4() {
         }
     }
     assert!(reached >= 20, "{reached} differences reach rule 4"); // check-bound
+}
+
+/// Whether `replacement`'s words hold a run followed at once by the same
+/// run that `term`'s words don't hold as a stretch of them, written apart
+/// from [`crate::repeat::doubles_outside`] so the properties don't check
+/// it with itself: every place and length tried, words being runs of ASCII
+/// letters and digits, lowercased (the chunks here have no other letters).
+fn doubles_beyond(replacement: &str, term: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (replacement, term) = (words(replacement), words(term));
+    let n = replacement.len();
+    (0..n).any(|i| {
+        (1..=(n - i) / 2).any(|k| {
+            let doubled = &replacement[i..i + 2 * k];
+            doubled[..k] == doubled[k..] && !term.windows(2 * k).any(|w| w == doubled)
+        })
+    })
+}
+
+/// Heard and boosted words around a planted difference the words before
+/// can't repeat: the beam heard "type 2 diabetes" for "tyipe to
+/// diabeetus" after "the", and may double "type" inside its own words.
+fn any_doubled() -> impl Strategy<Value = (Vec<String>, Vec<String>)> {
+    (any_words(), any_words(), any::<bool>()).prop_map(|(before, after, doubles)| {
+        let mut heard = before.clone();
+        heard.extend(["the", "tyipe", "to", "diabeetus"].map(str::to_owned));
+        heard.extend(after.iter().cloned());
+        let mut boosted = before;
+        boosted.extend(["the", "type"].map(str::to_owned));
+        if doubles {
+            boosted.push("type".to_owned());
+        }
+        boosted.extend(["2", "diabetes"].map(str::to_owned));
+        boosted.extend(after);
+        (heard, boosted)
+    })
+}
+
+proptest! {
+    /// No candidate of the doubled cases doubles a run its gate term
+    /// doesn't hold.
+    #[test]
+    fn no_doubled_candidate_doubles_outside_its_term((heard, boosted) in any_doubled()) {
+        let list = HotwordList::new([PLANTED_TERM]);
+        for c in propose(&refs(&heard), &refs(&boosted), &list).unwrap() {
+            prop_assert!(!doubles_beyond(&c.replacement, c.gate_term()), "{c:?}");
+        }
+    }
+}
+
+/// The doubled cases reach rule 5: many differences pass rules 1 to 4
+/// with boosted words that double a run their gate term doesn't hold, so
+/// the property above meets differences rule 5 refuses.
+#[test]
+fn the_doubled_cases_reach_rule_5() {
+    let mut runner = TestRunner::deterministic();
+    let list = HotwordList::new([PLANTED_TERM]);
+    let mut reached = 0;
+    for _ in 0..256 {
+        let (heard, boosted) = any_doubled().new_tree(&mut runner).unwrap().current();
+        let (heard, boosted) = (refs(&heard), refs(&boosted));
+        let a: Vec<String> = heard.iter().map(|w| normalise(w)).collect();
+        let b: Vec<String> = boosted.iter().map(|w| normalise(w)).collect();
+        for (old, new) in differences(&a, &b) {
+            let kept = candidate(
+                &heard,
+                &boosted,
+                &a[old.clone()],
+                &b[new.clone()],
+                old,
+                new,
+                &list,
+            );
+            reached += usize::from(kept.is_some_and(|c| {
+                !crate::lookup::props::repeats(&heard[..c.heard.start].join(" "), &c.replacement)
+                    && doubles_beyond(&c.replacement, c.gate_term())
+            }));
+        }
+    }
+    assert!(reached >= 20, "{reached} differences reach rule 5"); // check-bound
 }
