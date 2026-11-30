@@ -365,3 +365,39 @@ fn a_term_brought_in_by_one_word_leaves_that_word_the_gate_term() {
     );
     assert_eq!(gate_terms(&got), ["varicose"]);
 }
+
+/// Acceptance (#332): boosted words that double a word their gate term
+/// doesn't hold ("type type 2 diabetes" through "type 2 diabetes") aren't
+/// a candidate: the gate would refuse them as reading twice.
+#[test]
+fn boosted_words_that_double_a_word_their_term_does_not_are_not_a_candidate() {
+    let got = found(
+        "she has tyipe to diabeetus now",
+        "she has type type 2 diabetes now",
+        &["type 2 diabetes"],
+    );
+    assert_eq!(changes(&got), Vec::<String>::new());
+}
+
+/// A doubled run of two words across a comma is one too.
+#[test]
+fn boosted_words_that_double_two_words_are_not_a_candidate() {
+    let got = found(
+        "she has atreal flutta atreal flutta now",
+        "she has atrial flutter, atrial flutter now",
+        &["atrial flutter"],
+    );
+    assert_eq!(changes(&got), Vec::<String>::new());
+}
+
+/// A term that doubles a word but isn't held whole leaves its listed word
+/// as the gate term, which doesn't hold the doubled word: no candidate.
+#[test]
+fn a_doubled_word_of_a_term_not_held_whole_is_not_a_candidate() {
+    let got = found(
+        "she had berry berry once",
+        "she had beri beri once",
+        &["beri beri disease"],
+    );
+    assert_eq!(changes(&got), Vec::<String>::new());
+}

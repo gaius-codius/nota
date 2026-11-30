@@ -14,7 +14,13 @@
 //! 4. the boosted words don't start with the heard words just before the
 //!    difference and go on past them ([`crate::repeats_before`]): a beam
 //!    that heard "type type 2 diabetes" where the final pass heard "type to
-//!    diabeetus" would make the text read "type" twice.
+//!    diabeetus" would make the text read "type" twice;
+//! 5. the boosted words hold no run of words followed at once by the same
+//!    run that the candidate's [`HotwordCandidate::gate_term`] doesn't hold
+//!    ([`crate::repeat`]'s inside test, the gate's own): "type type 2
+//!    diabetes" for "tyipe to diabeetus" is dropped, since the gate would
+//!    refuse it as reading twice, and "mahi mahi", a listed term held
+//!    whole, is kept.
 //!
 //! A sentence the beam pass drops is a difference with no boosted words, so
 //! rule 1 refuses it: the beam's known habit of losing whole sentences can't
@@ -41,6 +47,8 @@
 //!   `propose.py` compared the alignment alone; no bench chunk is affected.
 //! - **Rule 4 is new.** `propose.py` kept a difference that repeats the
 //!   words before it.
+//! - **Rule 5 is new** (#332). `propose.py` kept a difference that doubles
+//!   a word inside itself.
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -48,7 +56,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::gate::{SIMILARITY_MIN, holds};
-use crate::repeat::repeats_before;
+use crate::repeat::{doubles_outside, repeats_before};
 use crate::similarity::{Block, Region, letter_similarity, longest_match};
 
 /// A listed word is longer than this many characters: `propose.py`'s
@@ -188,6 +196,8 @@ pub fn propose(
         })
         // Rule 4.
         .filter(|c| !repeats_before(&heard[..c.heard.start].join(" "), &c.replacement))
+        // Rule 5.
+        .filter(|c| !doubles_outside(&c.replacement, c.gate_term()))
         .collect())
 }
 
