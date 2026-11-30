@@ -2,9 +2,10 @@
 //! replaces: "type 2 diabetes" for "2 diabetes" where the chunk reads "type
 //! 2 diabetes" would make it read "type type 2 diabetes". Neither source of
 //! candidates offers one (the code checks spec, C4 and the hotword diff),
-//! and the gate refuses a fix that reads words twice beside the words
-//! around it once it's placed, after them as well as before,
-//! each side read apart ([`readings`]).
+//! the hotword diff offers none that repeats the words after its span
+//! either ([`repeats_after`]), and the gate refuses a fix that reads words
+//! twice beside the words around it once it's placed, after them as well
+//! as before, each side read apart ([`readings`]).
 //!
 //! A replacement that is **wholly** the words before isn't a repeat here:
 //! "furosemide" for "horosemi de" in "furosemide horosemi de" is a term
@@ -19,8 +20,8 @@
 //! ("Type-2 diabetes" repeats "type"), "α" is a word, and an apostrophe
 //! inside a word keeps it whole ("patient's" isn't "s"). Every count of
 //! words is checked, so "type 2" before "diabetes" repeats too. The words
-//! before may be across a sentence's end; a replacement that repeats them
-//! is still passed over.
+//! before or after may be across a sentence's end; a replacement that
+//! repeats them is still passed over.
 //!
 //! **Inside a replacement** (#321), a run of words followed at once by the
 //! same run reads twice too: the beam's "type type 2 diabetes". Real terms
@@ -92,16 +93,31 @@ pub(crate) struct Readings {
 /// `after` are the text on either side with the other fixes in place.
 pub(crate) fn readings(before: &str, replacement: &str, after: &str) -> Readings {
     let replacement = words(replacement);
+    Readings {
+        before: repeat_lengths(&words(before), &replacement),
+        after: after_lengths(after, &replacement),
+    }
+}
+
+/// Whether `replacement` ends with the first words of `after`, the text
+/// just after its span, and has words of its own before them: for some
+/// count k of one or more, fewer than its own words, its last k words are
+/// the first k words of `after`. The mirror of [`repeats_before`]; a
+/// replacement wholly the words after is a term said twice, so isn't one.
+pub(crate) fn repeats_after(after: &str, replacement: &str) -> bool {
+    !after_lengths(after, &words(replacement)).is_empty()
+}
+
+/// How many of `replacement`'s last words are the first of `after`'s, for
+/// each count that is.
+fn after_lengths(after: &str, replacement: &[String]) -> Vec<usize> {
     // The mirror of the test before: read backwards, the words after come
     // before the replacement, and its last words are its first.
     let mut after = words(after);
     after.reverse();
-    let mut backwards = replacement.clone();
+    let mut backwards = replacement.to_vec();
     backwards.reverse();
-    Readings {
-        before: repeat_lengths(&words(before), &replacement),
-        after: repeat_lengths(&after, &backwards),
-    }
+    repeat_lengths(&after, &backwards)
 }
 
 /// Whether `replacement` holds a run of words followed at once by the same

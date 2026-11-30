@@ -176,3 +176,44 @@ fn a_long_doubled_term_is_checked_without_comparing_every_window() {
     assert!(!doubles_outside(&long, &long));
     assert!(doubles_outside(&format!("{long} {long}"), &long));
 }
+
+/// The mirror of the test before (#343): a replacement whose last words
+/// are the first words after its span, with words of its own before them,
+/// repeats them, for every count of words.
+#[test]
+fn a_replacement_ending_with_the_words_after_repeats_them() {
+    assert!(repeats_after(" diabetes now", "type 2 diabetes"));
+    assert!(repeats_after(" 2 diabetes now", "type 2 diabetes"));
+    assert!(repeats_after(", Diabetes-type", "type 2 diabetes"));
+    assert!(!repeats_after(" now", "type 2 diabetes"));
+    assert!(!repeats_after("", "type 2 diabetes"));
+    assert!(!repeats_after(" diabetes", ""));
+    // The words after start the same, but don't hold the whole ending.
+    assert!(!repeats_after(" 2 diabetic", "type 2 diabetes"));
+    assert!(!repeats_after(" diabetics", "type 2 diabetes"));
+}
+
+/// A replacement that is wholly the words after its span is a term said
+/// twice, not a repeat after, even one whose first words are its last.
+#[test]
+fn a_replacement_wholly_the_words_after_is_a_term_said_twice() {
+    assert!(!repeats_after(" furosemide then", "furosemide"));
+    assert!(!repeats_after(" alpha beta alpha", "alpha beta alpha"));
+    assert!(repeats_after(" furosemide then", "forty furosemide"));
+}
+
+/// The test after counts what the gate's reading of the side after does.
+#[test]
+fn the_test_after_is_the_gates_side_after() {
+    for (after, replacement) in [
+        (" diabetes now", "type 2 diabetes"),
+        (" furosemide", "furosemide"),
+        (" now", "type 2 diabetes"),
+    ] {
+        assert_eq!(
+            repeats_after(after, replacement),
+            !readings("", replacement, after).after.is_empty(),
+            "{after:?} {replacement:?}"
+        );
+    }
+}

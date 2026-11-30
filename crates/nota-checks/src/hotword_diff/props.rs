@@ -5,7 +5,9 @@
 //!   term's listed words, found among the boosted words;
 //! - no candidate's heard words hold a listed word;
 //! - every candidate's similarity is at least [`SIMILARITY_MIN`];
-//! - no candidate's replacement repeats the heard words just before it;
+//! - no candidate's replacement repeats the heard words just before it,
+//!   or ends with the heard words just after it and has words of its own
+//!   before them;
 //! - no candidate's replacement doubles a run of words its gate term
 //!   doesn't hold;
 //! - a beam pass that only drops words (a dropped sentence, or several)
@@ -72,8 +74,8 @@ fn kept(words: &[String], drop: &[bool]) -> Vec<String> {
 proptest! {
     /// Every candidate keeps the rules: its term listed, its word among the
     /// boosted words, no listed word in what it replaces, C1 high enough,
-    /// no repeat of the heard words just before it, and no doubled run its
-    /// gate term doesn't hold.
+    /// no repeat of the heard words just before or just after it, and no
+    /// doubled run its gate term doesn't hold.
     #[test]
     fn every_candidate_keeps_the_rules(heard in any_words(), boosted in any_words(), terms in any_terms()) {
         let list = HotwordList::new(terms.iter().map(String::as_str));
@@ -88,6 +90,8 @@ proptest! {
             prop_assert!(c.similarity >= SIMILARITY_MIN, "{c:?}");
             let before = heard[..c.heard.start].join(" ");
             prop_assert!(!crate::lookup::props::repeats(&before, &c.replacement), "{before:?} {c:?}");
+            let after = heard[c.heard.end..].join(" ");
+            prop_assert!(!repeats_ahead(&after, &c.replacement), "{after:?} {c:?}");
             prop_assert!(!doubles_beyond(&c.replacement, c.gate_term()), "{c:?}");
         }
     }
@@ -284,4 +288,90 @@ fn the_doubled_cases_reach_rule_5() {
         }
     }
     assert!(reached >= 20, "{reached} differences reach rule 5"); // check-bound
+}
+
+/// Whether `replacement` ends with the first words of `after` and has
+/// words of its own before them, and isn't wholly `after`'s first words,
+/// written apart from [`crate::repeat::repeats_after`] so the properties
+/// don't check it with itself: every count of words tried, words being
+/// runs of ASCII letters and digits, lowercased (the chunks here have no
+/// other letters).
+fn repeats_ahead(after: &str, replacement: &str) -> bool {
+    let words = |s: &str| -> Vec<String> {
+        s.to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let (after, replacement) = (words(after), words(replacement));
+    let n = replacement.len();
+    !after.starts_with(&replacement) && (1..n).any(|k| after.starts_with(&replacement[n - k..]))
+}
+
+/// Heard and boosted words around a planted difference the words before
+/// can't repeat: the beam heard "type 2 diabetes" for "tyipe to
+/// diabeetus" after "the", and before "diabetes", "2 diabetes" or "now",
+/// which the boosted words may then repeat.
+fn any_ahead() -> impl Strategy<Value = (Vec<String>, Vec<String>)> {
+    (any_words(), any_words(), 0..3_usize).prop_map(|(before, after, next)| {
+        let next: &[&str] = match next {
+            0 => &["diabetes"],
+            1 => &["2", "diabetes"],
+            _ => &["now"],
+        };
+        let mut heard = before.clone();
+        heard.extend(["the", "tyipe", "to", "diabeetus"].map(str::to_owned));
+        heard.extend(next.iter().map(|w| (*w).to_owned()));
+        heard.extend(after.iter().cloned());
+        let mut boosted = before;
+        boosted.extend(["the", "type", "2", "diabetes"].map(str::to_owned));
+        boosted.extend(next.iter().map(|w| (*w).to_owned()));
+        boosted.extend(after);
+        (heard, boosted)
+    })
+}
+
+proptest! {
+    /// No candidate of the cases ahead repeats the heard words after it.
+    #[test]
+    fn no_candidate_ahead_repeats_the_words_after((heard, boosted) in any_ahead()) {
+        let list = HotwordList::new([PLANTED_TERM]);
+        for c in propose(&refs(&heard), &refs(&boosted), &list).unwrap() {
+            let after = heard[c.heard.end..].join(" ");
+            prop_assert!(!repeats_ahead(&after, &c.replacement), "{after:?} {c:?}");
+        }
+    }
+}
+
+/// The cases ahead reach rule 4's test after: many differences pass rules
+/// 1 to 3 and the test before with boosted words that end with the heard
+/// words after them, so the property above meets differences it refuses.
+#[test]
+fn the_cases_ahead_reach_the_test_after() {
+    let mut runner = TestRunner::deterministic();
+    let list = HotwordList::new([PLANTED_TERM]);
+    let mut reached = 0;
+    for _ in 0..256 {
+        let (heard, boosted) = any_ahead().new_tree(&mut runner).unwrap().current();
+        let (heard, boosted) = (refs(&heard), refs(&boosted));
+        let a: Vec<String> = heard.iter().map(|w| normalise(w)).collect();
+        let b: Vec<String> = boosted.iter().map(|w| normalise(w)).collect();
+        for (old, new) in differences(&a, &b) {
+            let kept = candidate(
+                &heard,
+                &boosted,
+                &a[old.clone()],
+                &b[new.clone()],
+                old,
+                new,
+                &list,
+            );
+            reached += usize::from(kept.is_some_and(|c| {
+                !crate::lookup::props::repeats(&heard[..c.heard.start].join(" "), &c.replacement)
+                    && repeats_ahead(&heard[c.heard.end..].join(" "), &c.replacement)
+            }));
+        }
+    }
+    assert!(reached >= 20, "{reached} differences reach the test after"); // check-bound
 }

@@ -329,6 +329,46 @@ fn boosted_words_after_another_word_are_a_candidate() {
     );
 }
 
+/// Acceptance (#343): a beam text that ends with the heard word after the
+/// difference, with words of its own before it, gives nothing there:
+/// "type 2 diabetes" for "tyipe to diabeetus" before "diabetes" would make
+/// the text read "diabetes" twice.
+#[test]
+fn boosted_words_that_repeat_the_word_after_are_not_a_candidate() {
+    let got = found(
+        "she has tyipe to diabeetus diabetes now",
+        "she has type 2 diabetes diabetes now",
+        &["type 2 diabetes"],
+    );
+    assert_eq!(changes(&got), Vec::<String>::new());
+}
+
+/// Two words after count too: "2 diabetes" after the difference.
+#[test]
+fn boosted_words_that_repeat_two_words_after_are_not_a_candidate() {
+    let got = found(
+        "she has tyipe to diabeetus 2 diabetes now",
+        "she has type 2 diabetes 2 diabetes now",
+        &["type 2 diabetes"],
+    );
+    assert_eq!(changes(&got), Vec::<String>::new());
+}
+
+/// Acceptance (#343): boosted words that are wholly the heard word after
+/// the difference are a term said twice, and still a candidate.
+#[test]
+fn boosted_words_wholly_the_word_after_are_a_candidate() {
+    let got = found(
+        "then furrow semide furosemide now",
+        "then furosemide furosemide now",
+        &["furosemide"],
+    );
+    assert_eq!(
+        changes(&got),
+        ["furrow semide -> furosemide (furosemide, furosemide)"]
+    );
+}
+
 /// What the gate looks for in each candidate's replacement.
 fn gate_terms(candidates: &[HotwordCandidate]) -> Vec<&str> {
     candidates.iter().map(HotwordCandidate::gate_term).collect()

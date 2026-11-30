@@ -14,7 +14,12 @@
 //! 4. the boosted words don't start with the heard words just before the
 //!    difference and go on past them ([`crate::repeats_before`]): a beam
 //!    that heard "type type 2 diabetes" where the final pass heard "type to
-//!    diabeetus" would make the text read "type" twice;
+//!    diabeetus" would make the text read "type" twice. Nor do they end
+//!    with the heard words just after it and have words of their own
+//!    before them ([`crate::repeat`]'s test after, #343): "type 2
+//!    diabetes" for "tyipe to diabeetus" before "diabetes" would read
+//!    "diabetes" twice. Boosted words that are wholly the heard words on
+//!    either side are a term said twice, and pass;
 //! 5. the boosted words hold no run of words followed at once by the same
 //!    run that the candidate's [`HotwordCandidate::gate_term`] doesn't hold
 //!    ([`crate::repeat`]'s inside test, the gate's own): "type type 2
@@ -49,7 +54,7 @@
 //! - **A beam text that only lost words gives nothing,** as above.
 //!   `propose.py` compared the alignment alone; no bench chunk is affected.
 //! - **Rule 4 is new.** `propose.py` kept a difference that repeats the
-//!   words before it.
+//!   words before it or after it.
 //! - **Rule 5 is new** (#332). `propose.py` kept a difference that doubles
 //!   a word inside itself.
 
@@ -59,7 +64,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::gate::{SIMILARITY_MIN, holds};
-use crate::repeat::{doubles_outside, repeats_before};
+use crate::repeat::{doubles_outside, repeats_after, repeats_before};
 use crate::similarity::{Block, Region, letter_similarity, longest_match};
 
 /// A listed word is longer than this many characters: `propose.py`'s
@@ -203,8 +208,9 @@ pub fn propose(
                 list,
             )
         })
-        // Rule 4.
+        // Rule 4, before the difference and after it.
         .filter(|c| !repeats_before(&heard[..c.heard.start].join(" "), &c.replacement))
+        .filter(|c| !repeats_after(&heard[c.heard.end..].join(" "), &c.replacement))
         // Rule 5.
         .filter(|c| !doubles_outside(&c.replacement, c.gate_term()))
         .collect())
