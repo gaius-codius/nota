@@ -222,3 +222,32 @@ fn the_test_after_is_the_gates_side_after() {
         );
     }
 }
+
+/// A word across the place read is cut there, as splitting the text on
+/// each side would cut it.
+#[test]
+fn a_split_cuts_a_word_across_the_place() {
+    let split = Split::new("So kidneyé’s now");
+    // "kidneyé’s" runs from byte 3; "kidney" ends at byte 9.
+    assert_eq!(split.before(9).to_vec(), words("So kidney"));
+    assert_eq!(split.after(9).to_vec(), words("é’s now"));
+    assert_eq!(split.before(3).to_vec(), words("So"));
+    assert_eq!(split.after(3).to_vec(), words("kidneyé’s now"));
+    assert_eq!(words("é’s now"), ["é's", "now"]);
+}
+
+proptest::proptest! {
+    /// Reading a split text at any place gives the words of the text on
+    /// each side of it.
+    #[test]
+    fn a_split_reads_each_side_as_its_words(
+        text in "([a-zé'’ ,.-]|[0-9]){0,40}",
+        place in 0usize..64,
+    ) {
+        let split = Split::new(&text);
+        let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
+        let at = bounds[place % bounds.len()];
+        proptest::prop_assert_eq!(&*split.before(at), &words(&text[..at])[..]);
+        proptest::prop_assert_eq!(&*split.after(at), &words(&text[at..])[..]);
+    }
+}

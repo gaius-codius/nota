@@ -28,6 +28,7 @@
 //! double a word ("beri beri", "mahi mahi"), so a doubled run counts only
 //! where the term it was offered through doesn't hold it ([`doubles_outside`]).
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::gate::fold;
@@ -197,6 +198,59 @@ fn held_from(replacement: &[String], term: &[String]) -> Vec<usize> {
     held
 }
 
+/// A text's words, split once, to read the words on either side of a place
+/// in it as [`words`] reads the text on that side: the words that end by
+/// the place, or start from it, and the part of a word across it. So the
+/// lookup reads each window's sides as the gate reads a fix's, without
+/// splitting the text again for each window.
+#[derive(Debug)]
+pub(crate) struct Split<'t> {
+    /// The text.
+    text: &'t str,
+    /// Each word's bytes in the text, in order.
+    spans: Vec<Range<usize>>,
+    /// Each word, as [`spans`] gives it.
+    words: Vec<String>,
+}
+
+impl<'t> Split<'t> {
+    /// `text`'s words, split once.
+    pub(crate) fn new(text: &'t str) -> Self {
+        let (spans, words) = spans(text).into_iter().unzip();
+        Self { text, spans, words }
+    }
+
+    /// The words of the text before byte `at`, a character boundary:
+    /// `words(&text[..at])`.
+    pub(crate) fn before(&self, at: usize) -> Cow<'_, [String]> {
+        let whole = self.spans.partition_point(|s| s.end <= at);
+        match self.spans.get(whole) {
+            // A word across `at`: its part before is a word too.
+            Some(across) if across.start < at => {
+                let mut out = self.words[..whole].to_vec();
+                out.extend(words(&self.text[across.start..at]));
+                Cow::Owned(out)
+            }
+            _ => Cow::Borrowed(&self.words[..whole]),
+        }
+    }
+
+    /// The words of the text from byte `at`, a character boundary:
+    /// `words(&text[at..])`.
+    pub(crate) fn after(&self, at: usize) -> Cow<'_, [String]> {
+        let first = self.spans.partition_point(|s| s.end <= at);
+        match self.spans.get(first) {
+            // A word across `at`: its part after is a word too.
+            Some(across) if across.start < at => {
+                let mut out = words(&self.text[at..across.end]);
+                out.extend_from_slice(&self.words[first + 1..]);
+                Cow::Owned(out)
+            }
+            _ => Cow::Borrowed(&self.words[first..]),
+        }
+    }
+}
+
 /// The words of `s`, in order: see [`spans`].
 pub(crate) fn words(s: &str) -> Vec<String> {
     spans(s).into_iter().map(|(_, word)| word).collect()
@@ -207,7 +261,7 @@ pub(crate) fn words(s: &str) -> Vec<String> {
 /// any script, each lowercased as the gate's span match does, with an
 /// apostrophe between two of them kept inside the word ("patient's" is one
 /// word, so it isn't "s").
-pub(crate) fn spans(s: &str) -> Vec<(Range<usize>, String)> {
+fn spans(s: &str) -> Vec<(Range<usize>, String)> {
     let mut out = Vec::new();
     let mut word = String::new();
     let mut start = 0;

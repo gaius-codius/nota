@@ -737,3 +737,32 @@ fn a_word_starting_where_the_window_ends_is_a_word_after() {
         pairs(&[("kronic kidney-", "chronic kidney édisease")])
     );
 }
+
+/// A word across the window's end is read from there, as the gate reads the
+/// text after a fix: "kronic kidney" ends inside "kidneyédisease", so
+/// "édisease" is the first word after it, and the term would read it
+/// twice. "hart failyer" ends inside "failyer’heart", so the words after
+/// are "heart failure", the term said twice, which is offered.
+#[test]
+fn a_word_across_the_window_end_is_read_from_there() {
+    let terms = [
+        term("chronic kidney édisease", &["kronic kidney"]),
+        term("heart failure", &["hart failyer"]),
+    ];
+    let lookup = Lookup::new(english(), &terms);
+    let offered = |text: &str, window: &'static str| -> Vec<(String, String)> {
+        lookup
+            .find(text, &move |w, _| w == window)
+            .iter()
+            .map(|c| (c.window().to_owned(), c.term().to_owned()))
+            .collect()
+    };
+    assert_eq!(
+        offered("So kronic kidneyédisease now.", "kronic kidney"),
+        pairs(&[])
+    );
+    assert_eq!(
+        offered("So hart failyer’heart failure now.", "hart failyer"),
+        pairs(&[("hart failyer", "heart failure")])
+    );
+}

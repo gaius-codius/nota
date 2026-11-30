@@ -300,11 +300,9 @@ impl<'a> Lookup<'a> {
                 zipf: self.language.zipf(text).value(),
             })
             .collect();
-        // The chunk's words for the repeat check, split once: those before
-        // a window are the ones that end by its start, and those after it
-        // the ones that start from its end.
-        let (spans, said): (Vec<Range<usize>>, Vec<String>) =
-            repeat::spans(text).into_iter().unzip();
+        // The chunk's words for the repeat check, split once, and read on
+        // each side of a window as the gate reads a fix's sides.
+        let said = repeat::Split::new(text);
         let mut exact = Vec::new();
         let mut scored = Vec::new();
         // An alias may be heard as more words than it's written in ("endside"
@@ -320,13 +318,12 @@ impl<'a> Lookup<'a> {
                 if window.letters.len() < MIN_LETTERS || self.has_known_word(&window) {
                     continue;
                 }
-                let (start_byte, end_byte) = (run[0].span.start, run[n - 1].span.end);
-                let before = &said[..spans.partition_point(|s| s.end <= start_byte)];
-                let after = &said[spans.partition_point(|s| s.start < end_byte)..];
+                let before = said.before(run[0].span.start);
+                let after = said.after(run[n - 1].span.end);
                 let fits = |e: &Entry| {
                     allows(&window.text, &e.term)
-                        && !repeat::repeats(before, &e.words)
-                        && !repeat::repeats_next(after, &e.words)
+                        && !repeat::repeats(&before, &e.words)
+                        && !repeat::repeats_next(&after, &e.words)
                 };
                 if let Some(hit) = self.exact(&window, start, &fits) {
                     exact.push(hit);

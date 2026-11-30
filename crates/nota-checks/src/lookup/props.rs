@@ -259,7 +259,9 @@ proptest! {
 /// and digits, lowercased (the chunks here have no other letters).
 pub(crate) fn repeats(before: &str, replacement: &str) -> bool {
     let (before, replacement) = (ascii_words(before), ascii_words(replacement));
-    (1..replacement.len()).any(|k| before.ends_with(&replacement[..k]))
+    // Wholly the words before: a term said twice.
+    !before.ends_with(&replacement)
+        && (1..replacement.len()).any(|k| before.ends_with(&replacement[..k]))
 }
 
 /// Whether `replacement` ends with the first words of `after` and has
@@ -267,7 +269,9 @@ pub(crate) fn repeats(before: &str, replacement: &str) -> bool {
 /// [`crate::repeats_after`] as [`repeats`] is from its mirror.
 fn repeats_after(after: &str, replacement: &str) -> bool {
     let (after, replacement) = (ascii_words(after), ascii_words(replacement));
-    (1..replacement.len()).any(|k| after.starts_with(&replacement[replacement.len() - k..]))
+    // Wholly the words after: a term said twice.
+    !after.starts_with(&replacement)
+        && (1..replacement.len()).any(|k| after.starts_with(&replacement[replacement.len() - k..]))
 }
 
 /// The runs of ASCII letters and digits of `s`, lowercased.
