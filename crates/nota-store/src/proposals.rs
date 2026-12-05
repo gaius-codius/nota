@@ -1005,6 +1005,7 @@ impl Store {
     ///
     /// # Errors
     ///
+    /// [`StoreError::NoSession`] if the session isn't in the library,
     /// [`StoreError::NoRevision`] if there's a change and the session has
     /// no revision yet, [`StoreError::NoWords`] if the change names words
     /// its chunk doesn't have, [`StoreError::NoProposal`] if a review names
@@ -1022,6 +1023,12 @@ impl Store {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // First, so a missing session isn't reported as one with no
+        // revision, and a correction with only pairs can't make pairs for
+        // it.
+        if !crate::segments::session_exists(&tx, key)? {
+            return Err(StoreError::NoSession(session));
+        }
         let revision = match &correction.change {
             Some(change) => {
                 let parent = newest_revision(&tx, session, key)?;

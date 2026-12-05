@@ -12,11 +12,14 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use nota_store::{
-    Change, ChunkKey, Correction, FinalLine, Proposal, Reviewed, StoreError, Verdict,
+    Change, ChunkKey, Correction, FinalLine, Proposal, Proposed, Reviewed, StoreError, Verdict,
 };
 use nota_tui::{CorrectionId, ReviewAction};
 
-use super::view::{Placed, Stored, candidates, chunks, in_text, original};
+use super::view::{
+    Placed, Stored, candidates, change_on, chunks, clean_up_running, in_text, original,
+    reads_otherwise,
+};
 
 /// Why a change couldn't be saved. Nothing was written.
 #[derive(Debug)]
@@ -28,6 +31,12 @@ pub(super) enum Unsaved {
     /// The calendar's time, which a learned pair records, couldn't be
     /// read.
     NoTime,
+    /// The session's clean-up is still running: its end would write its
+    /// fixes over the user's choice.
+    CleanUpRunning,
+    /// A fix the text shows overlaps the change's words without being on
+    /// exactly them, so the change can't replace it.
+    FixInTheWay,
     /// The library couldn't read the session, or refused the write.
     Store(StoreError),
 }
@@ -38,6 +47,8 @@ impl fmt::Display for Unsaved {
             Self::NoSuchCorrection => f.write_str("that correction isn't in this session"),
             Self::NoWords => f.write_str("its words aren't in the text"),
             Self::NoTime => f.write_str("the calendar's time can't be read"),
+            Self::CleanUpRunning => f.write_str("clean-up is still running: wait for it to finish"),
+            Self::FixInTheWay => f.write_str("undo the fix on those words first"),
             Self::Store(e) => write!(f, "{e}"),
         }
     }
@@ -64,18 +75,29 @@ impl From<StoreError> for Unsaved {
 ///
 /// # Errors
 ///
-/// [`Unsaved::NoSuchCorrection`] if the action names a proposal the
-/// session hasn't, and [`Unsaved::NoWords`] if an undo's words aren't in
-/// the text.
+/// [`Unsaved::CleanUpRunning`] for any action that would write while the
+/// session's clean-up runs, [`Unsaved::NoSuchCorrection`] if the action
+/// names a proposal the session hasn't, [`Unsaved::NoWords`] if an undo's
+/// words aren't in the text, and [`Unsaved::FixInTheWay`] if an accept,
+/// choice or typed word would change words a wider or other fix shows.
 pub(super) fn correction(
     action: &ReviewAction,
     stored: &Stored,
 ) -> Result<Option<Correction>, Unsaved> {
+    if matches!(
+        action,
+        ReviewAction::Play(_) | ReviewAction::Home | ReviewAction::Quit
+    ) {
+        return Ok(None);
+    }
+    if clean_up_running(&stored.jobs) {
+        return Err(Unsaved::CleanUpRunning);
+    }
     let lines = stored.lines.as_deref().unwrap_or_default();
     let chunks = chunks(lines);
     let find = |id: CorrectionId| proposal(&stored.proposals, id);
-    Ok(Some(match action {
-        ReviewAction::Undo(id) => undo(find(*id)?, &stored.proposals, &chunks)?,
+    let correction = match action {
+        ReviewAction::Undo(id) => return Ok(Some(undo(find(*id)?, &stored.proposals, &chunks)?)),
         ReviewAction::Accept(id) => accept(find(*id)?),
         ReviewAction::Choose { card, chosen } => choose(find(*card)?, find(*chosen)?),
         ReviewAction::Edit { card, text } => match edit(find(*card)?, text) {
@@ -88,7 +110,39 @@ pub(super) fn correction(
             &stored.learned,
         )),
         ReviewAction::Play(_) | ReviewAction::Home | ReviewAction::Quit => return Ok(None),
-    }))
+    };
+    clear_of_other_fixes(correction.change.as_ref(), &chunks)?;
+    Ok(Some(correction))
+}
+
+/// Checks that `change`, if there is one, doesn't overlap a fix the text
+/// shows on other words: writing it would leave that fix half replaced.
+/// A fix on exactly its words is fine, as the change replaces it.
+///
+/// # Errors
+///
+/// [`Unsaved::FixInTheWay`] if it would.
+fn clear_of_other_fixes(
+    change: Option<&Change>,
+    chunks: &BTreeMap<ChunkKey, Placed<'_>>,
+) -> Result<(), Unsaved> {
+    let Some(change) = change else {
+        return Ok(());
+    };
+    let Some(placed) = chunks.get(&change.chunk) else {
+        return Ok(());
+    };
+    let line = placed.line;
+    let in_the_way = line.changes.iter().any(|shown| {
+        shown.words != change.words
+            && shown.words.overlaps(change.words)
+            && reads_otherwise(line, shown)
+    });
+    if in_the_way {
+        Err(Unsaved::FixInTheWay)
+    } else {
+        Ok(())
+    }
 }
 
 /// The proposal `id` names among `proposals`.
@@ -113,8 +167,9 @@ fn change(p: &Proposal, text: String) -> Change {
 }
 
 /// Undoing the fix `p` is part of: its words read as heard again, and
-/// every proposal the text shows on those words is rejected, with its
-/// term, for its heard words.
+/// every proposal the text shows on those words is rejected, with the
+/// term the text reads (a word the user typed, if they did), for its
+/// heard words.
 fn undo(
     p: &Proposal,
     proposals: &[Proposal],
@@ -122,19 +177,47 @@ fn undo(
 ) -> Result<Correction, Unsaved> {
     let line: &FinalLine = chunks.get(&p.proposed.chunk).ok_or(Unsaved::NoWords)?.line;
     let heard = original(line, p.proposed.words).ok_or(Unsaved::NoWords)?;
+    let shown = change_on(line, p.proposed.words).map_or("", |change| change.text.as_str());
     let undone: Vec<&Proposal> = proposals
         .iter()
         .filter(|q| q.proposed.chunk == p.proposed.chunk && q.proposed.words == p.proposed.words)
-        .filter(|q| in_text(q, Some(line)))
+        .filter(|q| in_text(q, Some(line), proposals))
         .collect();
     Ok(Correction {
         change: Some(change(p, heard)),
         reviews: undone.iter().map(|q| (q.id, Reviewed::Rejected)).collect(),
         pairs: undone
             .iter()
-            .map(|q| pair(q, &q.proposed.term, Verdict::Rejected))
+            .map(|q| pair(q, shown_term(&q.proposed, shown), Verdict::Rejected))
             .collect(),
     })
+}
+
+/// The term the text `shown` on `proposed`'s words reads: its term where
+/// `shown` is its replacement, else the word the user typed there.
+fn shown_term<'a>(proposed: &'a Proposed, shown: &'a str) -> &'a str {
+    if shown == proposed.replacement {
+        &proposed.term
+    } else {
+        typed_word(&proposed.replacement, &proposed.term, shown)
+    }
+}
+
+/// The word typed in `shown`, which [`edit`] made from `replacement` by
+/// putting it in place of `term`'s first occurrence: what's left of
+/// `shown` between the replacement's text before and after the term, if
+/// `shown` starts and ends with those and has more; else all of `shown`,
+/// as a typed word replaces a replacement without the term.
+pub(super) fn typed_word<'a>(replacement: &str, term: &str, shown: &'a str) -> &'a str {
+    let around = replacement.find(term).and_then(|at| {
+        let before = replacement.get(..at)?;
+        let after = replacement.get(at + term.len()..)?;
+        Some((before, after))
+    });
+    around
+        .and_then(|(before, after)| shown.strip_prefix(before)?.strip_suffix(after))
+        .filter(|middle| !middle.is_empty())
+        .unwrap_or(shown)
 }
 
 /// Accepting `p`: its replacement in place of its words, and its term
@@ -149,16 +232,19 @@ fn accept(p: &Proposal) -> Correction {
 
 /// Answering the card `card` with the candidate `chosen`: the chosen
 /// one's replacement in place of its words, accepted and learned, and the
-/// card rejected if it's another.
+/// card, if it's another, rejected with its term rejected for its heard
+/// words.
 fn choose(card: &Proposal, chosen: &Proposal) -> Correction {
     let mut reviews = vec![(chosen.id, Reviewed::Accepted)];
+    let mut pairs = vec![pair(chosen, &chosen.proposed.term, Verdict::Accepted)];
     if card.id != chosen.id {
         reviews.push((card.id, Reviewed::Rejected));
+        pairs.push(pair(card, &card.proposed.term, Verdict::Rejected));
     }
     Correction {
         change: Some(change(chosen, chosen.proposed.replacement.clone())),
         reviews,
-        pairs: vec![pair(chosen, &chosen.proposed.term, Verdict::Accepted)],
+        pairs,
     }
 }
 

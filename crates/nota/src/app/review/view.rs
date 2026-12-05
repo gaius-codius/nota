@@ -9,9 +9,15 @@
 //! shows its live text, read only. Otherwise each chunk with text is a
 //! line, and its words are walked once: a change the revision shows is a
 //! fix ([`Piece::Fix`]) where it reads other than the words it changes,
-//! an open card's words are unresolved ([`Piece::Open`]) where no change
-//! covers them, and the rest are plain. The pieces are joined as given,
-//! so they read exactly as the revision's text does.
+//! an open card's words are unresolved ([`Piece::Open`]), and the rest are
+//! plain. The pieces are joined as given, so they read exactly as the
+//! revision's text does.
+//!
+//! **A card is open while its words read as heard.** A card the user
+//! hasn't answered is open until a change reading other than the heard
+//! words overlaps its words (another fix accepted there, say). It's then
+//! superseded: not a card, not counted, and listed so on Terms. Undo that
+//! change and the card is open again.
 //!
 //! **Whether a fix is in the text is what the revision shows.** A
 //! proposal's outcome and review say what clean-up and the user did
@@ -76,20 +82,20 @@ pub(super) fn read(db: &Store, session: nota_core::SessionId) -> Result<Stored, 
     })
 }
 
-/// The first alias of each term the session's packs offer, by pack name
-/// and the term's [`match_key`]: what a card's best match says it
-/// sounds like.
-pub(super) type Aliases = BTreeMap<(String, String), String>;
+/// The aliases of each term the session's packs offer, in the pack's
+/// order, by pack name and the term's [`match_key`]: what a card's best
+/// match says it sounds like.
+pub(super) type Aliases = BTreeMap<(String, String), Vec<String>>;
 
-/// The first alias of each term in `terms`, keeping the first pack's where
-/// two packs of one name have it.
+/// The aliases of each term in `terms` that has any, keeping the first
+/// pack's where two packs of one name have the term.
 pub(super) fn aliases(terms: &SessionTerms) -> Aliases {
     let mut aliases = Aliases::new();
     for offered in &terms.terms {
-        if let Some(alias) = offered.aliases.first() {
+        if !offered.aliases.is_empty() {
             aliases
                 .entry((offered.pack.name().to_owned(), match_key(&offered.term)))
-                .or_insert_with(|| alias.clone());
+                .or_insert_with(|| offered.aliases.clone());
         }
     }
     aliases
@@ -145,7 +151,7 @@ pub(super) fn chunks(lines: &[FinalLine]) -> BTreeMap<ChunkKey, Placed<'_>> {
 pub(super) fn view(stored: &Stored, aliases: Option<&Aliases>, length: Option<Duration>) -> View {
     let lines = stored.lines.as_deref().unwrap_or_default();
     let chunks = chunks(lines);
-    let open = open_cards(&stored.proposals);
+    let open = open_cards(&stored.proposals, &chunks);
     let text = match &stored.lines {
         Some(lines) => ReviewText {
             source: TextSource::Final,
@@ -179,12 +185,32 @@ pub(super) fn view(stored: &Stored, aliases: Option<&Aliases>, length: Option<Du
 }
 
 /// The open cards: proposals placed as cards that the user hasn't
-/// answered.
-fn open_cards(proposals: &[Proposal]) -> Vec<&Proposal> {
+/// answered, and whose words no fix in the newest revision covers.
+fn open_cards<'a>(
+    proposals: &'a [Proposal],
+    chunks: &BTreeMap<ChunkKey, Placed<'_>>,
+) -> Vec<&'a Proposal> {
     proposals
         .iter()
         .filter(|p| p.outcome == Outcome::Card && p.review.is_none())
+        .filter(|p| !covered(p, chunks.get(&p.proposed.chunk).map(|placed| placed.line)))
         .collect()
+}
+
+/// Whether `change` on `line` reads other than its words as heard: a fix
+/// shown in the text, rather than an undo putting them back.
+pub(super) fn reads_otherwise(line: &FinalLine, change: &Applied) -> bool {
+    original(line, change.words).as_deref() != Some(change.text.as_str())
+}
+
+/// Whether a fix shown on `line`, `proposal`'s chunk if the revision has
+/// it, overlaps `proposal`'s words: a card there is then superseded.
+fn covered(proposal: &Proposal, line: Option<&FinalLine>) -> bool {
+    line.is_some_and(|line| {
+        line.changes.iter().any(|change| {
+            change.words.overlaps(proposal.proposed.words) && reads_otherwise(line, change)
+        })
+    })
 }
 
 /// When the word at `position` of `line`'s chunk was said: the chunk's
@@ -220,39 +246,51 @@ pub(super) fn original(line: &FinalLine, words: WordSpan) -> Option<String> {
 }
 
 /// The change `line` shows on exactly `words`, if any.
-fn change_on(line: &FinalLine, words: WordSpan) -> Option<&Applied> {
+pub(super) fn change_on(line: &FinalLine, words: WordSpan) -> Option<&Applied> {
     line.changes.iter().find(|change| change.words == words)
 }
 
 /// Whether the newest revision shows `proposal` in the text: a change on
-/// exactly its words that reads as its replacement, or, once the user has
-/// accepted it, one there that reads other than the words as heard (a
-/// word they typed). `line` is the proposal's chunk, if the revision has
-/// it.
-pub(super) fn in_text(proposal: &Proposal, line: Option<&FinalLine>) -> bool {
+/// exactly its words that reads other than the words as heard, and either
+/// reads as its replacement or, once the user has accepted it, reads as
+/// no other replacement among `proposals` on those words (so it's a word
+/// they typed, not another term chosen there since). `line` is the
+/// proposal's chunk, if the revision has it.
+pub(super) fn in_text(
+    proposal: &Proposal,
+    line: Option<&FinalLine>,
+    proposals: &[Proposal],
+) -> bool {
     let Some(line) = line else {
         return false;
     };
     let words = proposal.proposed.words;
-    let Some(change) = change_on(line, words) else {
+    let Some(change) = change_on(line, words).filter(|change| reads_otherwise(line, change)) else {
         return false;
     };
-    change.text == proposal.proposed.replacement
-        || (proposal.review == Some(Reviewed::Accepted)
-            && original(line, words).is_some_and(|heard| heard != change.text))
+    if change.text == proposal.proposed.replacement {
+        return true;
+    }
+    let another_reads_so = proposals.iter().any(|other| {
+        other.id != proposal.id
+            && other.proposed.chunk == proposal.proposed.chunk
+            && other.proposed.words == words
+            && other.proposed.replacement == change.text
+    });
+    proposal.review == Some(Reviewed::Accepted) && !another_reads_so
 }
 
 /// What the user typed for `proposal`, as the change on its words reads:
-/// only for one they accepted whose change reads neither as its
-/// replacement nor as the words as heard.
-fn typed<'a>(proposal: &Proposal, line: Option<&'a FinalLine>) -> Option<&'a str> {
+/// only for one [`in_text`] whose change doesn't read as its replacement.
+fn typed<'a>(
+    proposal: &Proposal,
+    line: Option<&'a FinalLine>,
+    proposals: &[Proposal],
+) -> Option<&'a str> {
     let line = line?;
-    let words = proposal.proposed.words;
-    let change = change_on(line, words)?;
-    (proposal.review == Some(Reviewed::Accepted)
-        && change.text != proposal.proposed.replacement
-        && original(line, words).is_some_and(|heard| heard != change.text))
-    .then_some(change.text.as_str())
+    let change = change_on(line, proposal.proposed.words)?;
+    (in_text(proposal, Some(line), proposals) && change.text != proposal.proposed.replacement)
+        .then_some(change.text.as_str())
 }
 
 /// The final text's lines: one per chunk with text, in the revision's
@@ -321,8 +359,6 @@ fn marker(
 
 /// What a run of a line's words shows.
 enum Run<'a> {
-    /// The words as heard: a change that reads as they do.
-    Words,
     /// Text in their place with nothing to show about it: a change no
     /// proposal names, or one that leaves nothing.
     Text(&'a str),
@@ -338,9 +374,9 @@ enum Token<'a> {
     Piece(Piece),
 }
 
-/// `line`'s text as pieces: each change the revision shows, a fix where
-/// it reads other than the words as heard; each of `open`'s cards on its
-/// chunk whose words no change covers, unresolved; and the rest plain,
+/// `line`'s text as pieces: each change the revision shows that reads
+/// other than the words as heard, a fix; each of `open`'s cards on its
+/// chunk that no such change overlaps, unresolved; and the rest plain,
 /// with the spaces between pieces in the plain ones. A chunk with text but
 /// no words is one plain piece.
 pub(super) fn pieces(line: &FinalLine, proposals: &[Proposal], open: &[&Proposal]) -> Vec<Piece> {
@@ -359,8 +395,11 @@ pub(super) fn pieces(line: &FinalLine, proposals: &[Proposal], open: &[&Proposal
     merge(tokens(line, runs))
 }
 
-/// The runs of `line`'s words that aren't plain: its changes, then the
-/// open cards on its chunk that no change covers, none overlapping.
+/// The runs of `line`'s words that aren't plain: its changes that read
+/// other than the words as heard, then the open cards on its chunk that
+/// none of those overlaps, none overlapping. A change that reads as the
+/// heard words (an undo) is left out: those words are drawn as they are,
+/// and a card on them is open again.
 fn runs<'a>(
     line: &'a FinalLine,
     proposals: &[Proposal],
@@ -370,7 +409,8 @@ fn runs<'a>(
     let mut runs: Vec<(WordSpan, Run<'a>)> = line
         .changes
         .iter()
-        .map(|change| (change.words, change_run(line, key, change, proposals)))
+        .filter(|change| reads_otherwise(line, change))
+        .map(|change| (change.words, change_run(key, change, proposals)))
         .collect();
     let mut cards: Vec<&&Proposal> = open.iter().filter(|p| p.proposed.chunk == key).collect();
     cards.sort_by_key(|p| (p.proposed.words, p.id));
@@ -387,17 +427,9 @@ fn runs<'a>(
     runs
 }
 
-/// What `change` on chunk `key` of `line` shows: the words as heard if it
-/// reads as they do, a fix if a proposal names it, else its text plain.
-fn change_run<'a>(
-    line: &FinalLine,
-    key: ChunkKey,
-    change: &'a Applied,
-    proposals: &[Proposal],
-) -> Run<'a> {
-    if original(line, change.words).as_deref() == Some(change.text.as_str()) {
-        return Run::Words;
-    }
+/// What `change` on chunk `key`, which reads other than its words as
+/// heard, shows: a fix if a proposal names it, else its text plain.
+fn change_run<'a>(key: ChunkKey, change: &'a Applied, proposals: &[Proposal]) -> Run<'a> {
     match fix_id(proposals, key, change) {
         Some(id) if !change.text.is_empty() => Run::Piece(Piece::Fix {
             text: change.text.clone(),
@@ -443,13 +475,6 @@ fn tokens<'a>(line: &'a FinalLine, runs: Vec<(WordSpan, Run<'a>)>) -> Vec<Token<
         };
         let last = usize::try_from(span.last()).unwrap_or(usize::MAX);
         match run {
-            Run::Words => tokens.extend(
-                words
-                    .get(next..=last)
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|w| Token::Word(&w.text)),
-            ),
             Run::Text(text) => tokens.push(Token::Word(text)),
             Run::Piece(piece) => tokens.push(Token::Piece(piece)),
         }
@@ -559,26 +584,44 @@ pub(super) fn best_why(proposal: &Proposal, aliases: Option<&Aliases>) -> String
         return format!("heard again with the terms boosted · {name}");
     }
     let key = (name.clone(), match_key(&proposal.proposed.term));
-    match aliases.and_then(|aliases| aliases.get(&key)) {
+    let offered = aliases.and_then(|aliases| aliases.get(&key));
+    match offered.and_then(|offered| alias_heard(offered, &proposal.proposed.heard)) {
         Some(alias) => format!("sounds like “{alias}” · {name}"),
         None => format!("from {name}"),
     }
 }
 
+/// Which of a term's `aliases` the words `heard` matched: the one with the
+/// same [`match_key`], else the first, since the lookup matched one.
+fn alias_heard<'a>(aliases: &'a [String], heard: &str) -> Option<&'a str> {
+    let key = match_key(heard);
+    aliases
+        .iter()
+        .find(|alias| match_key(alias) == key)
+        .or_else(|| aliases.first())
+        .map(String::as_str)
+}
+
 /// The Terms tab's rows: every proposal, in order of when its words were
-/// said (those with no time last), then number.
+/// said (those with no time last), then number. A card still to check
+/// whose words a fix covers is superseded, as it isn't open.
 fn terms(proposals: &[Proposal], chunks: &BTreeMap<ChunkKey, Placed<'_>>) -> Vec<TermRow> {
     let mut rows: Vec<TermRow> = proposals
         .iter()
         .map(|p| {
             let placed = chunks.get(&p.proposed.chunk);
             let line = placed.map(|placed| placed.line);
-            let outcome = outcome(p, in_text(p, line));
+            let outcome = match outcome(p, in_text(p, line, proposals)) {
+                TermOutcome::ToCheck if covered(p, line) => TermOutcome::Superseded,
+                outcome => outcome,
+            };
             TermRow {
                 id: CorrectionId::new(p.id.get()),
                 at: time_of(p, chunks),
                 heard: p.proposed.heard.clone(),
-                term: typed(p, line).unwrap_or(&p.proposed.term).to_owned(),
+                term: typed(p, line, proposals)
+                    .unwrap_or(&p.proposed.term)
+                    .to_owned(),
                 outcome,
                 why: why(p, outcome),
                 line: placed.and_then(|placed| placed.index),
@@ -616,7 +659,7 @@ pub(super) const fn outcome(proposal: &Proposal, in_text: bool) -> TermOutcome {
 /// where they did something, else what was decided.
 pub(super) fn why(proposal: &Proposal, outcome: TermOutcome) -> String {
     match outcome {
-        TermOutcome::Undone => return "you undid it".to_owned(),
+        TermOutcome::Undone => return "you undid it, or chose another term".to_owned(),
         TermOutcome::Accepted => return "you chose it".to_owned(),
         TermOutcome::KeptAsHeard => return "you kept what was heard".to_owned(),
         TermOutcome::Superseded => return "a later fix changed these words".to_owned(),
@@ -658,12 +701,19 @@ pub(super) const fn refusal_words(rule: Refusal) -> &'static str {
     }
 }
 
-/// Whether the session's clean-up job is still to finish: there is one,
-/// and it hasn't ended done or failed.
-fn clean_up_running(jobs: &[Job]) -> bool {
-    jobs.iter().any(|job| {
-        job.kind == JobKind::CleanUp && !matches!(job.state, JobState::Done | JobState::Failed(_))
-    })
+/// Whether the session's clean-up job is running now (or trying again):
+/// a run has read the session's proposals and will write its fixes at its
+/// end, so a choice made meanwhile could be written over. A job waiting
+/// (for a decider to be set up, say) hasn't read anything yet, and may
+/// wait for ever, so it doesn't count.
+pub(super) fn clean_up_running(jobs: &[Job]) -> bool {
+    jobs.iter()
+        .any(|job| job.kind == JobKind::CleanUp && runs_now(&job.state))
+}
+
+/// Whether a job in `state` is running now, or trying again.
+pub(super) const fn runs_now(state: &JobState) -> bool {
+    matches!(state, JobState::Running | JobState::Retrying(_))
 }
 
 /// The band: as long as Home says the session is, else as far as its

@@ -166,12 +166,14 @@ impl Learned {
 
 /// Stores the pair `heard` and `term`, with `verdict`, made in session
 /// `key` at `at`, inside the caller's transaction. The caller checks that
-/// the session exists.
+/// the session exists first, to report a missing one as
+/// [`StoreError::NoSession`].
 ///
 /// # Errors
 ///
 /// [`StoreError::NoText`] if the span or the term has no letters or
-/// digits, and [`StoreError::Sqlite`] for any SQLite failure.
+/// digits, and [`StoreError::Sqlite`] for any SQLite failure, including a
+/// session that isn't in the library.
 pub(crate) fn insert_pair(
     conn: &Connection,
     key: i64,

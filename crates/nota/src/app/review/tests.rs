@@ -19,7 +19,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::view::{Stored, in_text, outcome, pieces, why, word_time};
+use super::view::{Stored, in_text, outcome, pieces, runs_now, why, word_time};
 use super::*;
 use crate::app::tests::TestDir;
 use crate::pack::{GlossaryAbout, glossary};
@@ -143,12 +143,14 @@ const fn refused() -> Decided {
     }
 }
 
-/// A player that notes each moment asked for, and refuses each with
-/// `refusal` if it's given one.
+/// A player that notes each moment asked for and each stop, and refuses
+/// each moment with `refusal` if it's given one.
 #[derive(Default)]
 struct FakePlayer {
     /// The moments asked for, by track and time.
     asked: Rc<RefCell<Vec<(TrackId, SessionTime)>>>,
+    /// How many times it was told to stop.
+    stops: Rc<RefCell<usize>>,
     /// What it refuses with.
     refusal: Option<String>,
     /// A refusal not yet taken.
@@ -159,6 +161,10 @@ impl Player for FakePlayer {
     fn play(&mut self, track: TrackId, at: SessionTime) {
         self.asked.borrow_mut().push((track, at));
         self.pending.clone_from(&self.refusal);
+    }
+
+    fn stop(&mut self) {
+        *self.stops.borrow_mut() += 1;
     }
 
     fn refused(&mut self) -> Option<String> {
@@ -307,6 +313,7 @@ impl Fixture {
             failed: None,
             notice: None,
             shown: None,
+            playing: None,
         }
     }
 
@@ -451,7 +458,8 @@ fn the_counts_follow_the_fixes_and_cards() {
 }
 
 /// Acceptance: choosing another candidate on a card writes its term into
-/// the text, accepts it, rejects the card and learns the pair.
+/// the text, accepts it, rejects the card and learns the pair, and that
+/// the card's own term is wrong for its words.
 #[test]
 fn choosing_a_candidate_writes_a_revision_and_an_accepted_pair() {
     let fixture = Fixture::placed("choose");
@@ -466,7 +474,10 @@ fn choosing_a_candidate_writes_a_revision_and_an_accepted_pair() {
     );
     assert_eq!(
         fixture.pairs(),
-        [pair("glycate", "glycerin", Verdict::Accepted)]
+        [
+            pair("glycate", "glycerin", Verdict::Accepted),
+            pair("glycate", "glycated", Verdict::Rejected),
+        ]
     );
     assert_eq!(
         fixture.reviews(),
@@ -747,7 +758,7 @@ fn an_undone_fix_is_plain_words() {
     let row = view.terms.iter().find(|r| r.id == fixture.correction(0));
     assert_eq!(
         row.map(|r| (r.outcome, r.why.as_str())),
-        Some((TermOutcome::Undone, "you undid it"))
+        Some((TermOutcome::Undone, "you undid it, or chose another term"))
     );
 }
 
@@ -947,7 +958,11 @@ fn what_the_user_did_is_said_instead_of_the_decision() {
     .collect();
     assert_eq!(
         said,
-        ["you undid it", "you chose it", "you kept what was heard"]
+        [
+            "you undid it, or chose another term",
+            "you chose it",
+            "you kept what was heard"
+        ]
     );
 }
 
@@ -961,7 +976,7 @@ fn a_cards_best_match_says_what_it_sounds_like() {
     assert_eq!(why(&data).as_deref(), Some("from pharmacy"));
     data.aliases = Some(Aliases::from([(
         ("pharmacy".to_owned(), "glycated".to_owned()),
-        "gly kated".to_owned(),
+        vec!["gly kated".to_owned()],
     )]));
     assert_eq!(
         why(&data).as_deref(),
@@ -1051,7 +1066,7 @@ fn a_fix_is_in_the_text_while_the_revision_reads_its_way() {
     let fix = fixture.proposals()[0].clone();
     let shown = |stored: &Stored| {
         let lines = stored.lines.as_deref().unwrap();
-        in_text(&fix, Some(&lines[0]))
+        in_text(&fix, Some(&lines[0]), &stored.proposals)
     };
     assert!(shown(&fixture.stored()));
     fixture
@@ -1101,4 +1116,300 @@ fn the_loop_reads_the_session_and_leaves_on_esc_or_q() {
     };
     assert_eq!(leaves(KeyCode::Esc), Ok(Left::Home));
     assert_eq!(leaves(KeyCode::Char('q')), Ok(Left::Quit));
+}
+
+/// A key pressed with nothing held, as the screen takes it.
+fn press(page: &mut Review, code: KeyCode) {
+    page.key(KeyEvent::new(code, KeyModifiers::NONE));
+}
+
+/// A card whose words another fix comes to cover is no longer open: not
+/// a card, not counted, and superseded on Terms. With that fix undone, its
+/// word is unresolved in the text again.
+#[test]
+fn a_card_a_fix_covers_is_superseded_until_the_fix_is_undone() {
+    let fixture = Fixture::placed("card-covered");
+    let mut data = fixture.data(FakePlayer::default());
+    let (card, other) = (fixture.correction(1), fixture.correction(2));
+    // Glycerin, on the card's words, accepted from Terms.
+    data.act(ReviewAction::Accept(other));
+    let view = data.read().unwrap();
+    let row = view.terms.iter().find(|row| row.id == card).unwrap();
+    assert_eq!(
+        (
+            view.cards.len(),
+            view.counts.to_check,
+            row.outcome,
+            row.why.as_str()
+        ),
+        (
+            0,
+            0,
+            TermOutcome::Superseded,
+            "a later fix changed these words"
+        )
+    );
+    data.act(ReviewAction::Undo(other));
+    let view = data.read().unwrap();
+    assert_eq!(
+        view.text.lines[1].pieces,
+        [
+            Piece::Plain("check the ".into()),
+            Piece::Open {
+                text: "glycate".into(),
+                id: card
+            },
+            Piece::Plain(" today".into()),
+        ]
+    );
+    assert_eq!((view.cards.len(), view.counts.to_check), (1, 1));
+}
+
+/// Undoing a word the user typed on a card rejects that word for the
+/// heard words, not the card's term.
+#[test]
+fn undoing_a_typed_word_rejects_the_word() {
+    let fixture = Fixture::placed("undo-typed");
+    let mut data = fixture.data(FakePlayer::default());
+    let card = fixture.correction(1);
+    data.act(ReviewAction::Edit {
+        card,
+        text: "glycosylated".into(),
+    });
+    data.act(ReviewAction::Undo(card));
+    assert_eq!(data.notice, None);
+    assert_eq!(
+        fixture.pairs(),
+        [
+            pair("glycate", "glycosylated", Verdict::Accepted),
+            pair("glycate", "glycosylated", Verdict::Rejected),
+        ]
+    );
+}
+
+/// The word typed in place of a term is found between the replacement's
+/// text around the term; where the text doesn't fit around it, or leaves
+/// nothing between, the whole text is the word.
+#[test]
+fn a_typed_word_is_found_between_the_text_around_the_term() {
+    let replacement = "the glycated form";
+    let found = [
+        act::typed_word(replacement, "glycated", "the glycosylated form"),
+        act::typed_word(replacement, "glycated", "a glycosylated form"),
+        act::typed_word(replacement, "glycated", "the  form"),
+        act::typed_word("glycated", "glycosylated", "glucose"),
+    ];
+    assert_eq!(
+        found,
+        [
+            "glycosylated",
+            "a glycosylated form",
+            "the  form",
+            "glucose"
+        ]
+    );
+}
+
+/// After one candidate is chosen, undone, and another accepted on the
+/// same words, only the newer is in the text: undoing it rejects its term
+/// alone.
+#[test]
+fn only_the_term_the_text_reads_is_in_it() {
+    let fixture = Fixture::placed("in-text-newest");
+    let mut data = fixture.data(FakePlayer::default());
+    let (card, other) = (fixture.correction(1), fixture.correction(2));
+    data.act(ReviewAction::Choose { card, chosen: card });
+    data.act(ReviewAction::Undo(card));
+    data.act(ReviewAction::Accept(other));
+    let shown = |n: usize| {
+        let stored = fixture.stored();
+        let lines = stored.lines.as_deref().unwrap();
+        in_text(&stored.proposals[n], Some(&lines[1]), &stored.proposals)
+    };
+    assert_eq!([shown(1), shown(2)], [false, true]);
+    data.act(ReviewAction::Undo(other));
+    assert_eq!(
+        fixture.pairs(),
+        [
+            pair("glycate", "glycated", Verdict::Accepted),
+            pair("glycate", "glycated", Verdict::Rejected),
+            pair("glycate", "glycerin", Verdict::Accepted),
+            pair("glycate", "glycerin", Verdict::Rejected),
+        ]
+    );
+}
+
+/// A proposal whose replacement reads as the heard words is never in the
+/// text, even accepted, as a change reading so changes nothing.
+#[test]
+fn a_proposal_reading_as_heard_is_never_in_the_text() {
+    let fixture = Fixture::placed("in-text-unchanged");
+    let unchanged = Proposal {
+        review: Some(Reviewed::Accepted),
+        proposed: Proposed {
+            replacement: "met forming".into(),
+            ..fixture.proposals()[0].proposed.clone()
+        },
+        ..fixture.proposals()[0].clone()
+    };
+    let line = line_with(vec![applied_change(span(2, 3), "met forming")], FIRST);
+    assert!(!in_text(&unchanged, Some(&line), &[]));
+}
+
+/// The session's fixture with another proposal on chunk 0's `words`,
+/// offering `term` for `heard`, to which the decider said no.
+fn with_another(name: &str, words: WordSpan, (heard, term): (&str, &str)) -> Fixture {
+    let fixture = Fixture::placed(name);
+    fixture.add(&[proposal(
+        chunk(0),
+        words,
+        (heard, term),
+        Decided::No { yes: None },
+    )]);
+    fixture
+}
+
+/// Accepting a term on words a wider fix covers is refused, and nothing
+/// is written.
+#[test]
+fn accepting_inside_another_fix_is_refused() {
+    let fixture = with_another("accept-inside", span(2, 2), ("met", "meta"));
+    let mut data = fixture.data(FakePlayer::default());
+    data.act(ReviewAction::Accept(fixture.correction(3)));
+    assert_eq!(
+        data.notice.as_deref(),
+        Some("the change couldn't be saved: undo the fix on those words first")
+    );
+    assert_eq!(
+        (fixture.numbers(), fixture.pairs()),
+        (vec![0, 1], Vec::new())
+    );
+}
+
+/// Accepting a term on exactly a fix's words replaces the fix.
+#[test]
+fn accepting_on_a_fixs_own_words_replaces_it() {
+    let fixture = with_another("accept-same", span(2, 3), ("met forming", "metformine"));
+    let mut data = fixture.data(FakePlayer::default());
+    data.act(ReviewAction::Accept(fixture.correction(3)));
+    assert_eq!(data.notice, None);
+    assert_eq!(fixture.text_at(2), ["take the metformine daily", SECOND]);
+}
+
+/// While the session's clean-up runs, no action writes: each is refused
+/// with the reason, and nothing is written. Playing still works.
+#[test]
+fn nothing_is_written_while_clean_up_runs() {
+    let fixture = Fixture::placed("clean-up-running");
+    fixture
+        .library
+        .db()
+        .with(|db| {
+            db.finish_recording(fixture.id, None)?;
+            // A run going: it has read the proposals and writes at its end.
+            // A clean-up job only waiting wouldn't hold anything back.
+            let clean_up = db
+                .session_jobs(fixture.id)?
+                .into_iter()
+                .find(|job| job.kind == nota_store::JobKind::CleanUp)
+                .ok_or(StoreError::NoSession(fixture.id))?;
+            db.start_job(clean_up.id)
+        })
+        .unwrap();
+    let player = FakePlayer::default();
+    let asked = Rc::clone(&player.asked);
+    let mut data = fixture.data(player);
+    let card = fixture.correction(1);
+    let actions = [
+        ReviewAction::Undo(fixture.correction(0)),
+        ReviewAction::Accept(fixture.correction(2)),
+        ReviewAction::Choose { card, chosen: card },
+        ReviewAction::Edit {
+            card,
+            text: "glycosylated".into(),
+        },
+        ReviewAction::KeepAsHeard(card),
+    ];
+    let notices: Vec<Option<String>> = actions
+        .into_iter()
+        .map(|action| {
+            data.act(action);
+            data.notice.clone()
+        })
+        .collect();
+    let refused = "the change couldn't be saved: clean-up is still running: wait for it to finish";
+    assert_eq!(notices, vec![Some(refused.to_owned()); 5]);
+    assert_eq!(
+        (fixture.numbers(), fixture.pairs(), fixture.reviews()),
+        (vec![0, 1], vec![], vec![None, None, None])
+    );
+    data.act(ReviewAction::Play(card));
+    assert_eq!(asked.borrow().len(), 1);
+}
+
+/// A moment playing stops once its card closes, here hidden by the Terms
+/// tab, and not while the card is still shown.
+#[test]
+fn a_moment_stops_once_its_card_closes() {
+    let fixture = Fixture::placed("play-stops");
+    let player = FakePlayer::default();
+    let stops = Rc::clone(&player.stops);
+    let mut data = fixture.data(player);
+    let mut page = Review::new(ReviewHeader::default(), Theme::default());
+    data.refresh(&mut page);
+    // The fix, then the unresolved word, whose card opens.
+    press(&mut page, KeyCode::Char(']'));
+    press(&mut page, KeyCode::Char(']'));
+    assert_eq!(page.shown_card(), Some(fixture.correction(1)));
+    data.act(ReviewAction::Play(fixture.correction(1)));
+    data.refresh(&mut page);
+    let while_shown = *stops.borrow();
+    press(&mut page, KeyCode::Tab);
+    data.refresh(&mut page);
+    data.refresh(&mut page);
+    assert_eq!([while_shown, *stops.borrow()], [0, 1]);
+}
+
+/// A card's best match names the alias the heard words match, and the
+/// first alias when none does.
+#[test]
+fn a_cards_best_match_names_the_alias_heard() {
+    let fixture = Fixture::placed("card-alias-heard");
+    let mut data = fixture.data(FakePlayer::default());
+    let why = |data: &Data<'_>| data.read().unwrap().cards[0].candidates[0].why.clone();
+    let key = ("pharmacy".to_owned(), "glycated".to_owned());
+    data.aliases = Some(Aliases::from([(
+        key.clone(),
+        vec!["gly kated".to_owned(), "Glycate".to_owned()],
+    )]));
+    let matched = why(&data);
+    data.aliases = Some(Aliases::from([(
+        key,
+        vec!["gly kated".to_owned(), "glicate".to_owned()],
+    )]));
+    assert_eq!(
+        [matched, why(&data)],
+        [
+            Some("sounds like “Glycate” · pharmacy".to_owned()),
+            Some("sounds like “gly kated” · pharmacy".to_owned()),
+        ]
+    );
+}
+
+/// Only a clean-up run that is going counts as running: one waiting for a
+/// decider may wait for ever, and mustn't hold every choice back.
+#[test]
+fn only_a_clean_up_run_going_holds_choices_back() {
+    use nota_store::{JobState, Wait};
+    let states = [
+        (JobState::Running, true),
+        (JobState::Retrying("offline".into()), true),
+        (JobState::Waiting(Some(Wait::Decider)), false),
+        (JobState::Waiting(None), false),
+        (JobState::Done, false),
+        (JobState::Failed("broke".into()), false),
+    ];
+    let seen: Vec<bool> = states.iter().map(|(state, _)| runs_now(state)).collect();
+    let want: Vec<bool> = states.iter().map(|(_, running)| *running).collect();
+    assert_eq!(seen, want);
 }

@@ -41,11 +41,16 @@ use crate::Theme;
 use crate::render::{MIN_HEIGHT, MIN_WIDTH, WIDE_MIN_WIDTH, too_small};
 use crate::text::is_drawn;
 
-/// How wide the wide layout's summary panel is, frame included.
+/// How wide the wide layout's summary panel is at most, frame included.
 const SUMMARY_WIDTH: u16 = 50;
 
 /// The columns between the summary panel and the main one.
 const PANEL_GAP: u16 = 2;
+
+/// The fewest columns the main panel keeps in the wide layout: what the
+/// house breakpoint ([`WIDE_MIN_WIDTH`]) leaves it, so its bottom border's
+/// keys and counts fit beside the summary panel.
+const WIDE_MAIN_MIN_WIDTH: u16 = 66;
 
 /// A correction as the app names it: the number of the proposal it comes
 /// from. The screen only hands it back.
@@ -382,6 +387,9 @@ pub struct Review {
     card: card::CardState,
     /// The Terms tab's selection, filter and place.
     listing: terms::Listing,
+    /// Whether the last draw asked for a larger window: nothing else was
+    /// drawn, so keys that act on it are ignored.
+    too_small: bool,
 }
 
 impl Review {
@@ -406,12 +414,14 @@ impl Review {
             reading: transcript::Reading::default(),
             card: card::CardState::default(),
             listing: terms::Listing::default(),
+            too_small: false,
         }
     }
 
     /// Replaces the text, keeping the reader's place where it can: the
-    /// selection stays on its correction if the text still has it, else
-    /// moves to the fix or word now in its place, and the scroll stays.
+    /// selection stays on its fix or word if the text still has it, else
+    /// nothing is selected, and the scroll stays. A key pressed before the
+    /// change was seen then can't act on whatever came into its place.
     pub fn set_text(&mut self, text: ReviewText) {
         // The app may give the same text before every draw; the wrapped
         // rows and the card's state are kept unless it changed.
@@ -469,6 +479,16 @@ impl Review {
         });
     }
 
+    /// The card drawn under the selected word, and so the one keys act
+    /// on: `None` when no card is open, or the Transcript tab isn't shown.
+    #[must_use]
+    pub fn shown_card(&self) -> Option<CorrectionId> {
+        if self.tab != Tab::Transcript {
+            return None;
+        }
+        shown_card(&self.text, &self.reading, &self.cards).map(|card| card.id)
+    }
+
     /// Applies a key, and gives what it asks the app for, if anything.
     pub fn key(&mut self, key: KeyEvent) -> Option<ReviewAction> {
         if key.kind == KeyEventKind::Release {
@@ -478,6 +498,18 @@ impl Review {
             && matches!(key.code, KeyCode::Char('c' | 'C'))
         {
             return Some(ReviewAction::Quit);
+        }
+        // The screen asks for a larger window and shows nothing else, so
+        // only the keys that leave work.
+        if self.too_small {
+            return match key.code {
+                KeyCode::Esc => Some(ReviewAction::Home),
+                KeyCode::Char('q') if key.modifiers.is_empty() => Some(ReviewAction::Quit),
+                _ => None,
+            };
+        }
+        if key.kind == KeyEventKind::Repeat && self.writes_on_repeat(key.code) {
+            return None;
         }
         // A word being typed takes every other key, `q` and `esc` too.
         if self.card.is_typing() {
@@ -501,6 +533,17 @@ impl Review {
                 Tab::Transcript => self.transcript_key(code),
                 Tab::Terms => self.terms_key(code),
             },
+        }
+    }
+
+    /// Whether a held `code` would repeat an action rather than a step: a
+    /// second undo, answer, accept or play the user didn't ask for. Letters
+    /// being typed on a card still repeat.
+    const fn writes_on_repeat(&self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::Enter => true,
+            KeyCode::Char('u' | 'a' | ' ') => !self.card.is_typing(),
+            _ => false,
         }
     }
 
@@ -573,7 +616,8 @@ impl Review {
     pub fn draw(&mut self, frame: &mut Frame<'_>) {
         let area = frame.area();
         let buf = frame.buffer_mut();
-        if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        self.too_small = area.width < MIN_WIDTH || area.height < MIN_HEIGHT;
+        if self.too_small {
             too_small(area, &self.theme, buf);
             return;
         }
@@ -581,10 +625,13 @@ impl Review {
             self.draw_main(area, false, buf);
             return;
         }
-        let side = SUMMARY_WIDTH + PANEL_GAP;
+        // The summary panel narrows, down to 32 columns at the breakpoint,
+        // before the main panel gets less than it needs.
+        let summary = SUMMARY_WIDTH.min(area.width - WIDE_MAIN_MIN_WIDTH - PANEL_GAP);
+        let side = summary + PANEL_GAP;
         self.draw_summary(
             Rect {
-                width: SUMMARY_WIDTH,
+                width: summary,
                 ..area
             },
             buf,

@@ -13,7 +13,7 @@
 //! moment that can't play, is said above the panel until the user does
 //! something else; a read that fails is said while reads keep failing.
 //! Playing goes through a [`Player`] (`play`), so the drawing thread never
-//! waits for audio.
+//! waits for audio; a moment stops once its card closes.
 
 use std::path::Path;
 
@@ -97,6 +97,7 @@ pub(super) fn show(screen: &mut Screen, page: &Page<'_>) -> Result<Left, BoxErro
         failed: None,
         notice: None,
         shown: None,
+        playing: None,
     };
     let (ui, events) = mpsc::channel();
     page.quit.show_home(Some(ui.clone()));
@@ -167,7 +168,7 @@ fn unresolved_style(value: Option<&str>) -> UnresolvedStyle {
     }
 }
 
-/// The first alias of each term session `id`'s packs offer, from the
+/// The aliases of each term session `id`'s packs offer, from the
 /// `installed` packs; `None` if they can't be read, and the cards then
 /// name the pack alone.
 fn read_aliases(
@@ -209,6 +210,8 @@ struct Data<'a> {
     /// The notice last given to the screen, so it's given again only
     /// when it changes: the screen may let a key dismiss one it has shown.
     shown: Option<String>,
+    /// The card whose moment was last asked for, until it's stopped.
+    playing: Option<nota_tui::CorrectionId>,
 }
 
 impl Data<'_> {
@@ -218,6 +221,7 @@ impl Data<'_> {
         if let Some(refused) = self.player.refused() {
             self.notice = Some(refused);
         }
+        self.stop_if_closed(page);
         let now = self.clock.now();
         let due = self
             .at
@@ -236,6 +240,15 @@ impl Data<'_> {
         if notice != self.shown {
             self.shown.clone_from(&notice);
             page.set_notice(notice);
+        }
+    }
+
+    /// Stops the moment playing once its card is no longer the one `page`
+    /// shows: answered, moved off, or hidden by the Terms tab.
+    fn stop_if_closed(&mut self, page: &Review) {
+        if self.playing.is_some() && self.playing != page.shown_card() {
+            self.player.stop();
+            self.playing = None;
         }
     }
 
@@ -292,6 +305,7 @@ impl Data<'_> {
             return Some("can't play now: that word has no time in the recording".to_owned());
         };
         self.player.play(proposal.proposed.chunk.track, at);
+        self.playing = Some(card);
         None
     }
 }

@@ -824,3 +824,34 @@ fn a_change_needs_a_revision_to_build_on() {
         store.correct(S2, &correction, at())
     );
 }
+
+/// A correction for a session the library hasn't is refused as such,
+/// whether it changes the text or only writes pairs, and writes nothing.
+#[test]
+fn a_correction_needs_its_session() {
+    let (_dir, mut store, chunk) = store("correct-no-session");
+    let missing = SessionId::new(9);
+    let pair = (
+        "amylo diping".to_owned(),
+        "amlodipine".to_owned(),
+        Verdict::Accepted,
+    );
+    let cases = [
+        Correction {
+            change: Some(change(chunk, "amlodipine")),
+            ..Correction::default()
+        },
+        Correction {
+            pairs: vec![pair],
+            ..Correction::default()
+        },
+    ];
+    for correction in &cases {
+        let refused = store.correct(missing, correction, at());
+        assert!(
+            matches!(refused, Err(StoreError::NoSession(id)) if id == missing),
+            "{refused:?}"
+        );
+    }
+    assert!(store.learned().unwrap().history().is_empty());
+}

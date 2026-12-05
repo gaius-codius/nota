@@ -374,6 +374,17 @@ fn review_transcript_wide() {
     insta::assert_snapshot!(draw(&mut review(), 120, 22));
 }
 
+/// At the wide layout's breakpoint the summary panel narrows, so the main
+/// panel's bottom border has its keys and the whole count.
+#[test]
+fn review_transcript_wide_at_the_breakpoint() {
+    let buf = draw_buffer(&mut review(), 100, 22);
+    assert_eq!(
+        row(&buf, 21),
+        "╰─ esc home ───────────────────╯  ╰─ [ ] prev/next fix  u undo ───────────── 4 fixed · 1 to check ─╯"
+    );
+}
+
 /// The card opens under the unresolved word's row and pushes the rest
 /// down.
 #[test]
@@ -738,7 +749,7 @@ fn the_filter_limits_the_rows() {
 }
 
 /// After new text, the selection stays on its correction even where it
-/// moved; if it's gone, the item now in its place is selected.
+/// moved.
 #[test]
 fn the_selection_follows_its_correction_across_new_text() {
     let mut review = review();
@@ -749,21 +760,135 @@ fn the_selection_follows_its_correction_across_new_text() {
     moved.lines[0]
         .pieces
         .push(fix(" again", CorrectionId::new(30)));
-    review.set_text(moved.clone());
-    let kept = press(&mut review, KeyCode::Char('u'));
-    // Tenon undone: the third place is now the unresolved word's.
-    moved.lines[1].pieces[1] = plain("ten on");
     review.set_text(moved);
-    let in_its_place = press(&mut review, KeyCode::Char('u'));
-    press(&mut review, KeyCode::Char(']'));
-    let next = press(&mut review, KeyCode::Char('u'));
     assert_eq!(
-        [kept, in_its_place, next],
+        press(&mut review, KeyCode::Char('u')),
+        Some(ReviewAction::Undo(TENON))
+    );
+}
+
+/// A fix undone selects nothing: a `u` pressed again before the new text
+/// was seen doesn't undo the fix that came into its place.
+#[test]
+fn an_undone_fix_leaves_nothing_selected() {
+    let mut review = review();
+    press(&mut review, KeyCode::Char(']'));
+    assert_eq!(
+        press(&mut review, KeyCode::Char('u')),
+        Some(ReviewAction::Undo(MORTISE))
+    );
+    // Mortise reads as heard, and a new fix takes the first place.
+    let mut undone = text();
+    undone.lines[0].pieces = vec![
+        plain("Cut the more tease "),
+        fix("first", CorrectionId::new(30)),
+        plain(", then pare the walls square with a sharp chisel."),
+    ];
+    review.set_text(undone);
+    assert_eq!(press(&mut review, KeyCode::Char('u')), None);
+}
+
+/// A card answered with its own term selects nothing, though its fix
+/// names the same correction: a `u` typed ahead doesn't undo the answer.
+#[test]
+fn an_answered_card_leaves_nothing_selected() {
+    let mut review = with_card();
+    let mut answered = text();
+    answered.lines[2].pieces[1] = fix("dovetail", DOVETAIL);
+    review.set_text(answered);
+    review.set_cards(Vec::new());
+    assert_eq!(
+        (review.shown_card(), press(&mut review, KeyCode::Char('u'))),
+        (None, None)
+    );
+}
+
+/// A held key's repeats don't act again: not `⏎` or `space` on a card,
+/// `⏎`, `a` or `u` on Terms, or `u` on a fix. Letters typed on a card
+/// still repeat.
+#[test]
+fn a_held_key_acts_once() {
+    let repeat = |code: KeyCode| {
+        let mut key = KeyEvent::new(code, KeyModifiers::NONE);
+        key.kind = KeyEventKind::Repeat;
+        key
+    };
+    let mut on_card = with_card();
+    let mut on_fix = review();
+    press(&mut on_fix, KeyCode::Char(']'));
+    let mut on_terms = review();
+    press(&mut on_terms, KeyCode::Tab);
+    let asked = [
+        on_card.key(repeat(KeyCode::Enter)),
+        on_card.key(repeat(KeyCode::Char(' '))),
+        on_fix.key(repeat(KeyCode::Char('u'))),
+        on_terms.key(repeat(KeyCode::Char('a'))),
+        on_terms.key(repeat(KeyCode::Char('u'))),
+        on_terms.key(repeat(KeyCode::Enter)),
+    ];
+    assert_eq!(asked, [None, None, None, None, None, None]);
+    // `⏎` on Terms would have opened the Transcript tab at the card.
+    assert_eq!(on_terms.shown_card(), None);
+    // Typing: a held letter repeats; a held `⏎` doesn't save.
+    press(&mut on_card, KeyCode::Char('e'));
+    for code in [KeyCode::Char('a'), KeyCode::Char('a')] {
+        on_card.key(repeat(code));
+    }
+    assert_eq!(on_card.key(repeat(KeyCode::Enter)), None);
+    assert_eq!(
+        press(&mut on_card, KeyCode::Enter),
+        Some(ReviewAction::Edit {
+            card: DOVETAIL,
+            text: "aa".into()
+        })
+    );
+}
+
+/// The card shown is the open one under the selection, and none once the
+/// Terms tab hides it.
+#[test]
+fn the_shown_card_is_the_one_drawn() {
+    let mut review = with_card();
+    let open = review.shown_card();
+    press(&mut review, KeyCode::Tab);
+    assert_eq!([open, review.shown_card()], [Some(DOVETAIL), None]);
+}
+
+/// While the screen only asks for a larger window, keys that act on what
+/// it would show are ignored; `esc`, `q` and Ctrl+C still leave.
+#[test]
+fn a_screen_too_small_takes_only_the_keys_that_leave() {
+    let mut review = with_card();
+    draw(&mut review, 59, 20);
+    let ignored: Vec<Option<ReviewAction>> = [
+        KeyCode::Enter,
+        KeyCode::Char(' '),
+        KeyCode::Char('e'),
+        KeyCode::Char('['),
+        KeyCode::Tab,
+    ]
+    .into_iter()
+    .map(|code| press(&mut review, code))
+    .collect();
+    assert_eq!(ignored, vec![None; 5]);
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(
         [
-            Some(ReviewAction::Undo(TENON)),
-            None,
-            Some(ReviewAction::Undo(CHAMFER)),
+            press(&mut review, KeyCode::Esc),
+            press(&mut review, KeyCode::Char('q')),
+            review.key(ctrl_c),
+        ],
+        [
+            Some(ReviewAction::Home),
+            Some(ReviewAction::Quit),
+            Some(ReviewAction::Quit)
         ]
+    );
+    // Drawn large enough again, the card's keys work.
+    draw(&mut review, 62, 20);
+    assert_eq!(
+        press(&mut review, KeyCode::Char(' ')),
+        Some(ReviewAction::Play(DOVETAIL))
     );
 }
 

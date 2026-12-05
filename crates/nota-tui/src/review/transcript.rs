@@ -66,18 +66,20 @@ pub(super) struct Reading {
 }
 
 impl Reading {
-    /// Takes `text`'s fixes and words. The selection stays on its
-    /// correction if `text` still has it, else on the item now in its
-    /// place; a live text has no selection.
+    /// Takes `text`'s fixes and words. The selection stays on its fix or
+    /// word if `text` still has it (the same correction, still a fix or
+    /// still unresolved), else nothing is selected: a fix undone or a card
+    /// answered is gone, and a key pressed before the change was seen must
+    /// not act on what came into its place. A live text has no selection.
     pub(super) fn replace(&mut self, text: &ReviewText) {
         let items = items_of(text);
-        self.selected = match (text.source, self.selected) {
-            (TextSource::Live, _) | (_, None) => None,
-            (TextSource::Final, Some(index)) => {
-                let id = self.selected_item().map(|item| item.id);
-                let kept = id.and_then(|id| items.iter().position(|item| item.id == id));
-                kept.or_else(|| Some(index.min(items.len().checked_sub(1)?)))
-            }
+        self.selected = match text.source {
+            TextSource::Live => None,
+            TextSource::Final => self.selected_item().and_then(|selected| {
+                items
+                    .iter()
+                    .position(|item| (item.id, item.open) == (selected.id, selected.open))
+            }),
         };
         self.items = items;
         self.wrapped = None;
