@@ -422,10 +422,14 @@ fn the_engines_are_named_when_there_are_any() {
         tone: false,
         latency_log: None,
         fake_engine: false,
+        choice: None,
     };
-    assert_eq!(engines(&args), "no live text");
+    assert_eq!(engines(&args, Decider::Local), "no live text");
     args.models = Some((PathBuf::from("p"), PathBuf::from("v")));
-    assert_eq!(engines(&args), "parakeet");
+    assert_eq!(engines(&args, Decider::Local), "parakeet");
+    // A cloud decider is named, marked ☁, so `R` never sends it unmarked.
+    assert_eq!(engines(&args, Decider::Claude), "parakeet → claude ☁");
+    assert_eq!(engines(&args, Decider::Codex), "parakeet → codex ☁");
 }
 
 #[test]

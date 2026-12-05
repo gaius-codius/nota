@@ -1,0 +1,24 @@
+---
+source: crates/nota-tui/tests/setup_screen.rs
+expression: terminal.backend()
+---
+"╭─ ≈ nota · new recording ───────────────────────────── last settings ─╮"
+"│                                                                      │"
+"│   Title      Pharmacy · 9 Oct                                        │"
+"│                                                                      │"
+"│   Subject    ● pharmacy v1   ○ none                                  │"
+"│                                                                      │"
+"│ ▸ Listen to  pick the one that moves                                 │"
+"│              ● System audio  Speakers · default     ▇▅▂▆██▅▂         │"
+"│              ○ Microphone    Seiren Mini · default  ▁▁▁▁▁▁▁▁         │"
+"│              ○ Both                                                  │"
+"│                                                                      │"
+"│              Records everything playing on Speakers, notifications   │"
+"│              included.                                               │"
+"│                                                                      │"
+"│   Engines    parakeet v3 → qwen 3.5 4b                               │"
+"│              ✓ everything stays on this machine                      │"
+"│                                                                      │"
+"│                                                                      │"
+"│                                                                      │"
+"╰─ ⏎ start  tab next  ↑↓ source  ←→ device  m engines  esc back ────  ─╯"

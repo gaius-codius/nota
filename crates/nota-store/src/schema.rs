@@ -28,7 +28,7 @@
 //! | `hotword_left_out`, `hotword_left_out_term` | how many terms the hotword pass's engine was last given, and those it said it left out, in order; replaced whole at each report (V15) | the hotword pass ([`crate::hotword_text`]) |
 //! | `event` | the timeline: warnings raised and cleared, device changes, the transcriber's state, gaps | `nota record`, as each is sent to the screen ([`crate::timeline`]) |
 //! | `finding` | an index of each session's findings file: rows whose file didn't prove them, and rows that don't parse (V6) | the app, from the findings files ([`Store::index_findings`](crate::Store::index_findings)) |
-//! | `session_pack`, `session_packs_chosen` | the term packs a session chose, by name, version and digest (V10; none before), in order, and that it chose; never changed (V9) | Setup, when the session starts ([`Store::record_session_packs`](crate::Store::record_session_packs)) |
+//! | `session_pack`, `session_packs_chosen` | the term packs a session chose, by name, version and digest (V10; none before), in order, and that it chose; never changed (V9) | clean-up, from the choice Setup kept in the session's directory, when the session's terms are first read ([`Store::record_session_packs`](crate::Store::record_session_packs)) |
 //! | `learned_pair` | each heard span → term the user accepted or rejected, with its session and when; never changed (V9) | the correction card ([`crate::learned`]) |
 //!
 //! Session times are nanoseconds from the session's start

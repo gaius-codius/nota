@@ -938,6 +938,92 @@ fn setup_records_the_chosen_source_and_r_records_it_again() {
     }
 }
 
+/// Installs a pack named `name` in `data`'s packs folder, built with
+/// `nota pack glossary` from one term.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test scaffolding outside the recorder's write path"
+)]
+fn install_pack(data: &Path, name: &str) {
+    let packs = data.join("packs");
+    std::fs::create_dir_all(&packs).unwrap();
+    let glossary = data.join("glossary.txt");
+    std::fs::write(&glossary, "amlodipine\tamylo diping\n").unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_nota"))
+        .arg("pack")
+        .arg("glossary")
+        .arg(&glossary)
+        .arg("--out")
+        .arg(packs.join(format!("{name}.pack")))
+        .args(["--author", "a tester", "--name", name])
+        .output()
+        .unwrap();
+    assert!(built.status.success(), "{built:?}");
+}
+
+/// The lines of the choice session `session` kept, its pack's digest left
+/// out: `decider claude`, `pack pharmacy 1`.
+fn kept_choice(data: &Path, session: u64) -> Vec<String> {
+    let path = data
+        .join("sessions")
+        .join(session.to_string())
+        .join("choice.txt");
+    let text = std::fs::read_to_string(&path).unwrap();
+    text.lines()
+        .skip(1)
+        .map(|line| match line.split_once(' ') {
+            Some(("pack", value)) => {
+                let (_, rest) = value.split_once(' ').unwrap();
+                format!("pack {rest}")
+            }
+            _ => line.to_owned(),
+        })
+        .collect()
+}
+
+/// Acceptance (#163): Setup's Subject offers the installed pack, chosen
+/// at first; Claude chosen on the engines screen shows `☁`; the session
+/// keeps the pack, with its version, and the decider; and `R` keeps the
+/// same again.
+#[test]
+fn setup_keeps_the_chosen_pack_and_decider_and_r_repeats_them() {
+    let tmp = TestDir::new("setup-subject");
+    install_pack(&tmp.0, "pharmacy");
+    let mut nota = Running::start_home(&tmp.0);
+    assert!(nota.shows_after(0, "r record"), "{}", nota.output());
+    let at = nota.len();
+    nota.press("r");
+    assert!(nota.shows_after(at, "pharmacy 1"), "{}", nota.output());
+    // `m` opens the engines screen; `↓` and space choose Claude.
+    let at = nota.len();
+    nota.press("m");
+    assert!(nota.shows_after(at, "Fix terms"), "{}", nota.output());
+    nota.press("\u{1b}[B");
+    let at = nota.len();
+    nota.press(" ");
+    assert!(nota.shows_after(at, "leaves"), "{}", nota.output());
+    // `esc` goes back to Setup, whose words name Claude: one word, as a
+    // draw skips cells that are blank already.
+    pause(Duration::from_millis(300));
+    let at = nota.len();
+    nota.press("\u{1b}");
+    assert!(nota.shows_after(at, "Claude"), "{}", nota.output());
+    record_from_setup_and_stop(&mut nota, "\r");
+    let at = nota.len();
+    nota.press("\u{1b}");
+    assert!(nota.shows_after(at, "⏎ open"), "{}", nota.output());
+    record_from_setup_and_stop(&mut nota, "R");
+    nota.press("q");
+    assert!(nota.exits().unwrap().success());
+    for session in [1, 2] {
+        assert_eq!(
+            kept_choice(&tmp.0, session),
+            ["decider claude", "pack pharmacy 1"],
+            "session {session}"
+        );
+    }
+}
+
 /// Starts a recording with `key` from the current page, stops it and
 /// opens Processing.
 fn record_from_setup_and_stop(nota: &mut Running, key: &str) {

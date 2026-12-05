@@ -1,5 +1,6 @@
-//! Golden tests for the Setup screen: the UI spec's `SetupM2` mockup, drawn
-//! through `ratatui`'s `TestBackend` and compared with insta. The device
+//! Golden tests for the Setup screen: the UI spec's `SetupM2` mockup, and
+//! `SetupM3` with its engines screen (`SetupEnginesM3`), drawn through
+//! `ratatui`'s `TestBackend` and compared with insta. The device and engine
 //! names are invented.
 //!
 //! The design is a draft. When the screen changes on purpose, update the
@@ -11,9 +12,12 @@
 use std::time::Duration;
 
 use nota_core::recorder::{Input, Level};
-use nota_tui::{Device, Devices, Listen, Setup, Source, Theme};
+use nota_tui::{
+    Device, Devices, EngineOption, EngineStatus, Engines, Listen, Setup, Source, Subject, Theme,
+};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// The mockup's devices: speakers as the default output, a USB microphone
 /// as the default input.
@@ -129,5 +133,129 @@ fn setup_long_descriptions_at_the_minimum_size() {
     });
     setup.set_space(Some(Duration::from_hours(2)));
     let terminal = draw(&mut setup, 60, 20);
+    insta::assert_snapshot!(terminal.backend());
+}
+
+/// An engine for the engines screen.
+fn engine(name: &str, runs_on: &str, status: EngineStatus, sends_to: Option<&str>) -> EngineOption {
+    EngineOption {
+        name: name.to_owned(),
+        runs_on: runs_on.to_owned(),
+        status,
+        sends_to: sends_to.map(str::to_owned),
+    }
+}
+
+/// The `SetupEnginesM3` mockup's engines, with the decider at `chosen`
+/// (0 the local model, 1 Claude) and the local model the default.
+fn engines(chosen: usize) -> Engines {
+    Engines {
+        transcriber: engine("parakeet v3", "local · cpu", EngineStatus::Ready, None),
+        deciders: vec![
+            engine("qwen 3.5 4b", "local · vulkan0", EngineStatus::Ready, None),
+            engine(
+                "claude",
+                "your CLI login",
+                EngineStatus::Cloud,
+                Some("Claude"),
+            ),
+            engine(
+                "codex",
+                "your CLI login",
+                EngineStatus::Cloud,
+                Some("Codex"),
+            ),
+        ],
+        chosen,
+        default: 0,
+    }
+}
+
+/// The `SetupM3` mockup's moment: the pharmacy pack chosen, the system
+/// audio moving, and the decider at `chosen`.
+fn m3_setup(chosen: usize) -> Setup {
+    let mut setup = Setup::new("9 Oct, 14:05", "parakeet", Theme::default())
+        .remembering(Listen::System, Input::Default, Input::Default)
+        .with_subjects(
+            vec![Subject {
+                label: "pharmacy v1".to_owned(),
+                title: "Pharmacy · 9 Oct".to_owned(),
+            }],
+            Some(0),
+        )
+        .with_engines(engines(chosen));
+    setup.set_devices(devices());
+    for peak in [9_000, 1_500, 100, 3_000, 22_000, 14_000, 1_500, 100] {
+        setup.set_level(Source::System, Level::from_peak(peak));
+    }
+    for _ in 0..8 {
+        setup.set_level(Source::Microphone, Level::SILENT);
+    }
+    setup
+}
+
+fn press(setup: &mut Setup, code: KeyCode) {
+    setup.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+}
+
+/// Acceptance (#163): Setup with Subject, the pack's title, and a local
+/// decider, whose words say everything stays on this machine.
+#[test]
+fn setup_m3_local() {
+    let terminal = draw(&mut m3_setup(0), 72, 20);
+    insta::assert_snapshot!(terminal.backend());
+}
+
+/// Acceptance (#163): with Claude chosen, the engines line carries `☁`
+/// and the words say the transcript and its terms go to Claude.
+#[test]
+fn setup_m3_cloud() {
+    let terminal = draw(&mut m3_setup(1), 72, 20);
+    insta::assert_snapshot!(terminal.backend());
+}
+
+/// Acceptance (#163): the engines screen with the local default chosen:
+/// each engine with where it runs and its status, and the bottom border
+/// saying the transcript stays on the machine.
+#[test]
+fn setup_engines_local() {
+    let mut setup = m3_setup(0);
+    press(&mut setup, KeyCode::Char('m'));
+    let terminal = draw(&mut setup, 62, 20);
+    insta::assert_snapshot!(terminal.backend());
+}
+
+/// Acceptance (#163): the engines screen with Claude chosen for this
+/// recording: `☁ leaves machine`, and the top border says the choice
+/// isn't the default. The other statuses show on their rows.
+#[test]
+fn setup_engines_cloud() {
+    let mut setup =
+        Setup::new("9 Oct, 14:05", "parakeet", Theme::default()).with_engines(Engines {
+            deciders: vec![
+                engine(
+                    "qwen 3.5 4b",
+                    "local · vulkan0",
+                    EngineStatus::NotSetUp,
+                    None,
+                ),
+                engine(
+                    "claude",
+                    "your CLI login",
+                    EngineStatus::Cloud,
+                    Some("Claude"),
+                ),
+                engine(
+                    "codex",
+                    "your CLI login",
+                    EngineStatus::Problem("codex isn't in any PATH folder".to_owned()),
+                    Some("Codex"),
+                ),
+                engine("gpt-oss 20b", "localhost:8002", EngineStatus::Offline, None),
+            ],
+            ..engines(1)
+        });
+    press(&mut setup, KeyCode::Char('m'));
+    let terminal = draw(&mut setup, 62, 20);
     insta::assert_snapshot!(terminal.backend());
 }

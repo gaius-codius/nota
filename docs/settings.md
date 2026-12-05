@@ -2,8 +2,7 @@
 
 nota's clean-up job asks a language model, the **local decider**, which
 terms the transcript got wrong. It runs on your machine, in llama.cpp's
-`llama-server`. The clean-up job is still being built: this version reads
-the settings below, but doesn't start the decider yet. For now you tell nota where that server and its model are,
+`llama-server`. For now you tell nota where that server and its model are,
 in a settings file. A later version will download its own.
 
 ## Where the file is
@@ -19,6 +18,15 @@ set up, and nota doesn't start a server.
 
 nota reads the file each time it needs the decider, so a change takes
 effect the next time, with no need to restart nota.
+
+## Where its status shows
+
+Setup's engines screen (`m` on the new recording screen) lists the local
+decider with its status: `✓ ready`, `○ not set up` when the file names no
+program or no model, or `!` and the reason when it names one nota can't
+use. The same screen offers your own `claude` and `codex` CLIs instead,
+marked `☁` because the transcript leaves your machine. `space` chooses one
+for this recording, and `d` makes it the default.
 
 ## A complete example
 

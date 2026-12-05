@@ -90,6 +90,12 @@ impl SessionPaths {
     }
 }
 
+/// Where session `id` lives in the data directory `data`, whether or not
+/// it's there.
+pub(crate) fn session_dir(data: &Path, id: SessionId) -> PathBuf {
+    data.join(SESSIONS).join(id.get().to_string())
+}
+
 /// What salvage did to one session at start.
 #[derive(Debug)]
 pub(crate) enum Salvaged {
@@ -176,7 +182,7 @@ impl Library {
     pub(crate) fn session(&self, id: SessionId) -> SessionPaths {
         SessionPaths {
             id,
-            dir: self.sessions().join(id.get().to_string()),
+            dir: session_dir(&self.root, id),
         }
     }
 

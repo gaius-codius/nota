@@ -1,29 +1,37 @@
-//! Where the app's clean-up finds its decider and packs: the local decider
-//! the settings describe ([`crate::settings`]), and the packs installed in
-//! the data directory's `packs/` folder.
+//! Where the app's clean-up finds its decider and packs: what each session
+//! chose in Setup ([`crate::choice`], kept in its directory), the decider
+//! that names (the local one the settings describe, [`crate::settings`],
+//! or the user's own `claude -p` or `codex exec`), and the packs installed
+//! in the data directory's `packs/` folder.
 //!
 //! The settings file is read again at each run (and each look at the
 //! queue), so a decider set up while nota is open is used from the next run
 //! on. Where it is, and the `PATH` a decider is found on, are taken once,
-//! when the app starts.
-//! Until Setup picks a session's decider (#163), every session uses the
-//! local one. The settings are read on unix only; elsewhere no decider is
-//! set up, and clean-up jobs wait for one.
+//! when the app starts. A session that kept no choice uses the local
+//! decider. Deciders are set up on unix only; elsewhere none is, and
+//! clean-up jobs wait for one.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use nota_core::Clock;
 #[cfg(unix)]
 use nota_core::decide::Place;
+use nota_core::{Clock, SessionId};
+#[cfg(unix)]
+use nota_llm::cli::{Cli, CliConfig, CliDecider};
 #[cfg(unix)]
 use nota_llm::local::LocalDecider;
+#[cfg(unix)]
+use nota_llm::server::Launcher;
+use nota_recorder::fs::StdFs;
 #[cfg(unix)]
 use nota_store::DecidedBy;
 use nota_store::Pack;
 
 use super::{Precheck, Setup, Sources};
+use crate::choice::{self, Decider, SessionChoice};
+use crate::library::session_dir;
 #[cfg(unix)]
 use crate::settings::{self, Environment};
 
@@ -36,6 +44,8 @@ const MAX_PACKS: usize = 256;
 
 /// The app's decider and packs.
 pub(crate) struct Installed {
+    /// The data directory, which holds each session's choice.
+    data: PathBuf,
     /// The installed packs' folder.
     packs: PathBuf,
     /// The clock the decider times its server by (on unix, the only
@@ -56,6 +66,7 @@ impl Installed {
         #[cfg(not(unix))]
         drop(clock);
         Self {
+            data: data.to_path_buf(),
             packs: data.join(PACKS),
             #[cfg(unix)]
             clock,
@@ -68,6 +79,7 @@ impl Installed {
     #[cfg(all(test, unix))]
     pub(crate) fn in_env(data: &Path, clock: Arc<dyn Clock>, env: Environment) -> Self {
         Self {
+            data: data.to_path_buf(),
             packs: data.join(PACKS),
             clock,
             env,
@@ -76,13 +88,24 @@ impl Installed {
 }
 
 impl Sources for Installed {
-    fn decider(&self) -> Setup {
+    fn decider(&self, chosen: Decider) -> Setup {
         #[cfg(unix)]
-        let decider = local_decider(&self.env, &self.clock);
-        // The settings that describe a decider are read on unix only.
+        let decider = match chosen {
+            Decider::Local => local_decider(&self.env, &self.clock),
+            Decider::Claude => cli_decider(Cli::Claude, &self.env, &self.clock),
+            Decider::Codex => cli_decider(Cli::Codex, &self.env, &self.clock),
+        };
+        // Deciders are set up on unix only.
         #[cfg(not(unix))]
-        let decider = Setup::NotSetUp;
+        let decider = {
+            let _ = chosen;
+            Setup::NotSetUp
+        };
         decider
+    }
+
+    fn chosen(&self, session: SessionId) -> Result<Option<SessionChoice>, String> {
+        choice::read(&StdFs, &session_dir(&self.data, session))
     }
 
     fn packs(&self) -> Result<Vec<Pack>, String> {
@@ -119,6 +142,68 @@ pub(crate) fn local_decider(env: &Environment, clock: &Arc<dyn Clock>) -> Setup 
             let decider = LocalDecider::new(*config, prompt, Arc::clone(clock));
             Setup::Ready(Box::new(decider), by)
         }
+    }
+}
+
+/// The folder in nota's runtime folder that the CLIs run in, empty but
+/// for a question's schema.
+#[cfg(unix)]
+const CLI_FOLDER: &str = "cli";
+
+/// The user's own `cli`, with its own default model, started through
+/// nota's shim so it ends with nota, as clean-up and the bench ask it.
+/// Building it starts nothing; a CLI that isn't on `PATH`, or no folder to
+/// run it in, makes the decider unavailable, with the reason.
+#[cfg(unix)]
+pub(crate) fn cli_decider(cli: Cli, env: &Environment, clock: &Arc<dyn Clock>) -> Setup {
+    let config = match cli_config(cli, env) {
+        Ok(config) => config,
+        Err(why) => return Setup::Unavailable(why),
+    };
+    let prompt = Box::new(nota_llm::prompt::English::new(None));
+    let by = DecidedBy {
+        name: cli_name(cli).to_owned(),
+        model: "default".to_owned(),
+        place: Place::Cloud,
+    };
+    Setup::Ready(
+        Box::new(CliDecider::new(config, prompt, Arc::clone(clock))),
+        by,
+    )
+}
+
+/// How `cli` is run: the program Setup's engines screen found on `PATH`,
+/// by its full path, so a relative `PATH` folder can't name another one
+/// once it runs in nota's runtime folder; or why it can't be.
+#[cfg(unix)]
+pub(crate) fn cli_config(cli: Cli, env: &Environment) -> Result<CliConfig, String> {
+    let runtime = env
+        .runtime_dir
+        .as_ref()
+        .ok_or_else(|| format!("no folder to run {} in: set XDG_RUNTIME_DIR", cli.program()))?;
+    let exe = env
+        .exe
+        .as_ref()
+        .map_err(|e| format!("nota's own program can't be found: {e}"))?;
+    let program = settings::program_on_path(Path::new(cli.program()), env)
+        .map_err(|why| format!("{} can't be used: {why}", cli.program()))?;
+    let mut config = CliConfig::new(cli, runtime.join(CLI_FOLDER));
+    config.program = program;
+    // The shim execs whatever program it's given, tied to this nota, as
+    // it does llama-server.
+    config.launcher = Some(Launcher {
+        program: exe.clone(),
+        args: vec!["engine".into(), "llama-server".into()],
+    });
+    Ok(config)
+}
+
+/// How a proposal records `cli` as its decider.
+#[cfg(unix)]
+const fn cli_name(cli: Cli) -> &'static str {
+    match cli {
+        Cli::Claude => "claude -p",
+        Cli::Codex => "codex exec",
     }
 }
 
