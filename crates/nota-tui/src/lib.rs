@@ -18,6 +18,10 @@
 //!
 //! - [`Processing`]: the final processing steps and their engines, a
 //!   progress band, and the heard transcript available while work runs.
+//! - [`Review`] (the `ReviewM3` and `ReviewTermsM3` mockups): a session's
+//!   text with its fixes and "to check" cards, and the Terms tab listing
+//!   every correction. [`run_review`] runs it until it asks for something
+//!   ([`ReviewAction`]).
 //!
 //! All draw in the [`Theme`] [`Theme::load`] reads from the Omarchy theme,
 //! or with no colour at all under `NO_COLOR`.
@@ -41,6 +45,7 @@ mod level;
 mod logo;
 mod processing;
 mod render;
+mod review;
 mod run;
 mod screen;
 mod setup;
@@ -51,7 +56,14 @@ pub use home::{Action, Home, Session, Status};
 pub use processing::{
     Processing, ProcessingAction, ProcessingFailure, ProcessingJob, ProcessingState, ProcessingWait,
 };
-pub use run::{Ended, Event, InputThread, RunError, run, run_home, run_processing, run_setup};
+pub use review::{
+    BandItem, Candidate, Card, CorrectionId, Counts, Marker, Piece, Review, ReviewAction,
+    ReviewBand, ReviewHeader, ReviewText, TermOutcome, TermRow, TextLine, TextSource,
+    UnresolvedStyle,
+};
+pub use run::{
+    Ended, Event, InputThread, RunError, run, run_home, run_processing, run_review, run_setup,
+};
 pub use screen::{Recording, Unfinished};
 pub use setup::{Choice, Device, Devices, Listen, Setup, SetupAction, Source};
 pub use theme::{Theme, ThemeError};

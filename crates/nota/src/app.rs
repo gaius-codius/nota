@@ -282,7 +282,7 @@ impl Pages<'_> {
             )
             .map(|next| match next {
                 nota_tui::ProcessingAction::Quit => Next::Quit,
-                nota_tui::ProcessingAction::Home => Next::Home,
+                nota_tui::ProcessingAction::Home | nota_tui::ProcessingAction::Review => Next::Home,
                 // Another recording is set up first, as from Home's `r`.
                 nota_tui::ProcessingAction::Record => Next::Setup,
             });

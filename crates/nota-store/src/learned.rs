@@ -24,7 +24,7 @@
 use std::collections::BTreeMap;
 
 use nota_core::{SessionId, WallTime};
-use rusqlite::{TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 use unicode_normalization::UnicodeNormalization as _;
 
 use crate::{Store, StoreError, parse_session, session_key};
@@ -164,6 +164,42 @@ impl Learned {
     }
 }
 
+/// Stores the pair `heard` and `term`, with `verdict`, made in session
+/// `key` at `at`, inside the caller's transaction. The caller checks that
+/// the session exists.
+///
+/// # Errors
+///
+/// [`StoreError::NoText`] if the span or the term has no letters or
+/// digits, and [`StoreError::Sqlite`] for any SQLite failure.
+pub(crate) fn insert_pair(
+    conn: &Connection,
+    key: i64,
+    heard: &str,
+    term: &str,
+    verdict: Verdict,
+    at: WallTime,
+) -> Result<(), StoreError> {
+    let (heard_key, term_key) = (match_key(heard), match_key(term));
+    if heard_key.is_empty() || term_key.is_empty() {
+        return Err(StoreError::NoText);
+    }
+    conn.execute(
+        "INSERT INTO learned_pair (session_id, heard, heard_key, term, term_key, verdict, at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            key,
+            heard,
+            heard_key,
+            term,
+            term_key,
+            verdict.as_str(),
+            at.unix_seconds()
+        ],
+    )?;
+    Ok(())
+}
+
 impl Store {
     /// Records that in `session`, at `at`, the user gave `verdict` on
     /// `term` for the span `heard`. Committed before it returns.
@@ -182,10 +218,6 @@ impl Store {
         verdict: Verdict,
         at: WallTime,
     ) -> Result<(), StoreError> {
-        let (heard_key, term_key) = (match_key(heard), match_key(term));
-        if heard_key.is_empty() || term_key.is_empty() {
-            return Err(StoreError::NoText);
-        }
         let key = session_key(session)?;
         let tx = self
             .conn
@@ -193,19 +225,7 @@ impl Store {
         if !crate::segments::session_exists(&tx, key)? {
             return Err(StoreError::NoSession(session));
         }
-        tx.execute(
-            "INSERT INTO learned_pair (session_id, heard, heard_key, term, term_key, verdict, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                key,
-                heard,
-                heard_key,
-                term,
-                term_key,
-                verdict.as_str(),
-                at.unix_seconds()
-            ],
-        )?;
+        insert_pair(&tx, key, heard, term, verdict, at)?;
         tx.commit()?;
         Ok(())
     }

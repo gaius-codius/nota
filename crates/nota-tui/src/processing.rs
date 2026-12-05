@@ -228,6 +228,8 @@ pub struct ProcessingJob {
 pub enum ProcessingAction {
     /// Start a new recording.
     Record,
+    /// Open the session's Review.
+    Review,
     /// Return to the library.
     Home,
     /// Close nota.
@@ -338,6 +340,7 @@ impl Processing {
             KeyCode::Char('q') => return Some(ProcessingAction::Quit),
             KeyCode::Char('r' | 'R') => return Some(ProcessingAction::Record),
             KeyCode::Esc => return Some(ProcessingAction::Home),
+            KeyCode::Enter => return Some(ProcessingAction::Review),
             KeyCode::Tab | KeyCode::BackTab => self.view = self.view.other(),
             code if self.view == ProcessingView::Transcript => self.scroll_key(code),
             _ => {}

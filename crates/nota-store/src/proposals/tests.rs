@@ -1,5 +1,5 @@
 use nota_core::decide::{Place, Probability};
-use nota_core::{LogProb, SampleIndex, SampleRange, SessionId, TrackId};
+use nota_core::{LogProb, SampleIndex, SampleRange, SessionId, TrackId, WallTime};
 
 use super::*;
 use crate::test_dir::TestDir;
@@ -605,5 +605,222 @@ fn only_a_given_up_decision_says_it_gave_up() {
             ("amylo edema".to_owned(), false),
             ("amlodipine".to_owned(), false),
         ]
+    );
+}
+
+/// A moment for learned pairs made in these tests.
+fn at() -> WallTime {
+    WallTime::from_unix_seconds(1_700_000_000).unwrap()
+}
+
+/// Session 1's text as its newest revision shows it.
+fn newest_text(store: &Store) -> Option<String> {
+    let newest = *store.revisions(S1).unwrap().last().unwrap();
+    store.revision(S1, newest).unwrap().remove(0).text
+}
+
+/// The change putting `text` in place of words 1 to 2.
+fn change(chunk: ChunkKey, text: &str) -> Change {
+    Change {
+        chunk,
+        words: span(1, 2),
+        text: text.to_owned(),
+    }
+}
+
+/// An applied fix undone and then accepted again is two revisions on the
+/// newest, the first with the heard words back, and both stay in the
+/// history; the proposal keeps its first review.
+#[test]
+fn an_undo_and_a_fix_accepted_again_are_each_a_revision() {
+    let (_dir, mut store, chunk) = store("correct-undo-again");
+    let fix = proposal(
+        chunk,
+        "amlodipine",
+        Decided::Applied {
+            yes: yes(0.9),
+            similarity: 0.85,
+        },
+    );
+    store.add_proposals(S1, &[fix]).unwrap();
+    let id = store.proposals(S1).unwrap()[0].id;
+    let placing = Placing {
+        changes: vec![change(chunk, "amlodipine")],
+        applied: vec![id],
+        ..Placing::default()
+    };
+    let applied = store.place_proposals(S1, &placing).unwrap().unwrap();
+
+    let undo = Correction {
+        change: Some(change(chunk, "amylo diping")),
+        reviews: vec![(id, Reviewed::Rejected)],
+        pairs: vec![(
+            "amylo diping".to_owned(),
+            "amlodipine".to_owned(),
+            Verdict::Rejected,
+        )],
+    };
+    let undone = store.correct(S1, &undo, at()).unwrap().unwrap();
+    assert_eq!(
+        newest_text(&store).as_deref(),
+        Some("start amylo diping daily")
+    );
+
+    let again = Correction {
+        change: Some(change(chunk, "amlodipine")),
+        reviews: vec![(id, Reviewed::Accepted)],
+        pairs: vec![(
+            "amylo diping".to_owned(),
+            "amlodipine".to_owned(),
+            Verdict::Accepted,
+        )],
+    };
+    let accepted = store.correct(S1, &again, at()).unwrap().unwrap();
+    assert_eq!(
+        newest_text(&store).as_deref(),
+        Some("start amlodipine daily")
+    );
+    // Each is a child of the one before, and none replaced another.
+    assert_eq!(
+        store.revisions(S1).unwrap(),
+        [RevisionNumber::FINAL, applied, undone, accepted]
+    );
+    assert_eq!(
+        store.revision(S1, undone).unwrap()[0].text.as_deref(),
+        Some("start amylo diping daily")
+    );
+    // The first answer is the review; the newest pair decides the lookup.
+    assert_eq!(
+        store.proposals(S1).unwrap()[0].review,
+        Some(Reviewed::Rejected)
+    );
+    let learned = store.learned().unwrap();
+    assert_eq!(learned.accepted_for("amylo diping"), ["amlodipine"]);
+    assert_eq!(learned.history().len(), 2);
+}
+
+/// A correction's parent is the newest revision when it's written, not one
+/// read earlier: a revision written in between keeps its changes.
+#[test]
+fn a_correction_builds_on_the_newest_revision() {
+    let (_dir, mut store, chunk) = store("correct-newest");
+    let earlier = store
+        .add_revision(
+            S1,
+            RevisionNumber::FINAL,
+            &[Change {
+                chunk,
+                words: span(3, 3),
+                text: "nightly".to_owned(),
+            }],
+        )
+        .unwrap();
+    let correction = Correction {
+        change: Some(change(chunk, "amlodipine")),
+        ..Correction::default()
+    };
+    let made = store.correct(S1, &correction, at()).unwrap().unwrap();
+    assert_eq!(
+        store.revision(S1, made).unwrap()[0].text.as_deref(),
+        Some("start amlodipine nightly")
+    );
+    assert!(made > earlier, "{made:?} {earlier:?}");
+}
+
+/// "keep as heard" makes no revision: it reviews the card and writes the
+/// rejected pairs.
+#[test]
+fn a_correction_without_a_change_makes_no_revision() {
+    let (_dir, mut store, chunk) = store("correct-keep");
+    store
+        .add_proposals(
+            S1,
+            &[proposal(
+                chunk,
+                "amiloride",
+                Decided::Refused {
+                    yes: yes(0.6),
+                    rule: Refusal::Dissimilar,
+                    similarity: Some(0.4),
+                },
+            )],
+        )
+        .unwrap();
+    let id = store.proposals(S1).unwrap()[0].id;
+    let keep = Correction {
+        change: None,
+        reviews: vec![(id, Reviewed::Rejected)],
+        pairs: vec![(
+            "amylo diping".to_owned(),
+            "amiloride".to_owned(),
+            Verdict::Rejected,
+        )],
+    };
+    assert_eq!(store.correct(S1, &keep, at()).unwrap(), None);
+    assert_eq!(store.revisions(S1).unwrap(), [RevisionNumber::FINAL]);
+    assert_eq!(
+        store.proposals(S1).unwrap()[0].review,
+        Some(Reviewed::Rejected)
+    );
+    assert!(!store.learned().unwrap().allows("amylo diping", "amiloride"));
+}
+
+/// A correction that fails part way writes nothing: not its revision, not
+/// its reviews, not its pairs.
+#[test]
+fn a_failed_correction_writes_nothing() {
+    let (_dir, mut store, chunk) = store("correct-fails");
+    store
+        .add_proposals(
+            S1,
+            &[proposal(chunk, "amlodipine", Decided::No { yes: None })],
+        )
+        .unwrap();
+    let id = store.proposals(S1).unwrap()[0].id;
+    let cases = [
+        // A pair with no letters fails after the revision and the review.
+        Correction {
+            change: Some(change(chunk, "amlodipine")),
+            reviews: vec![(id, Reviewed::Accepted)],
+            pairs: vec![("…".to_owned(), "amlodipine".to_owned(), Verdict::Accepted)],
+        },
+        // A proposal of another session fails after the revision.
+        Correction {
+            change: Some(change(chunk, "amlodipine")),
+            reviews: vec![(ProposalId(id.0 + 1), Reviewed::Accepted)],
+            pairs: Vec::new(),
+        },
+    ];
+    for correction in &cases {
+        assert!(
+            store.correct(S1, correction, at()).is_err(),
+            "{correction:?}"
+        );
+    }
+    let refused = store.correct(S1, &cases[1], at());
+    assert!(
+        matches!(refused, Err(StoreError::NoProposal(n)) if n == id.0 + 1),
+        "{refused:?}"
+    );
+    assert_eq!(store.revisions(S1).unwrap(), [RevisionNumber::FINAL]);
+    assert_eq!(store.proposals(S1).unwrap()[0].review, None);
+    assert!(store.learned().unwrap().history().is_empty());
+}
+
+/// A session with no final text has nothing to change.
+#[test]
+fn a_change_needs_a_revision_to_build_on() {
+    let (_dir, mut store, chunk) = store("correct-no-revision");
+    let correction = Correction {
+        change: Some(change(chunk, "amlodipine")),
+        ..Correction::default()
+    };
+    assert!(
+        matches!(
+            store.correct(S2, &correction, at()),
+            Err(StoreError::NoRevision(s, 0)) if s == S2
+        ),
+        "{:?}",
+        store.correct(S2, &correction, at())
     );
 }
