@@ -243,6 +243,16 @@ pub struct ReviewBand {
     pub items: Vec<BandItem>,
 }
 
+/// A note made while recording, as the wide layout's summary panel lists
+/// it, verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteLine {
+    /// When it was made.
+    pub at: SessionTime,
+    /// What was typed.
+    pub text: String,
+}
+
 /// How an unresolved word is drawn. Both are built so one can be chosen on
 /// the built screen (#147); the other is then removed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -309,6 +319,8 @@ pub struct Review {
     counts: Counts,
     /// The band.
     band: ReviewBand,
+    /// The notes, for the wide layout's summary panel.
+    notes: Vec<NoteLine>,
     /// How unresolved words are drawn.
     unresolved: UnresolvedStyle,
     /// A problem, or a refusal (playback while recording), shown above the
@@ -331,6 +343,7 @@ impl Review {
             terms_running: false,
             counts: Counts::default(),
             band: ReviewBand::default(),
+            notes: Vec::new(),
             unresolved: UnresolvedStyle::default(),
             notice: None,
         }
@@ -360,6 +373,11 @@ impl Review {
     /// Replaces the band.
     pub fn set_band(&mut self, band: ReviewBand) {
         self.band = band;
+    }
+
+    /// Replaces the notes the wide layout lists, in time order.
+    pub fn set_notes(&mut self, notes: Vec<NoteLine>) {
+        self.notes = notes;
     }
 
     /// Chooses how unresolved words are drawn.

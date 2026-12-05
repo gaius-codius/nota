@@ -57,7 +57,7 @@ pub use processing::{
     Processing, ProcessingAction, ProcessingFailure, ProcessingJob, ProcessingState, ProcessingWait,
 };
 pub use review::{
-    BandItem, Candidate, Card, CorrectionId, Counts, Marker, Piece, Review, ReviewAction,
+    BandItem, Candidate, Card, CorrectionId, Counts, Marker, NoteLine, Piece, Review, ReviewAction,
     ReviewBand, ReviewHeader, ReviewText, TermOutcome, TermRow, TextLine, TextSource,
     UnresolvedStyle,
 };
