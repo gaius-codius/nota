@@ -24,11 +24,19 @@
 //! is set once ([`Store::review_proposal`]). The schema's triggers
 //! (versions 12 and 13, made again by 14, 16 and 17) refuse anything
 //! else.
+//!
+//! **What the user does on Review** ([`Store::correct`]) is a new revision
+//! on the session's newest, the reviews of the proposals it answers, and
+//! learned pairs, written together. A review records the user's first
+//! answer only; whether a fix is in the text now is what the newest
+//! revision shows, so an undo and a fix accepted again are each a
+//! revision, and both stay in the history.
 
 use nota_core::decide::{Place, Probability};
-use nota_core::{LogProb, SampleIndex, SessionId};
+use nota_core::{LogProb, SampleIndex, SessionId, WallTime};
 use rusqlite::{Connection, TransactionBehavior, params};
 
+use crate::learned::{Verdict, insert_pair};
 use crate::packs::PackDigest;
 use crate::revisions::{Change, ChunkKey, RevisionNumber, WordSpan, insert_revision};
 use crate::segments::parse_track;
@@ -342,6 +350,21 @@ impl Proposal {
     pub const fn reviewed(&self) -> bool {
         self.review.is_some()
     }
+}
+
+/// What the user did on Review, for [`Store::correct`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Correction {
+    /// The change it makes to the text, as a new revision on the
+    /// session's newest; `None` if the text stays as it is ("keep as
+    /// heard").
+    pub change: Option<Change>,
+    /// The reviews it gives. A proposal reviewed already keeps its first
+    /// review: it records the user's first answer.
+    pub reviews: Vec<(ProposalId, Reviewed)>,
+    /// The learned pairs it makes: the heard span, the term and the
+    /// verdict.
+    pub pairs: Vec<(String, String, Verdict)>,
 }
 
 /// What the end of a clean-up run writes, for [`Store::place_proposals`].
@@ -822,6 +845,52 @@ fn supersede(conn: &Connection, key: i64, id: ProposalId) -> Result<(), StoreErr
     }
 }
 
+/// The session's newest revision, the parent of the next one: read in the
+/// caller's transaction, so a revision written since the screen last read
+/// the session (a clean-up run ending) isn't left out of the chain.
+fn newest_revision(
+    conn: &Connection,
+    session: SessionId,
+    key: i64,
+) -> Result<RevisionNumber, StoreError> {
+    let newest: Option<i64> = conn.query_row(
+        "SELECT max(number) FROM revision WHERE session_id = ?1",
+        [key],
+        |r| r.get(0),
+    )?;
+    newest
+        .and_then(|n| u32::try_from(n).ok())
+        .map(RevisionNumber::stored)
+        .ok_or(StoreError::NoRevision(session, 0))
+}
+
+/// Gives proposal `id` of session `key` the review `review`, unless it has
+/// one already. Fails with [`StoreError::NoProposal`] if it isn't the
+/// session's.
+fn review_once(
+    conn: &Connection,
+    key: i64,
+    id: ProposalId,
+    review: Reviewed,
+) -> Result<(), StoreError> {
+    let changed = conn.execute(
+        "UPDATE proposal SET review = ?3 WHERE id = ?1 AND session_id = ?2 AND review IS NULL",
+        params![id.0, key, review.as_str()],
+    )?;
+    let exists = || -> Result<bool, StoreError> {
+        Ok(conn.query_row(
+            "SELECT count(*) FROM proposal WHERE id = ?1 AND session_id = ?2",
+            params![id.0, key],
+            |r| r.get::<_, i64>(0),
+        )? == 1)
+    };
+    if changed == 1 || exists()? {
+        Ok(())
+    } else {
+        Err(StoreError::NoProposal(id.0))
+    }
+}
+
 impl Store {
     /// Stores `proposals` for `session`, in order, in one transaction
     /// committed before returning: a chunk's proposals are stored together
@@ -911,20 +980,8 @@ impl Store {
         let revision = if placing.changes.is_empty() {
             None
         } else {
-            let newest: Option<i64> = tx.query_row(
-                "SELECT max(number) FROM revision WHERE session_id = ?1",
-                [key],
-                |r| r.get(0),
-            )?;
-            let parent = newest
-                .and_then(|n| u32::try_from(n).ok())
-                .ok_or(StoreError::NoRevision(session, 0))?;
-            Some(insert_revision(
-                &tx,
-                session,
-                RevisionNumber::stored(parent),
-                &placing.changes,
-            )?)
+            let parent = newest_revision(&tx, session, key)?;
+            Some(insert_revision(&tx, session, parent, &placing.changes)?)
         };
         for &id in &placing.applied {
             let changed = tx.execute(
@@ -935,6 +992,60 @@ impl Store {
             if changed != 1 || revision.is_none() {
                 return Err(StoreError::NoProposal(id.0));
             }
+        }
+        tx.commit()?;
+        Ok(revision)
+    }
+
+    /// Writes what the user did on Review, in one transaction committed
+    /// before returning: `correction`'s change as a new revision whose
+    /// parent is the session's newest (read in the transaction), its
+    /// reviews on the proposals not reviewed yet, and its learned pairs,
+    /// made at `at`. Gives the new revision, if there's a change.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoSession`] if the session isn't in the library,
+    /// [`StoreError::NoRevision`] if there's a change and the session has
+    /// no revision yet, [`StoreError::NoWords`] if the change names words
+    /// its chunk doesn't have, [`StoreError::NoProposal`] if a review names
+    /// a proposal that isn't the session's, [`StoreError::NoText`] if a
+    /// pair's span or term has no letters or digits, and
+    /// [`StoreError::Sqlite`] for any SQLite failure. Nothing is written
+    /// then.
+    pub fn correct(
+        &mut self,
+        session: SessionId,
+        correction: &Correction,
+        at: WallTime,
+    ) -> Result<Option<RevisionNumber>, StoreError> {
+        let key = session_key(session)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // First, so a missing session isn't reported as one with no
+        // revision, and a correction with only pairs can't make pairs for
+        // it.
+        if !crate::segments::session_exists(&tx, key)? {
+            return Err(StoreError::NoSession(session));
+        }
+        let revision = match &correction.change {
+            Some(change) => {
+                let parent = newest_revision(&tx, session, key)?;
+                Some(insert_revision(
+                    &tx,
+                    session,
+                    parent,
+                    std::slice::from_ref(change),
+                )?)
+            }
+            None => None,
+        };
+        for &(id, review) in &correction.reviews {
+            review_once(&tx, key, id, review)?;
+        }
+        for (heard, term, verdict) in &correction.pairs {
+            insert_pair(&tx, key, heard, term, *verdict, at)?;
         }
         tx.commit()?;
         Ok(revision)

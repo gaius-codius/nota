@@ -747,7 +747,7 @@ pub(crate) fn truncate(spans: Vec<Span<'_>>, room: usize) -> Vec<Span<'_>> {
 
 /// The end of `text` that fits in `room` columns, cut between grapheme
 /// clusters.
-fn tail_within(text: &str, room: usize) -> &str {
+pub(crate) fn tail_within(text: &str, room: usize) -> &str {
     let mut width = 0;
     let mut start = text.len();
     for (grapheme, grapheme_width) in graphemes(text).rev() {

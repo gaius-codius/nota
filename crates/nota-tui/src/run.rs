@@ -397,6 +397,55 @@ pub fn run_processing<B: Backend>(
     }
 }
 
+/// Runs `review` on `terminal` until it asks for something: draws it and
+/// applies each key or paste, redrawing at least every 250 ms. Before each
+/// draw it calls `refresh`, which may give the screen the session again;
+/// it decides itself whether a read is due, since it runs at every draw.
+/// It ends with the screen's [`ReviewAction`](crate::ReviewAction), and
+/// with [`ReviewAction::Quit`](crate::ReviewAction::Quit) when a signal
+/// asks nota to stop ([`recorder::Event::Stopping`]) or once every sender
+/// of `events` is gone. The app acts on the action and runs it again to
+/// carry on; the caller stops its [`InputThread`] once it's done.
+///
+/// # Errors
+///
+/// - [`RunError::Terminal`] if drawing fails.
+/// - [`RunError::InputLost`] if the input thread reports that reading the
+///   terminal failed.
+pub fn run_review<B: Backend>(
+    terminal: &mut Terminal<B>,
+    review: &mut crate::Review,
+    events: &Receiver<Event>,
+    refresh: &mut dyn FnMut(&mut crate::Review),
+) -> Result<crate::ReviewAction, RunError<B::Error>> {
+    loop {
+        refresh(review);
+        terminal
+            .draw(|frame| review.draw(frame))
+            .map_err(RunError::Terminal)?;
+        let first = match events.recv_timeout(REDRAW) {
+            Ok(event) => event,
+            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Disconnected) => return Ok(crate::ReviewAction::Quit),
+        };
+        for event in std::iter::once(first).chain(events.try_iter().take(MAX_BATCH - 1)) {
+            match event {
+                Event::Key { key, .. } => {
+                    if let Some(action) = review.key(key) {
+                        return Ok(action);
+                    }
+                }
+                Event::Paste(text) => review.paste(&text),
+                Event::Recorder(recorder::Event::Stopping | recorder::Event::Stopped(_)) => {
+                    return Ok(crate::ReviewAction::Quit);
+                }
+                Event::InputLost(kind) => return Err(RunError::InputLost(kind)),
+                Event::Recorder(_) | Event::Resize => {}
+            }
+        }
+    }
+}
+
 /// A thread that reads keys, pastes and resizes from the terminal and sends them as
 /// [`Event`]s, each key stamped with the session clock as it's read. Keys
 /// already waiting when it starts are discarded: they were typed before the

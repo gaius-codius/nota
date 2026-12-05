@@ -448,6 +448,17 @@ fn record_key_requests_recording() {
     );
 }
 
+/// Enter asks to open the session's Review, as the bottom border says.
+#[test]
+fn enter_requests_review() {
+    let mut screen = screen();
+    // The bottom border offers `⏎ review`, so the key must do it.
+    assert_eq!(
+        press(&mut screen, KeyCode::Enter),
+        Some(ProcessingAction::Review)
+    );
+}
+
 /// Escape asks to return to Home.
 #[test]
 fn escape_requests_home() {
