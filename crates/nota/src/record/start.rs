@@ -2572,6 +2572,7 @@ mod choice_tests {
     use std::io;
 
     use nota_recorder::fs::fake::FakeFs;
+    use nota_recorder::fs::sweep::Sweep;
 
     use super::*;
     use crate::choice::Decider;
@@ -2588,24 +2589,25 @@ mod choice_tests {
             decider: Decider::Claude,
         };
         let dir = Path::new(DIR);
-        let mut noted = 0;
+        let mut sweep = Sweep::new();
         for step in 0..12 {
             let fs = FakeFs::with_dirs([DIR]);
             fs.fail_after(step, io::ErrorKind::Other);
             let note = keep_choice(&fs, dir, Some(&choice));
+            sweep.failure_point(&fs);
             // A fault the write didn't reach is put off past the read.
             fs.fail_after(usize::MAX, io::ErrorKind::Other);
             let read = choice::read(&fs, dir);
             match &note {
                 None => assert_eq!(read, Ok(Some(choice.clone())), "step {step}"),
                 Some(note) => {
-                    noted += 1;
                     assert!(note.contains("weren't kept"), "step {step}: {note}");
                     assert_eq!(read, Ok(None), "step {step}: {note}");
                 }
             }
         }
-        assert!(noted >= 4, "only {noted} steps failed the write");
+        // Not vacuous: the fault hit the write at each of its steps.
+        sweep.interrupted_at_least(4); // check-bound
         // Nothing chosen (`nota record`) writes nothing and notes nothing.
         let fs = FakeFs::with_dirs([DIR]);
         assert_eq!(keep_choice(&fs, dir, None), None);
