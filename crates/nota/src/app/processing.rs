@@ -157,8 +157,12 @@ impl Data<'_> {
                 Err(StoreError::NoRevision(..)) => Vec::new(),
                 Err(e) => return Err(e),
             };
+            // The count is a side note: a record that can't be read leaves
+            // its line out rather than keep the page from the session.
             let not_boosted = db
-                .hotword_left_out(self.id)?
+                .hotword_left_out(self.id)
+                .ok()
+                .flatten()
                 .map_or(0, |left_out| left_out.terms().len());
             let heard = db
                 .utterances(self.id)?
@@ -227,7 +231,7 @@ impl Data<'_> {
                 let notes: Vec<String> = missing.into_iter().chain(clean_up.note.clone()).collect();
                 let note = (!notes.is_empty()).then(|| notes.join("; "));
                 ProcessingJob {
-                    counts: Some(clean_up.counts),
+                    counts: clean_up.counts,
                     ..step(job, &clean_up.decider, note)
                 }
             }
@@ -244,14 +248,16 @@ struct CleanUpView {
     decider: String,
     /// How many chunks clean-up gave up on, in words, if any.
     note: Option<String>,
-    /// The fixes and cards so far, and the terms not boosted.
-    counts: FixCounts,
+    /// The fixes and cards so far, and the terms not boosted; none if
+    /// the proposals can't be read, rather than counts of nothing.
+    counts: Option<FixCounts>,
 }
 
 impl CleanUpView {
     /// The view of the session's `proposals`, with `not_boosted` of its
     /// terms left unboosted by the hotword pass.
     fn of(proposals: Result<Vec<nota_store::Proposal>, StoreError>, not_boosted: usize) -> Self {
+        let read = proposals.is_ok();
         let proposals = proposals.unwrap_or_default();
         let decider = proposals.first().map_or_else(
             || "decider".to_owned(),
@@ -281,11 +287,11 @@ impl CleanUpView {
         Self {
             decider,
             note: given_up_note(given_up.len()),
-            counts: FixCounts {
+            counts: read.then_some(FixCounts {
                 fixed,
                 to_check,
                 not_boosted,
-            },
+            }),
         }
     }
 }

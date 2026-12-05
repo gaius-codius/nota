@@ -269,6 +269,60 @@ fn a_retry_replaces_the_counts() {
     assert!(output.contains("3 terms not boosted"), "{output}");
 }
 
+/// A clean-up paused for a recording keeps its counts: only a decider
+/// wait takes their line.
+#[test]
+fn a_paused_clean_up_keeps_its_counts() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // Fixes were applied before the recording started.
+    screen.set_jobs(vec![fixing(
+        ProcessingState::Waiting {
+            reason: ProcessingWait::Queued,
+            progress: 40,
+        },
+        COUNTS,
+    )]);
+    let output = draw(&mut screen, 100, 20);
+    assert!(output.contains("     6 fixed · 1 to check"), "{output}");
+}
+
+/// A step waiting for a decider to be set up says so in full at the
+/// narrowest page.
+#[test]
+fn a_decider_to_set_up_is_readable_at_the_minimum_width() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // The step's own row is too narrow for the wait beside the decider.
+    screen.set_jobs(vec![fixing(
+        ProcessingState::Waiting {
+            reason: ProcessingWait::Decider,
+            progress: 0,
+        },
+        FixCounts::default(),
+    )]);
+    let output = draw(&mut screen, 60, 20);
+    assert!(
+        output.contains("     waiting for a decider to be set up"),
+        "{output}"
+    );
+}
+
+/// A decider's failure reason can't reorder or break its row.
+#[test]
+fn a_decider_failure_drops_control_characters_when_drawn() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // A remote decider's error text comes from outside nota.
+    screen.set_jobs(vec![fixing(
+        ProcessingState::Waiting {
+            reason: ProcessingWait::DeciderDown("a\u{202e}b\u{1b}c".into()),
+            progress: 0,
+        },
+        FixCounts::default(),
+    )]);
+    let output = draw(&mut screen, 62, 20);
+    assert!(output.contains("last try: abc"), "{output}");
+    assert!(!output.contains('\u{202e}'), "{output}");
+}
+
 /// A reason longer than three lines is cut so the steps stay in view.
 #[test]
 fn an_engine_failure_reason_takes_at_most_three_lines() {
@@ -353,7 +407,11 @@ fn a_step_waiting_for_a_decider_leaves_the_session_ready() {
     let output = draw(&mut screen, 100, 20);
     assert!(output.contains("✓ ready"), "{output}");
     assert!(
-        output.contains("○  Fixing terms · parakeet · waiting: waiting for a decider to be set up"),
+        output.contains("○  Fixing terms · parakeet · 0%"),
+        "{output}"
+    );
+    assert!(
+        output.contains("     waiting for a decider to be set up"),
         "{output}"
     );
     screen.set_jobs(vec![
