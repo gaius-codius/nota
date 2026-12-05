@@ -6,9 +6,10 @@
 //! `nota record` and not yet processed:
 //!
 //! - `attach DATA PACK`: records PACK, a pack file, as the chosen pack of
-//!   every session that has chosen none. Setup can't choose packs yet, so
-//!   this is the one way a recorded session gets its terms. The pack must
-//!   also be installed in DATA's `packs/` folder for clean-up to read it.
+//!   every session that has chosen none. `nota record` has no Setup to
+//!   choose one, so this is how such a session gets its terms. The pack
+//!   must also be installed in DATA's `packs/` folder for clean-up to read
+//!   it.
 //! - `lookup-only DATA`: ends every hotword pass not yet run as failed, so
 //!   clean-up runs with the lookup's candidates alone, as it does after a
 //!   failed pass.

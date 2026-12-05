@@ -9,7 +9,9 @@
 //!
 //! What the user chose is kept (see `remembered`) before the recording
 //! starts, for `R` to use next time. If it can't be kept, the recording
-//! still starts and the closing report says so.
+//! still starts and the closing report says so. The subjects are the
+//! installed packs; the engines screen's deciders and statuses come from
+//! [`super::engines`](mod@super::engines), and `d` there keeps the default as it's pressed.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,9 +23,12 @@ use nota_core::{Clock, SessionTime};
 use nota_recorder::capture::{CaptureBackend, Devices, Preview, PreviewEvent, Source as Capture};
 use nota_recorder::disk::{CHECK_INTERVAL, Usage};
 use nota_recorder::fs::{Fs, StdFs};
+use nota_store::Pack;
 use nota_tui::{Choice, InputThread, RunError, SetupAction, Theme};
 
-use super::remembered::{self, Remembered};
+use super::engines;
+use super::remembered::{self, Remembered, Subject};
+use crate::choice::{ChosenPack, Decider, SessionChoice};
 use crate::library::Library;
 use crate::record::{
     BoxError, MIC, QuitSignals, RATE, RecordArgs, SYSTEM, last_setup, segment_length, source_of,
@@ -35,7 +40,7 @@ use crate::terminal::Screen;
 pub(super) enum Done {
     /// `⏎`: record with this setup, which is what the choice was. The note
     /// says why the choice couldn't be kept for next time, if it couldn't.
-    Start(Setup, Remembered, Option<String>),
+    Start(Setup, Box<Remembered>, Option<String>),
     /// `esc`: back to Home.
     Back,
     /// Ctrl+C, or a signal: close nota.
@@ -54,10 +59,18 @@ pub(super) struct Page<'a> {
     pub(super) clock: &'a Arc<dyn Clock>,
     /// Signals that close the app.
     pub(super) quit: &'a QuitSignals,
-    /// The line under Engines.
+    /// The line under Engines, without engines to choose from.
     pub(super) engines: &'a str,
-    /// The title a recording starts with unless it's changed.
+    /// The transcriber's name, or `None` with no live text.
+    pub(super) transcriber: Option<&'a str>,
+    /// The title a recording starts with unless it's changed, with no
+    /// subject.
     pub(super) title: String,
+    /// Today's date in words (`9 Oct`), for a subject's title; `None` if
+    /// the calendar's time can't be read.
+    pub(super) day: Option<String>,
+    /// The installed packs, which Subject offers.
+    pub(super) packs: &'a [Pack],
 }
 
 /// Shows Setup on `screen` until it asks for something, with the preview
@@ -97,7 +110,8 @@ fn show_with<B: CaptureBackend + Send + 'static>(
         Arc::clone(page.clock),
     );
     let remembered = last_choice(page.library, &page.args.data);
-    let mut setup = screen_for(page, remembered.as_ref());
+    let mut setup = screen_for(page, remembered.as_ref(), default_decider(&page.args.data));
+    let mut default_note = None;
     let (ui, events) = mpsc::channel();
     page.quit.show_home(Some(ui.clone()));
     let ran = if page.quit.asked() {
@@ -110,6 +124,7 @@ fn show_with<B: CaptureBackend + Send + 'static>(
                 let ran = screen.clear().map_err(RunError::Terminal).and_then(|()| {
                     nota_tui::run_setup(screen.terminal(), &mut setup, &events, &mut |setup| {
                         meters.refresh(setup);
+                        keep_default(setup, &page.args.data, &mut default_note);
                     })
                 });
                 let _ = input.stop();
@@ -120,7 +135,12 @@ fn show_with<B: CaptureBackend + Send + 'static>(
     // The preview's streams close before anything else opens them.
     drop(meters);
     match ran {
-        Ok(SetupAction::Start) => Ok(start(&setup.chosen(), &page.args.data)),
+        Ok(SetupAction::Start) => Ok(start(
+            &setup.chosen(),
+            &page.args.data,
+            page.packs,
+            default_note,
+        )),
         Ok(SetupAction::Back) => Ok(Done::Back),
         Ok(SetupAction::Quit) | Err(RunError::CommandsClosed(_)) => Ok(Done::Quit),
         Err(RunError::Terminal(e)) => Err(format!("the screen failed: {e}").into()),
@@ -128,27 +148,162 @@ fn show_with<B: CaptureBackend + Send + 'static>(
     }
 }
 
-/// The screen as the page opens it: the title, the engines, and the last
+/// The screen as the page opens it: the title, the subjects with the
+/// last one chosen, the engines with `default` chosen, and the last
 /// settings if there are any.
-fn screen_for(page: &Page<'_>, remembered: Option<&Remembered>) -> nota_tui::Setup {
-    let setup = nota_tui::Setup::new(&page.title, page.engines, page.theme);
+fn screen_for(
+    page: &Page<'_>,
+    remembered: Option<&Remembered>,
+    default: Decider,
+) -> nota_tui::Setup {
+    let subject = remembered.and_then(|last| last.subject.as_ref());
+    let setup = nota_tui::Setup::new(&page.title, page.engines, page.theme)
+        .with_subjects(subjects(page), chosen_subject(subject, page.packs));
+    let setup = with_engines(setup, page.transcriber, default);
     match remembered {
         Some(last) => setup.remembering(last.listen, last.system.clone(), last.microphone.clone()),
         None => setup,
     }
 }
 
-/// Keeps `choice` for `R`, and says what to record.
-fn start(choice: &Choice, data: &std::path::Path) -> Done {
+/// `setup` with the engines screen's engines, `default` chosen; deciders
+/// are set up on unix only, so elsewhere it has none.
+#[cfg(unix)]
+fn with_engines(
+    setup: nota_tui::Setup,
+    transcriber: Option<&str>,
+    default: Decider,
+) -> nota_tui::Setup {
+    let env = crate::settings::Environment::current();
+    setup.with_engines(engines::listed(transcriber, &env, default, default))
+}
+
+/// `setup` as it is: there are no deciders to choose off unix.
+#[cfg(not(unix))]
+fn with_engines(setup: nota_tui::Setup, _: Option<&str>, _: Decider) -> nota_tui::Setup {
+    setup
+}
+
+/// The installed packs as Subject offers them: `pharmacy 2026.11`, with
+/// the title `Pharmacy · 9 Oct`.
+fn subjects(page: &Page<'_>) -> Vec<nota_tui::Subject> {
+    page.packs
+        .iter()
+        .map(|pack| {
+            let pack = pack.pack_ref();
+            let name = capitalised(pack.name());
+            nota_tui::Subject {
+                label: format!("{} {}", pack.name(), pack.version()),
+                title: match &page.day {
+                    Some(day) => format!("{name} · {day}"),
+                    None => name,
+                },
+            }
+        })
+        .collect()
+}
+
+/// `text` with its first letter in capitals.
+fn capitalised(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+/// The subject Setup opens on, by its place in `packs`: the remembered
+/// one, none if none was, else the first pack. A remembered pack that's no
+/// longer installed gives way to the first.
+fn chosen_subject(remembered: Option<&Subject>, packs: &[Pack]) -> Option<usize> {
+    let first = (!packs.is_empty()).then_some(0);
+    match remembered {
+        Some(Subject::None) => None,
+        Some(Subject::Pack(chosen)) => packs.iter().position(|p| chosen.is(p)).or(first),
+        None => first,
+    }
+}
+
+/// The default decider kept in `data`, or the local one.
+fn default_decider(data: &std::path::Path) -> Decider {
+    remembered::read_default(&StdFs, data)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// Keeps the chosen decider as the default in `data` if `d` made it so
+/// since the last look, noting in `note` if it couldn't be kept.
+fn keep_default(setup: &mut nota_tui::Setup, data: &std::path::Path, note: &mut Option<String>) {
+    if !setup.take_new_default() {
+        return;
+    }
+    let decider = engines::at(setup.chosen().decider.unwrap_or_default());
+    *note = remembered::write_default(&StdFs, data, decider)
+        .err()
+        .map(|e| format!("the default engine couldn't be kept: {e}"));
+}
+
+/// Keeps `choice` for `R`, with `packs` the subjects it chose among, and
+/// says what to record. `note` is what went wrong before, if anything.
+fn start(choice: &Choice, data: &std::path::Path, packs: &[Pack], note: Option<String>) -> Done {
+    let subject = choice
+        .subject
+        .and_then(|at| packs.get(at))
+        .map_or(Subject::None, |pack| Subject::Pack(ChosenPack::of(pack)));
     let kept = Remembered {
         listen: choice.listen,
         system: choice.system.clone(),
         microphone: choice.microphone.clone(),
+        subject: Some(subject),
+        decider: engines::at(choice.decider.unwrap_or_default()),
     };
-    let note = remembered::write(&StdFs, data, &kept)
+    let unkept = remembered::write(&StdFs, data, &kept)
         .err()
         .map(|e| format!("the choices couldn't be kept for next time: {e}"));
-    Done::Start(kept.setup(choice.title.clone()), kept, note)
+    let note = match (note, unkept) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    };
+    Done::Start(kept.setup(choice.title.clone()), Box::new(kept), note)
+}
+
+/// What `R` keeps in the session: the last subject and decider (`chosen`,
+/// if Setup chose in this run, else what it kept), or no pack and the
+/// default decider if none was kept. A pack that's no longer among
+/// `installed` gives way to none, and the note says so.
+pub(super) fn last_session_choice(
+    data: &std::path::Path,
+    chosen: Option<&Remembered>,
+    installed: &[Pack],
+) -> (SessionChoice, Option<String>) {
+    let kept = chosen
+        .cloned()
+        .or_else(|| remembered::read(&StdFs, data).ok().flatten());
+    let Some(kept) = kept else {
+        let decider = default_decider(data);
+        return (
+            SessionChoice {
+                packs: Vec::new(),
+                decider,
+            },
+            None,
+        );
+    };
+    let mut choice = kept.choice();
+    let gone: Vec<ChosenPack> = choice
+        .packs
+        .iter()
+        .filter(|pack| !installed.iter().any(|p| pack.is(p)))
+        .cloned()
+        .collect();
+    choice.packs.retain(|pack| !gone.contains(pack));
+    let note = gone.first().map(|pack| {
+        format!(
+            "the last subject's pack {} {} isn't installed, so this recording has none",
+            pack.name, pack.version
+        )
+    });
+    (choice, note)
 }
 
 /// What Setup chose last: the file Setup keeps, else the last recording's
@@ -160,9 +315,9 @@ pub(super) fn last_choice(library: &Library, data: &std::path::Path) -> Option<R
     let setup = last_setup(library)?;
     let input = |input: Option<Input>| input.unwrap_or(Input::Default);
     Some(Remembered {
-        listen: nota_tui::Listen::Both,
         system: input(setup.system),
         microphone: input(setup.mic),
+        ..Remembered::both()
     })
 }
 

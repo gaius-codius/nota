@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use nota_recorder::fs::crash::{CrashCase, CrashTest};
 use nota_recorder::fs::fake::{FakeFs, Fault};
 use proptest::prelude::*;
@@ -121,7 +123,7 @@ fn a_file_naming_too_many_packs_is_refused() {
     for n in 0..=MAX_PACKS {
         let mut digest = [0; 32];
         digest[..8].copy_from_slice(&(n as u64).to_be_bytes());
-        text.push_str(&format!("pack {} p{n} 1\n", hex(&digest)));
+        writeln!(text, "pack {} p{n} 1", hex(&digest)).unwrap();
     }
     assert_eq!(
         decode(text.as_bytes()),

@@ -390,7 +390,7 @@ fn the_engines_screen_chooses_the_decider_for_this_recording() {
     let mut setup = m3_screen();
     assert_eq!(setup.chosen().decider, Some(0));
     press(&mut setup, KeyCode::Char('m'));
-    assert!(setup.engines_open);
+    assert!(setup.engines_open());
     press(&mut setup, KeyCode::Down);
     assert_eq!(setup.chosen().decider, Some(0), "moving isn't choosing");
     press(&mut setup, KeyCode::Char(' '));
@@ -398,7 +398,7 @@ fn the_engines_screen_chooses_the_decider_for_this_recording() {
     assert!(!setup.take_new_default());
     // `esc` closes the engines screen, not Setup.
     assert_eq!(press(&mut setup, KeyCode::Esc), None);
-    assert!(!setup.engines_open);
+    assert!(!setup.engines_open());
     assert_eq!(press(&mut setup, KeyCode::Esc), Some(SetupAction::Back));
 }
 
@@ -424,11 +424,11 @@ fn m_types_on_the_title_and_needs_engines() {
     let mut setup = m3_screen();
     press(&mut setup, KeyCode::Tab);
     press(&mut setup, KeyCode::Char('m'));
-    assert!(!setup.engines_open);
+    assert!(!setup.engines_open());
     assert_eq!(setup.chosen().title, "Pharmacy · 9 Octm");
     let mut setup = screen();
     press(&mut setup, KeyCode::Char('m'));
-    assert!(!setup.engines_open);
+    assert!(!setup.engines_open());
     assert_eq!(setup.chosen().decider, None);
 }
 

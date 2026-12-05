@@ -213,7 +213,7 @@ fn a_session_s_choice_is_read_from_its_directory() {
     let at = session_dir(&dir.0, session);
     std::fs::create_dir_all(&at).unwrap();
     let kept = SessionChoice {
-        packs: vec![crate::choice::ChosenPack::of(&pack("pharmacy"))],
+        packs: vec![choice::ChosenPack::of(&pack("pharmacy"))],
         decider: Decider::Codex,
     };
     choice::write(&StdFs, &at, &kept).unwrap();

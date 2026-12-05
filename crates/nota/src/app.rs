@@ -40,13 +40,14 @@ use jiff::tz::TimeZone;
 use nota_core::recorder::{Command, Setup};
 use nota_core::{Clock, SessionId, SessionTime, SystemClock, WallTime, wall_now};
 use nota_recorder::segment::Published;
-use nota_store::{JobKind, JobState, Wait};
+use nota_store::{JobKind, JobState, Pack, Wait};
 use nota_tui::{Action, Event, Home, InputThread, Recording, RunError, Session, Status, Theme};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 
-use crate::cleanup::CleanUp;
+use crate::choice::SessionChoice;
 use crate::cleanup::sources::Installed;
+use crate::cleanup::{CleanUp, Sources as _};
 use crate::final_pass::Jobs;
 use crate::hotword_pass::settings_boost;
 use crate::jobs::{Capture, FreeSpace, Room as _, Runner};
@@ -57,6 +58,7 @@ use crate::record::{
 };
 use crate::terminal::Screen;
 
+mod engines;
 mod processing;
 mod remembered;
 mod setup;
@@ -182,18 +184,19 @@ impl Pages<'_> {
                 Some(screen) => screen,
                 None => Screen::enter(None)?,
             };
-            let setup = match self.action(&mut current, &mut processing_session)? {
+            let (setup, choice) = match self.action(&mut current, &mut processing_session)? {
                 Next::Quit => return Ok(()),
                 Next::Home => {
                     screen = Some(current);
                     continue;
                 }
-                Next::Record => self.last_setup(args),
-                Next::Setup => match self.setup(args, &mut current)? {
+                Next::Record => self.last_setup(args, said),
+                Next::Setup => match self.setup(args, &mut current, said)? {
                     setup::Done::Start(setup, chosen, note) => {
                         said.extend(note.map(|note| format!("nota: {note}")));
-                        self.chosen = Some(chosen);
-                        setup
+                        let choice = chosen.choice();
+                        self.chosen = Some(*chosen);
+                        (setup, choice)
                     }
                     setup::Done::Back => {
                         screen = Some(current);
@@ -202,7 +205,7 @@ impl Pages<'_> {
                     setup::Done::Quit => return Ok(()),
                 },
             };
-            match self.record(args, setup, current, said, jobs) {
+            match self.record(args, (setup, choice), current, said, jobs) {
                 Recorded::Back(back, id) => {
                     screen = Some(back);
                     processing_session = Some(id);
@@ -220,14 +223,26 @@ impl Pages<'_> {
     }
 
     /// What `R` records with: the last settings, or a first recording's
-    /// default sources.
-    fn last_setup(&self, args: &RecordArgs) -> Setup {
-        setup::last_setup_for(self.listing.library, &args.data, self.chosen.as_ref())
+    /// default sources; and the last subject and decider, as far as the
+    /// installed packs still have it, with a note in `said` if not.
+    fn last_setup(&self, args: &RecordArgs, said: &mut Vec<String>) -> (Setup, SessionChoice) {
+        let setup = setup::last_setup_for(self.listing.library, &args.data, self.chosen.as_ref());
+        let packs = installed_packs(args, &self.listing.clock, said);
+        let (choice, note) = setup::last_session_choice(&args.data, self.chosen.as_ref(), &packs);
+        said.extend(note.map(|note| format!("nota: {note}")));
+        (setup, choice)
     }
 
-    /// Shows Setup, with the date and time as the title it starts with.
-    fn setup(&mut self, args: &RecordArgs, screen: &mut Screen) -> Result<setup::Done, BoxError> {
-        let title = self.listing.dates().title();
+    /// Shows Setup, with the date and time as the title it starts with, and
+    /// the installed packs as its subjects.
+    fn setup(
+        &mut self,
+        args: &RecordArgs,
+        screen: &mut Screen,
+        said: &mut Vec<String>,
+    ) -> Result<setup::Done, BoxError> {
+        let dates = self.listing.dates();
+        let packs = installed_packs(args, &self.listing.clock, said);
         setup::show(
             screen,
             &setup::Page {
@@ -237,17 +252,20 @@ impl Pages<'_> {
                 clock: &self.listing.clock,
                 quit: self.quit,
                 engines: engines_line(args),
-                title,
+                transcriber: args.models.as_ref().map(|_| "parakeet"),
+                title: dates.title(),
+                day: dates.day(),
+                packs: &packs,
             },
         )
     }
 
-    /// Starts a recording as `setup` says, with the kept Home page for its
-    /// stop.
+    /// Starts a recording as `setup` says, keeping `choice` in its session,
+    /// with the kept Home page for its stop.
     fn record(
         &mut self,
         args: &RecordArgs,
-        setup: Setup,
+        (setup, choice): (Setup, SessionChoice),
         screen: Screen,
         said: &mut Vec<String>,
         jobs: &Background,
@@ -255,7 +273,7 @@ impl Pages<'_> {
         self.listing.relist(&mut self.home);
         record_from(
             args,
-            setup,
+            (setup, choice),
             self.listing.library,
             screen,
             &mut self.home,
@@ -422,7 +440,7 @@ enum Recorded<S = Screen> {
 /// it has stopped, its own are queued and the runner is woken for them.
 fn record_from(
     args: &RecordArgs,
-    setup: Setup,
+    (setup, choice): (Setup, SessionChoice),
     library: &Library,
     screen: Screen,
     home: &mut Home,
@@ -431,6 +449,7 @@ fn record_from(
 ) -> Recorded {
     let mut record = args.clone();
     record.start = Command::Start(setup);
+    record.choice = Some(choice);
     let mut stopping = |screen: &mut Screen| {
         stopping_home(home);
         // Only a courtesy: if drawing fails, the next draw says so.
@@ -598,6 +617,17 @@ const fn engines_line(args: &RecordArgs) -> &'static str {
     } else {
         "no live text"
     }
+}
+
+/// The packs installed under `args`' data directory, for Setup's Subject
+/// and `R`; none if they can't be read, which `said` then says.
+fn installed_packs(args: &RecordArgs, clock: &Arc<dyn Clock>, said: &mut Vec<String>) -> Vec<Pack> {
+    Installed::new(&args.data, Arc::clone(clock))
+        .packs()
+        .unwrap_or_else(|why| {
+            said.push(format!("nota: {why}"));
+            Vec::new()
+        })
 }
 
 /// The engines named on Home's bottom border.
@@ -837,6 +867,17 @@ impl Dates {
                         .to_string()
                 },
             )
+    }
+
+    /// Today's local date in words (`9 Oct`), for a subject's title, if
+    /// the calendar's time can be read.
+    fn day(&self) -> Option<String> {
+        let now = Timestamp::from_second(self.now?.unix_seconds()).ok()?;
+        Some(
+            now.to_zoned(self.zone.clone())
+                .strftime("%-d %b")
+                .to_string(),
+        )
     }
 
     /// The local date of `at`, in words.

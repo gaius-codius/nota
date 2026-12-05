@@ -86,24 +86,19 @@ impl Engines {
     }
 }
 
-/// What a key on the engines screen asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum EnginesKey {
-    /// Nothing beyond what the screen did itself.
-    Handled,
-    /// `d`: the chosen decider is the default now.
-    MadeDefault,
-    /// `esc`: back to Setup.
-    Done,
-}
-
-/// The engines screen's state: the engines and the row the cursor is on.
+/// The engines screen's state: the engines, the row the cursor is on,
+/// whether it's showing, and whether `d` changed the default.
 #[derive(Debug)]
 pub(super) struct EnginesScreen {
     /// What's listed.
     pub(super) engines: Engines,
     /// The decider row the cursor is on.
     cursor: usize,
+    /// Whether it's showing, over Setup.
+    open: bool,
+    /// Whether `d` made the chosen decider the default since the app last
+    /// asked.
+    made_default: bool,
 }
 
 impl EnginesScreen {
@@ -119,33 +114,49 @@ impl EnginesScreen {
         Self {
             cursor: engines.chosen,
             engines,
+            open: false,
+            made_default: false,
         }
     }
 
-    /// Opens on the chosen decider again.
-    pub(super) const fn reopen(&mut self) {
+    /// Shows the screen, the cursor on the chosen decider.
+    pub(super) const fn open(&mut self) {
         self.cursor = self.engines.chosen;
+        self.open = true;
+    }
+
+    /// Whether it's showing.
+    pub(super) const fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Whether `d` made the chosen decider the default since this was last
+    /// asked. Asking clears it.
+    pub(super) const fn take_made_default(&mut self) -> bool {
+        let made = self.made_default;
+        self.made_default = false;
+        made
     }
 
     /// Handles `code`: `↑↓` (or `k` `j`) moves between the deciders,
     /// `space` chooses one for this recording, `d` chooses it and makes it
-    /// the default, and `esc` goes back.
-    pub(super) fn handle_key(&mut self, code: ratatui::crossterm::event::KeyCode) -> EnginesKey {
+    /// the default, and `esc` closes the screen.
+    pub(super) fn handle_key(&mut self, code: ratatui::crossterm::event::KeyCode) {
         use ratatui::crossterm::event::KeyCode;
-        let last = self.engines.deciders.len().saturating_sub(1);
+        let count = self.engines.deciders.len();
+        let last = count.saturating_sub(1);
         match code {
             KeyCode::Up | KeyCode::Char('k') => self.cursor = self.cursor.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.cursor = (self.cursor + 1).min(last),
-            KeyCode::Char(' ') if self.cursor <= last => self.engines.chosen = self.cursor,
-            KeyCode::Char('d') if self.cursor <= last => {
+            KeyCode::Char(' ') if self.cursor < count => self.engines.chosen = self.cursor,
+            KeyCode::Char('d') if self.cursor < count => {
                 self.engines.chosen = self.cursor;
                 self.engines.default = self.cursor;
-                return EnginesKey::MadeDefault;
+                self.made_default = true;
             }
-            KeyCode::Esc => return EnginesKey::Done,
+            KeyCode::Esc => self.open = false,
             _ => {}
         }
-        EnginesKey::Handled
     }
 
     /// Draws the screen in `area`, the whole frame, which is at least the
@@ -159,13 +170,9 @@ impl EnginesScreen {
         }
         self.draw_top(area, theme, buf);
         let width = usize::from(inside.width);
-        let mut y = inside.y + 1;
-        for line in self.lines(width, theme) {
-            if y >= inside.bottom() {
-                break;
-            }
+        let rows = (inside.y + 1..inside.bottom()).zip(self.lines(width, theme));
+        for (y, line) in rows {
             buf.set_line(inside.x, y, &line, inside.width);
-            y += 1;
         }
         self.draw_bottom(area, theme, buf);
     }

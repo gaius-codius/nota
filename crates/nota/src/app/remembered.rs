@@ -1,23 +1,36 @@
 //! What Setup chose for the last recording, kept in the data directory
-//! (`setup.txt`) so `R` records with it again.
+//! (`setup.txt`) so `R` records with it again; and the default decider the
+//! engines screen's `d` keeps (`engines.txt`), which each new Setup starts
+//! with.
 //!
 //! The library database holds each track's source as a display name
 //! (`mic`, `system audio`, or a pinned device's node name), which can't
 //! tell a default from a device that happens to be named `mic`. This file
-//! keeps the choice itself, and what to listen to as well. The format is
-//! lines of text, the first naming the format:
+//! keeps the choice itself, and what to listen to, the subject and the
+//! decider as well. The format is lines of text, the first naming the
+//! format:
 //!
 //! ```text
 //! nota setup 1
 //! listen both
 //! system default
 //! microphone device alsa_input.usb-Seiren_Mini
+//! subject pack 3f…(64 hex digits)… pharmacy 2026.11
+//! decider claude
 //! ```
 //!
 //! A line that's missing is the default (the system audio, on the default
-//! devices). Lines with a name this version doesn't know are skipped, so a
-//! later version can add some. In a device's name, `\` is written `\\`, a
-//! line break `\n` and a carriage return `\r`, as in a session's kept row.
+//! devices, the local decider), and a missing subject is none remembered.
+//! `subject none` is a choice of none. Lines with a name this version
+//! doesn't know are skipped, so a later version can add some. In a
+//! device's name, `\` is written `\\`, a line break `\n` and a carriage
+//! return `\r`, as in a session's kept row; a pack is written as a
+//! session's choice writes it ([`crate::choice`]).
+//!
+//! `R` repeats the last recording's subject and decider; Setup starts from
+//! the last subject but the default decider, so a decider chosen for one
+//! recording isn't kept for the next unless `d` made it the default.
+//! `engines.txt` is `nota engines 1` and a `decider` line.
 
 use std::io;
 use std::path::Path;
@@ -26,6 +39,7 @@ use nota_core::recorder::{Input, Setup};
 use nota_recorder::fs::{Fs, FsFile as _};
 use nota_tui::Listen;
 
+use crate::choice::{ChosenPack, Decider, SessionChoice, pack_text, parse_pack};
 use crate::library::kept::{escape, unescape};
 
 /// The file's name in the data directory.
@@ -33,6 +47,12 @@ const FILE: &str = "setup.txt";
 
 /// The first line.
 const HEADER: &str = "nota setup 1";
+
+/// The default decider's file in the data directory.
+const DEFAULT_FILE: &str = "engines.txt";
+
+/// Its first line.
+const DEFAULT_HEADER: &str = "nota engines 1";
 
 /// The longest file read: the file is a few lines.
 const MAX_LEN: usize = 16 * 1024;
@@ -46,15 +66,45 @@ pub(super) struct Remembered {
     pub(super) system: Input,
     /// Where the microphone is recorded from.
     pub(super) microphone: Input,
+    /// The subject, or `None` if none is remembered (a file from before
+    /// Setup chose one).
+    pub(super) subject: Option<Subject>,
+    /// The decider.
+    pub(super) decider: Decider,
+}
+
+/// A subject Setup chose.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Subject {
+    /// No pack.
+    None,
+    /// This pack.
+    Pack(ChosenPack),
 }
 
 impl Remembered {
-    /// Both sources, on the default devices: what a first recording gets.
+    /// Both sources, on the default devices, no subject remembered and the
+    /// local decider: what a first recording gets.
     pub(super) const fn both() -> Self {
         Self {
             listen: Listen::Both,
             system: Input::Default,
             microphone: Input::Default,
+            subject: None,
+            decider: Decider::Local,
+        }
+    }
+
+    /// What the session keeps of this: its pack, if one is remembered,
+    /// and its decider.
+    pub(super) fn choice(&self) -> SessionChoice {
+        let packs = match &self.subject {
+            Some(Subject::Pack(pack)) => vec![pack.clone()],
+            Some(Subject::None) | None => Vec::new(),
+        };
+        SessionChoice {
+            packs,
+            decider: self.decider,
         }
     }
 
@@ -74,10 +124,10 @@ impl Remembered {
     }
 }
 
-/// The name the file is written under first: this process's own, so two
+/// The name `file` is written under first: this process's own, so two
 /// notas saving at once never rename each other's half-written file.
-fn partial_name() -> String {
-    format!("{FILE}.{}.partial", std::process::id())
+fn partial_name(file: &str) -> String {
+    format!("{file}.{}.partial", std::process::id())
 }
 
 /// Writes `remembered` into `dir`, the data directory, on `fs`: written
@@ -89,7 +139,59 @@ fn partial_name() -> String {
 ///
 /// If any step of the write fails.
 pub(super) fn write<F: Fs>(fs: &F, dir: &Path, remembered: &Remembered) -> io::Result<()> {
-    let partial = dir.join(partial_name());
+    write_file(fs, dir, FILE, &encode(remembered))
+}
+
+/// Keeps `decider` as the default in `dir`, the data directory, on `fs`,
+/// written as [`write()`] writes.
+///
+/// # Errors
+///
+/// If any step of the write fails.
+pub(super) fn write_default<F: Fs>(fs: &F, dir: &Path, decider: Decider) -> io::Result<()> {
+    let text = format!("{DEFAULT_HEADER}\ndecider {}\n", decider.as_str());
+    write_file(fs, dir, DEFAULT_FILE, &text)
+}
+
+/// The default decider kept in `dir` on `fs`: `Ok(None)` if there's no
+/// file, or it doesn't parse or is longer than any nota writes, so the
+/// local decider stands in.
+///
+/// # Errors
+///
+/// If the file is there but can't be read, which may pass.
+pub(super) fn read_default<F: Fs>(fs: &F, dir: &Path) -> io::Result<Option<Decider>> {
+    match fs.read(&dir.join(DEFAULT_FILE)) {
+        Ok(bytes) if bytes.len() > MAX_LEN => Ok(None),
+        Ok(bytes) => Ok(decode_default(&bytes).ok()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The default decider the file's `bytes` name.
+fn decode_default(bytes: &[u8]) -> Result<Decider, String> {
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("not text: {e}"))?;
+    let mut lines = text.split_terminator('\n');
+    if lines.next() != Some(DEFAULT_HEADER) {
+        return Err("not a default decider".to_owned());
+    }
+    let mut found = None;
+    for line in lines {
+        if let Some(name) = line.strip_prefix("decider ") {
+            if found.is_some() {
+                return Err("decider twice".to_owned());
+            }
+            found = Some(Decider::parse(name)?);
+        }
+    }
+    found.ok_or_else(|| "no decider".to_owned())
+}
+
+/// Writes `text` as `name` in `dir` on `fs`: written under another name,
+/// synced, renamed into place and the directory synced.
+fn write_file<F: Fs>(fs: &F, dir: &Path, name: &str, text: &str) -> io::Result<()> {
+    let partial = dir.join(partial_name(name));
     // A write that failed may have left this name.
     match fs.remove(&partial) {
         Ok(()) => fs.sync_dir(dir)?,
@@ -97,10 +199,10 @@ pub(super) fn write<F: Fs>(fs: &F, dir: &Path, remembered: &Remembered) -> io::R
         Err(e) => return Err(e),
     }
     let mut file = fs.create(&partial)?;
-    file.write_all(encode(remembered).as_bytes())?;
+    file.write_all(text.as_bytes())?;
     file.sync()?;
     drop(file);
-    fs.rename(&partial, &dir.join(FILE))?;
+    fs.rename(&partial, &dir.join(name))?;
     fs.sync_dir(dir)
 }
 
@@ -131,14 +233,20 @@ fn encode(remembered: &Remembered) -> String {
         Input::Default => format!("{name} default"),
         Input::Device(node) => format!("{name} device {}", escape(node)),
     };
-    [
+    let mut lines = vec![
         HEADER.to_owned(),
         format!("listen {listen}"),
         input("system", &remembered.system),
         input("microphone", &remembered.microphone),
-        String::new(),
-    ]
-    .join("\n")
+    ];
+    match &remembered.subject {
+        Some(Subject::None) => lines.push("subject none".to_owned()),
+        Some(Subject::Pack(pack)) => lines.push(format!("subject pack {}", pack_text(pack))),
+        None => {}
+    }
+    lines.push(format!("decider {}", remembered.decider.as_str()));
+    lines.push(String::new());
+    lines.join("\n")
 }
 
 /// What the file's `bytes` hold.
@@ -152,13 +260,12 @@ fn decode(bytes: &[u8]) -> Result<Remembered, String> {
     }
     let mut remembered = Remembered {
         listen: Listen::System,
-        system: Input::Default,
-        microphone: Input::Default,
+        ..Remembered::both()
     };
     let mut seen = Vec::new();
     for line in lines {
         let (name, value) = line.split_once(' ').unwrap_or((line, ""));
-        if !["listen", "system", "microphone"].contains(&name) {
+        if !["listen", "system", "microphone", "subject", "decider"].contains(&name) {
             continue;
         }
         if seen.contains(&name) {
@@ -168,6 +275,8 @@ fn decode(bytes: &[u8]) -> Result<Remembered, String> {
         match name {
             "listen" => remembered.listen = listen(value)?,
             "system" => remembered.system = input(value)?,
+            "subject" => remembered.subject = Some(subject(value)?),
+            "decider" => remembered.decider = Decider::parse(value)?,
             _ => remembered.microphone = input(value)?,
         }
     }
@@ -181,6 +290,17 @@ fn listen(value: &str) -> Result<Listen, String> {
         "microphone" => Ok(Listen::Microphone),
         "both" => Ok(Listen::Both),
         other => Err(format!("not something to listen to: {other:?}")),
+    }
+}
+
+/// The subject `value` says: `none`, or `pack` and the pack.
+fn subject(value: &str) -> Result<Subject, String> {
+    if value == "none" {
+        return Ok(Subject::None);
+    }
+    match value.strip_prefix("pack ") {
+        Some(pack) => Ok(Subject::Pack(parse_pack(pack)?)),
+        None => Err(format!("not a subject: {value:?}")),
     }
 }
 

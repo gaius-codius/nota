@@ -180,12 +180,7 @@ fn encode(choice: &SessionChoice) -> String {
         format!("decider {}", choice.decider.as_str()),
     ];
     for pack in &choice.packs {
-        lines.push(format!(
-            "pack {} {} {}",
-            hex(&pack.digest),
-            escape(&pack.name),
-            escape(&pack.version)
-        ));
+        lines.push(format!("pack {}", pack_text(pack)));
     }
     lines.push(String::new());
     lines.join("\n")
@@ -214,7 +209,7 @@ fn decode(bytes: &[u8]) -> Result<SessionChoice, String> {
                 return Err(format!("more than {MAX_PACKS} packs"));
             }
             "pack" => {
-                let pack = pack(value)?;
+                let pack = parse_pack(value)?;
                 if choice.packs.iter().any(|p| p.digest == pack.digest) {
                     return Err(format!("pack {} twice", pack.name));
                 }
@@ -226,8 +221,23 @@ fn decode(bytes: &[u8]) -> Result<SessionChoice, String> {
     Ok(choice)
 }
 
-/// A pack line's value: `<digest> <name> <version>`.
-fn pack(value: &str) -> Result<ChosenPack, String> {
+/// `pack` as a line's value: `<digest> <name> <version>`, the name and
+/// version escaped. Setup's remembered choice writes it too.
+pub(crate) fn pack_text(pack: &ChosenPack) -> String {
+    format!(
+        "{} {} {}",
+        hex(&pack.digest),
+        escape(&pack.name),
+        escape(&pack.version)
+    )
+}
+
+/// The pack a line's `value` names, as [`pack_text`] wrote it.
+///
+/// # Errors
+///
+/// What's wrong with it, if it isn't one.
+pub(crate) fn parse_pack(value: &str) -> Result<ChosenPack, String> {
     let mut parts = value.split(' ');
     let (Some(digest), Some(name), Some(version), None) =
         (parts.next(), parts.next(), parts.next(), parts.next())
@@ -256,7 +266,8 @@ fn unhex(text: &str) -> Option<[u8; 32]> {
         return None;
     }
     let mut bytes = [0; 32];
-    for (byte, pair) in bytes.iter_mut().zip(text.as_bytes().chunks_exact(2)) {
+    let (pairs, _) = text.as_bytes().as_chunks::<2>();
+    for (byte, pair) in bytes.iter_mut().zip(pairs) {
         let pair = std::str::from_utf8(pair).ok()?;
         *byte = u8::from_str_radix(pair, 16).ok()?;
     }

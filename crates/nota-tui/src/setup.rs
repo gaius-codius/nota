@@ -54,7 +54,7 @@ use ratatui::text::{Line, Span};
 
 pub use engines::{EngineOption, EngineStatus, Engines};
 
-use self::engines::{EnginesKey, EnginesScreen};
+use self::engines::EnginesScreen;
 use crate::home::duration;
 use crate::level::bar;
 use crate::render::{Keep, MIN_HEIGHT, MIN_WIDTH, frame_row, too_small, truncate};
@@ -265,11 +265,6 @@ pub struct Setup {
     subject: Option<usize>,
     /// The engines screen, if Setup was given engines.
     engines: Option<EnginesScreen>,
-    /// Whether the engines screen is showing.
-    engines_open: bool,
-    /// Whether `d` made the chosen decider the default since the app last
-    /// asked ([`Setup::take_new_default`]).
-    new_default: bool,
     field: Field,
     listen: Listen,
     /// The device each source is pinned to, or the default.
@@ -302,8 +297,6 @@ impl Setup {
             subjects: Vec::new(),
             subject: None,
             engines: None,
-            engines_open: false,
-            new_default: false,
             field: Field::Listen,
             listen: Listen::System,
             system: Input::Default,
@@ -359,9 +352,16 @@ impl Setup {
     /// default since this was last asked: the app keeps it for later
     /// recordings. Asking clears it.
     pub const fn take_new_default(&mut self) -> bool {
-        let made = self.new_default;
-        self.new_default = false;
-        made
+        match &mut self.engines {
+            Some(engines) => engines.take_made_default(),
+            None => false,
+        }
+    }
+
+    /// Whether the engines screen is showing.
+    #[cfg(test)]
+    fn engines_open(&self) -> bool {
+        self.engines.as_ref().is_some_and(EnginesScreen::is_open)
     }
 
     /// Lists `devices` as what `←→` chooses between.
@@ -463,8 +463,10 @@ impl Setup {
         if ctrl || key.modifiers.contains(KeyModifiers::ALT) {
             return None;
         }
-        if self.engines_open {
-            self.engines_key(key.code);
+        if let Some(engines) = &mut self.engines
+            && engines.is_open()
+        {
+            engines.handle_key(key.code);
             return None;
         }
         match key.code {
@@ -507,21 +509,7 @@ impl Setup {
     /// Opens the engines screen, on the chosen decider, if there is one.
     fn open_engines(&mut self) {
         if let Some(engines) = &mut self.engines {
-            engines.reopen();
-            self.engines_open = true;
-        }
-    }
-
-    /// Gives `code` to the engines screen, and notes what it asks for.
-    fn engines_key(&mut self, code: KeyCode) {
-        let Some(engines) = &mut self.engines else {
-            self.engines_open = false;
-            return;
-        };
-        match engines.handle_key(code) {
-            EnginesKey::Handled => {}
-            EnginesKey::MadeDefault => self.new_default = true,
-            EnginesKey::Done => self.engines_open = false,
+            engines.open();
         }
     }
 
@@ -722,8 +710,8 @@ impl Setup {
             too_small(area, &self.theme, buf);
             return;
         }
-        if self.engines_open
-            && let Some(engines) = &self.engines
+        if let Some(engines) = &self.engines
+            && engines.is_open()
         {
             engines.draw(area, &self.theme, buf);
             return;

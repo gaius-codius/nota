@@ -317,6 +317,7 @@ fn r_records_with_what_setup_kept_or_else_the_last_recording() {
         listen: nota_tui::Listen::Microphone,
         system: Input::Default,
         microphone: Input::Device("mic".to_owned()),
+        ..Remembered::both()
     };
     remembered::write(&StdFs, &tmp.0, &kept).unwrap();
     // The kept choice: only the microphone, pinned to a device named `mic`,
@@ -339,7 +340,7 @@ fn starting_keeps_the_choice_and_says_when_it_could_not() {
     let mut setup = screen();
     setup.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     let choice = setup.chosen();
-    let Done::Start(started, _, note) = start(&choice, &tmp.0) else {
+    let Done::Start(started, _, note) = start(&choice, &tmp.0, &[], None) else {
         panic!("Setup didn't start");
     };
     assert_eq!(note, None);
@@ -356,7 +357,7 @@ fn starting_keeps_the_choice_and_says_when_it_could_not() {
         nota_tui::Listen::Microphone
     );
     // A data directory that isn't there can't keep anything.
-    let Done::Start(started, _, note) = start(&choice, &tmp.0.join("gone")) else {
+    let Done::Start(started, _, note) = start(&choice, &tmp.0.join("gone"), &[], None) else {
         panic!("Setup didn't start");
     };
     assert_eq!(started.mic, Some(Input::Default));
@@ -449,8 +450,7 @@ fn r_repeats_the_choice_made_in_this_run_over_a_stale_file() {
     let library = Library::open(&tmp.0).unwrap();
     let stale = Remembered {
         listen: nota_tui::Listen::Microphone,
-        system: Input::Default,
-        microphone: Input::Default,
+        ..Remembered::both()
     };
     remembered::write(&StdFs, &tmp.0, &stale).unwrap();
     let chosen = Remembered::both();
@@ -495,4 +495,107 @@ fn the_space_shown_is_all_the_free_space() {
             "{shown:?} is no more than the free space less the ballast"
         );
     }
+}
+
+/// A glossary pack named `name`, version 1.
+fn pack(name: &str) -> Pack {
+    crate::pack::glossary(
+        "amlodipine",
+        &crate::pack::GlossaryAbout {
+            name: name.to_owned(),
+            version: "1".to_owned(),
+            language: "en".to_owned(),
+            author: "a tester".to_owned(),
+        },
+    )
+    .unwrap()
+}
+
+/// Acceptance (#163): `R` keeps the last subject's pack and decider when
+/// the pack is still installed; once it isn't, the recording has none,
+/// keeps the decider, and the note says which pack is gone.
+#[test]
+fn r_repeats_the_last_pack_and_decider_while_the_pack_is_installed() {
+    let tmp = TestDir::new("r-subject");
+    let pharmacy = pack("pharmacy");
+    let last = Remembered {
+        subject: Some(Subject::Pack(ChosenPack::of(&pharmacy))),
+        decider: Decider::Claude,
+        ..Remembered::both()
+    };
+    remembered::write(&StdFs, &tmp.0, &last).unwrap();
+    let (choice, note) = last_session_choice(&tmp.0, None, &[pack("chemistry"), pharmacy]);
+    assert_eq!(
+        choice,
+        SessionChoice {
+            packs: vec![ChosenPack::of(&pack("pharmacy"))],
+            decider: Decider::Claude,
+        }
+    );
+    assert_eq!(note, None);
+    let (choice, note) = last_session_choice(&tmp.0, None, &[pack("chemistry")]);
+    assert_eq!(
+        choice,
+        SessionChoice {
+            packs: Vec::new(),
+            decider: Decider::Claude,
+        }
+    );
+    assert_eq!(
+        note.as_deref(),
+        Some("the last subject's pack pharmacy 1 isn't installed, so this recording has none")
+    );
+}
+
+/// With nothing kept, `R` records with no pack and the default decider.
+#[test]
+fn r_with_nothing_kept_uses_the_default_decider() {
+    let tmp = TestDir::new("r-default");
+    remembered::write_default(&StdFs, &tmp.0, Decider::Codex).unwrap();
+    let (choice, note) = last_session_choice(&tmp.0, None, &[pack("pharmacy")]);
+    assert_eq!(
+        choice,
+        SessionChoice {
+            packs: Vec::new(),
+            decider: Decider::Codex,
+        }
+    );
+    assert_eq!(note, None);
+}
+
+/// Setup opens on the remembered subject, none if none was chosen, and
+/// the first pack when none is remembered or the remembered pack is gone.
+#[test]
+fn setup_opens_on_the_remembered_subject() {
+    let packs = [pack("chemistry"), pack("pharmacy")];
+    let kept = |name| Subject::Pack(ChosenPack::of(&pack(name)));
+    assert_eq!(chosen_subject(Some(&kept("pharmacy")), &packs), Some(1));
+    assert_eq!(chosen_subject(Some(&Subject::None), &packs), None);
+    assert_eq!(chosen_subject(None, &packs), Some(0));
+    assert_eq!(chosen_subject(Some(&kept("physics")), &packs), Some(0));
+    assert_eq!(chosen_subject(None, &[]), None);
+}
+
+/// `⏎` keeps the chosen subject's pack and the chosen decider for `R`.
+#[test]
+fn starting_keeps_the_chosen_pack_and_decider() {
+    let tmp = TestDir::new("start-subject");
+    let packs = [pack("pharmacy")];
+    let choice = Choice {
+        subject: Some(0),
+        decider: Some(engines::place(Decider::Codex)),
+        ..screen().chosen()
+    };
+    let Done::Start(_, kept, note) = start(&choice, &tmp.0, &packs, None) else {
+        panic!("Setup didn't start");
+    };
+    assert_eq!(note, None);
+    assert_eq!(
+        kept.choice(),
+        SessionChoice {
+            packs: vec![ChosenPack::of(&packs[0])],
+            decider: Decider::Codex,
+        }
+    );
+    assert_eq!(remembered::read(&StdFs, &tmp.0).unwrap(), Some(*kept));
 }

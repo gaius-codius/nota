@@ -1,3 +1,5 @@
+use std::fmt::Write as _;
+
 use nota_recorder::fs::fake::{FakeFs, Fault};
 use proptest::prelude::*;
 
@@ -26,12 +28,40 @@ fn any_input() -> impl Strategy<Value = Input> {
     ]
 }
 
+/// A subject: none, or a pack whose name and version need no escaping
+/// (the choice module's own tests cover escaping).
+fn any_subject() -> impl Strategy<Value = Option<Subject>> {
+    proptest::option::of(prop_oneof![
+        Just(Subject::None),
+        ("[a-z0-9.]{1,12}", "[a-z0-9.]{1,8}", any::<[u8; 32]>()).prop_map(
+            |(name, version, digest)| {
+                let hex = digest.iter().fold(String::new(), |mut hex, b| {
+                    let _ = write!(hex, "{b:02x}");
+                    hex
+                });
+                Subject::Pack(parse_pack(&format!("{hex} {name} {version}")).unwrap())
+            }
+        ),
+    ])
+}
+
 fn any_remembered() -> impl Strategy<Value = Remembered> {
-    (any_listen(), any_input(), any_input()).prop_map(|(listen, system, microphone)| Remembered {
-        listen,
-        system,
-        microphone,
-    })
+    (
+        any_listen(),
+        any_input(),
+        any_input(),
+        any_subject(),
+        proptest::sample::select(Decider::ALL.to_vec()),
+    )
+        .prop_map(
+            |(listen, system, microphone, subject, decider)| Remembered {
+                listen,
+                system,
+                microphone,
+                subject,
+                decider,
+            },
+        )
 }
 
 proptest! {
@@ -66,6 +96,8 @@ fn the_format_reads_as_documented() {
             listen: Listen::Both,
             system: Input::Default,
             microphone: Input::Device("alsa_input.usb-Seiren_Mini".to_owned()),
+            subject: None,
+            decider: Decider::Local,
         })
     );
 }
@@ -80,6 +112,8 @@ fn a_missing_line_is_the_default() {
             listen: Listen::System,
             system: Input::Default,
             microphone: Input::Default,
+            subject: None,
+            decider: Decider::Local,
         })
     );
 }
@@ -108,6 +142,7 @@ fn a_device_named_mic_is_not_the_default() {
         listen: Listen::Microphone,
         system: Input::Device("system audio".to_owned()),
         microphone: Input::Device("mic".to_owned()),
+        ..Remembered::both()
     };
     let fs = FakeFs::with_dirs([DIR]);
     write(&fs, dir(), &remembered).unwrap();
@@ -120,11 +155,7 @@ fn a_device_named_mic_is_not_the_default() {
 fn a_file_is_read_back_after_the_last_write() {
     let fs = FakeFs::with_dirs([DIR]);
     assert_eq!(read(&fs, dir()).unwrap(), None);
-    let mut remembered = Remembered {
-        listen: Listen::Both,
-        system: Input::Default,
-        microphone: Input::Default,
-    };
+    let mut remembered = Remembered::both();
     write(&fs, dir(), &remembered).unwrap();
     remembered.listen = Listen::System;
     write(&fs, dir(), &remembered).unwrap();
@@ -156,6 +187,7 @@ fn only_the_sources_listened_to_have_tracks() {
         listen,
         system: Input::Device("speakers".to_owned()),
         microphone: Input::Device("usb-mic".to_owned()),
+        ..Remembered::both()
     };
     let tracks = |listen| {
         let setup = remembered(listen).setup("T".to_owned());
@@ -168,4 +200,87 @@ fn only_the_sources_listened_to_have_tracks() {
     assert_eq!(tracks(Listen::System), (None, system.clone()));
     assert_eq!(tracks(Listen::Microphone), (mic.clone(), None));
     assert_eq!(tracks(Listen::Both), (mic, system));
+}
+
+/// The subject and decider read as the module's docs show them: a pack
+/// as a session's choice names it, or none.
+#[test]
+fn the_subject_and_decider_read_as_documented() {
+    let digest = "3f".repeat(32);
+    let text = format!(
+        "nota setup 1\n\
+         subject pack {digest} pharmacy 2026.11\n\
+         decider claude\n"
+    );
+    let read = decode(text.as_bytes()).unwrap();
+    let Some(Subject::Pack(pack)) = &read.subject else {
+        panic!("{read:?}")
+    };
+    assert_eq!(
+        (pack.name.as_str(), pack.version.as_str()),
+        ("pharmacy", "2026.11")
+    );
+    assert_eq!(read.decider, Decider::Claude);
+    let none = decode(b"nota setup 1\nsubject none\n").unwrap();
+    assert_eq!(none.subject, Some(Subject::None));
+    for bad in [
+        "nota setup 1\nsubject chemistry\n",
+        "nota setup 1\nsubject pack 12 a b\n",
+        "nota setup 1\ndecider gemini\n",
+        "nota setup 1\ndecider local\ndecider codex\n",
+    ] {
+        assert!(decode(bad.as_bytes()).is_err(), "{bad:?}");
+    }
+}
+
+/// What a session keeps of the remembered choice is its pack, if it chose
+/// one, and its decider.
+#[test]
+fn the_session_keeps_the_remembered_pack_and_decider() {
+    let pack = parse_pack(&format!("{} pharmacy 1", "3f".repeat(32))).unwrap();
+    let chose = |subject| Remembered {
+        subject,
+        decider: Decider::Codex,
+        ..Remembered::both()
+    };
+    let choice = chose(Some(Subject::Pack(pack.clone()))).choice();
+    assert_eq!(
+        choice,
+        SessionChoice {
+            packs: vec![pack],
+            decider: Decider::Codex,
+        }
+    );
+    for subject in [Some(Subject::None), None] {
+        assert_eq!(chose(subject).choice().packs, []);
+    }
+}
+
+/// The default decider is none until `d` keeps one, then the last kept;
+/// a file that doesn't parse is none, and one that can't be read an
+/// error.
+#[test]
+fn the_default_decider_is_the_last_kept() {
+    let fs = FakeFs::with_dirs([DIR]);
+    assert_eq!(read_default(&fs, dir()).unwrap(), None);
+    write_default(&fs, dir(), Decider::Claude).unwrap();
+    write_default(&fs, dir(), Decider::Codex).unwrap();
+    assert_eq!(read_default(&fs, dir()).unwrap(), Some(Decider::Codex));
+    // It's its own file: the last choice doesn't touch it.
+    write(&fs, dir(), &Remembered::both()).unwrap();
+    assert_eq!(read_default(&fs, dir()).unwrap(), Some(Decider::Codex));
+    for bad in [
+        "",
+        "nota engines 2\ndecider claude\n",
+        "nota engines 1\n",
+        "nota engines 1\ndecider x\n",
+    ] {
+        assert!(decode_default(bad.as_bytes()).is_err(), "{bad:?}");
+    }
+    fs.fail_on(
+        &dir().join(DEFAULT_FILE),
+        Fault::Read,
+        io::ErrorKind::PermissionDenied,
+    );
+    assert!(read_default(&fs, dir()).is_err());
 }

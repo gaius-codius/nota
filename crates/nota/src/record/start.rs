@@ -138,8 +138,11 @@ pub(super) fn start<B: CaptureBackend>(
 ) -> Result<(Started<B>, Screening), BoxError> {
     let mut notes = Vec::new();
     let handed = Handed { screen, library };
-    start_with_notes(args, setup, backend, clock, logind, handed, &mut notes)
-        .map_err(|error| startup_failure(error, notes))
+    let (mut started, screening) =
+        start_with_notes(args, setup, backend, clock, logind, handed, &mut notes)
+            .map_err(|error| startup_failure(error, notes))?;
+    keep_choice(&mut started.outcome, args.choice.as_ref());
+    Ok((started, screening))
 }
 
 /// What the app lent the recording: its terminal and its library, if it
@@ -237,7 +240,6 @@ fn start_with_notes<B: CaptureBackend>(
     // session's row when it first writes, with the tracks as they are then,
     // and a track that didn't start would be in it.
     keep_started(&rows, &watch, &session, &asked, &streams.captures, notes);
-    keep_choice(&watch, &session, args.choice.as_ref(), notes);
     warn_of_start(&streams.failed, asleep, (&ui, &save), clock.as_ref());
     let Ready {
         recorder,
@@ -641,22 +643,17 @@ fn keep_started<S>(
     }
 }
 
-/// Keeps `choice`, what Setup chose beyond the audio, in the session's
-/// directory for its clean-up. It's kept once the streams have started, so
-/// a start that fails has nothing more to remove; a session a crash ends
-/// before then uses no packs and the local decider. A failure is a note:
-/// the recording goes on without it.
-fn keep_choice(
-    watch: &Arc<DiskWatch<StdFs>>,
-    session: &SessionPaths,
-    choice: Option<&SessionChoice>,
-    notes: &mut Vec<String>,
-) {
+/// Keeps `choice`, what Setup chose beyond the audio, in `outcome`'s
+/// session directory for its clean-up. It's kept once the streams have
+/// started, so a start that fails has nothing more to remove; a session a
+/// crash ends before then uses no packs and the local decider. A failure
+/// is a note on `outcome`: the recording goes on without it.
+fn keep_choice(outcome: &mut Outcome, choice: Option<&SessionChoice>) {
     let Some(choice) = choice else {
         return;
     };
-    if let Err(error) = choice::write(&watch.fs(), &session.dir, choice) {
-        notes.push(format!(
+    if let Err(error) = choice::write(&StdFs, &outcome.session, choice) {
+        outcome.notes.push(format!(
             "the session's subject and engine weren't kept, so it uses no \
              pack and the local decider: {error}"
         ));
