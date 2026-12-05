@@ -440,6 +440,17 @@ fn config(
     Ok(config)
 }
 
+/// The program `name` names, as [`find_program`] finds it on `env`'s
+/// `PATH`: the engines screen's test of whether a CLI is installed.
+///
+/// # Errors
+///
+/// [`Unavailable::ProgramNotOnPath`] if no `PATH` folder has it, and
+/// [`Unavailable::ProgramMissing`] if it's a path with no program there.
+pub(crate) fn program_on_path(name: &Path, env: &Environment) -> Result<PathBuf, Unavailable> {
+    find_program(name, env.path.as_deref())
+}
+
 /// The program `program` names: itself if it's a path, else the first
 /// `PATH` folder's program of that name.
 fn find_program(program: &Path, path: Option<&OsStr>) -> Result<PathBuf, Unavailable> {

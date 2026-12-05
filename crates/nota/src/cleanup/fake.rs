@@ -6,12 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use nota_core::SessionId;
 use nota_core::decide::{
     Answer, DecideError, Decider, Decision, Decisions, Place, Probability, Question,
 };
 use nota_store::{DecidedBy, Pack};
 
-use super::{Setup, Sources};
+use super::{ChosenDecider, SessionChoice, Setup, Sources};
 
 /// How the fake decider ends a question, in place of answering it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,12 +246,18 @@ pub(crate) fn fake_by() -> DecidedBy {
 }
 
 impl Sources for FakeSources {
-    fn decider(&self) -> Setup {
+    /// The same decider whichever is chosen.
+    fn decider(&self, _chosen: ChosenDecider) -> Setup {
         match &self.gives {
             Gives::NotSetUp => Setup::NotSetUp,
             Gives::Unavailable(why) => Setup::Unavailable((*why).to_owned()),
             Gives::Fake(fake) => Setup::Ready(Box::new(fake.clone()), fake_by()),
         }
+    }
+
+    /// No session kept a choice: each test records its packs itself.
+    fn chosen(&self, _session: SessionId) -> Result<Option<SessionChoice>, String> {
+        Ok(None)
     }
 
     fn packs(&self) -> Result<Vec<Pack>, String> {

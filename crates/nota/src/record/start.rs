@@ -33,6 +33,7 @@ use super::save::{Saver, ToSave, to_screen};
 use super::signals::{SignalThread, listen_for_signals};
 use super::summary::{Outcome, file_names, held_notes, track_name};
 use super::{BoxError, MIC, RATE, RecordArgs, SYSTEM, segment_length};
+use crate::choice::{self, SessionChoice};
 use crate::inhibit::{self, Logind, Sleep};
 use crate::latency::{DrawEnds, LagSamples, LatencyLog};
 use crate::library::{
@@ -236,6 +237,7 @@ fn start_with_notes<B: CaptureBackend>(
     // session's row when it first writes, with the tracks as they are then,
     // and a track that didn't start would be in it.
     keep_started(&rows, &watch, &session, &asked, &streams.captures, notes);
+    keep_choice(&watch, &session, args.choice.as_ref(), notes);
     warn_of_start(&streams.failed, asleep, (&ui, &save), clock.as_ref());
     let Ready {
         recorder,
@@ -635,6 +637,28 @@ fn keep_started<S>(
     if let Err(error) = session.keep_on(&watch.fs(), &row) {
         notes.push(format!(
             "the session's tracks weren't kept with its audio: {error}"
+        ));
+    }
+}
+
+/// Keeps `choice`, what Setup chose beyond the audio, in the session's
+/// directory for its clean-up. It's kept once the streams have started, so
+/// a start that fails has nothing more to remove; a session a crash ends
+/// before then uses no packs and the local decider. A failure is a note:
+/// the recording goes on without it.
+fn keep_choice(
+    watch: &Arc<DiskWatch<StdFs>>,
+    session: &SessionPaths,
+    choice: Option<&SessionChoice>,
+    notes: &mut Vec<String>,
+) {
+    let Some(choice) = choice else {
+        return;
+    };
+    if let Err(error) = choice::write(&watch.fs(), &session.dir, choice) {
+        notes.push(format!(
+            "the session's subject and engine weren't kept, so it uses no \
+             pack and the local decider: {error}"
         ));
     }
 }

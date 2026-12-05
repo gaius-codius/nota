@@ -93,6 +93,7 @@ use nota_store::{
     Pack, Proposal, RevisionNumber, SessionTerms, StoreError, Wait, WordSpan, Writer,
 };
 
+use crate::choice::{Decider as ChosenDecider, SessionChoice};
 use crate::hotword_pass::job_state;
 use crate::jobs::Running;
 
@@ -143,8 +144,17 @@ pub(crate) enum Precheck {
 
 /// Where a run finds its decider and the installed packs.
 pub(crate) trait Sources: Send {
-    /// The decider, as the settings leave it now.
-    fn decider(&self) -> Setup;
+    /// The decider `chosen`, as the settings leave it now.
+    fn decider(&self, chosen: ChosenDecider) -> Setup;
+
+    /// What `session` was set up with, if it kept a choice: none for a
+    /// session from before Setup chose, which uses no packs and the local
+    /// decider.
+    ///
+    /// # Errors
+    ///
+    /// The reason, for the user, if the kept choice can't be read.
+    fn chosen(&self, session: SessionId) -> Result<Option<SessionChoice>, String>;
 
     /// Whether the settings turn the similarity pre-check on now.
     fn precheck(&self) -> Precheck;
@@ -214,7 +224,60 @@ impl CleanUp {
         {
             return Some(Wait::HotwordText);
         }
-        matches!(self.sources.decider(), Setup::NotSetUp).then_some(Wait::Decider)
+        // A choice that can't be read is reported by the run.
+        let decider = self.session_decider(session).ok()?;
+        matches!(self.sources.decider(decider), Setup::NotSetUp).then_some(Wait::Decider)
+    }
+
+    /// The decider `session` chose: the local one if it kept no choice.
+    ///
+    /// # Errors
+    ///
+    /// The reason, if its choice can't be read.
+    fn session_decider(&self, session: SessionId) -> Result<ChosenDecider, String> {
+        Ok(self
+            .sources
+            .chosen(session)?
+            .map(|choice| choice.decider)
+            .unwrap_or_default())
+    }
+
+    /// Records in the library the packs `session` chose, found among
+    /// `installed`, if it kept a choice and they aren't recorded yet. The
+    /// recorder doesn't record them while it records, so this is the first
+    /// moment the session's row is sure to be there.
+    ///
+    /// # Errors
+    ///
+    /// How the job asking ends: failed if the choice can't be read or names
+    /// a pack that isn't installed, and as [`stored`] says on a store error.
+    fn record_packs(
+        &self,
+        db: &Writer,
+        session: SessionId,
+        installed: &[Pack],
+    ) -> Result<(), JobEnd> {
+        let Some(choice) = self.sources.chosen(session).map_err(JobEnd::Failed)? else {
+            return Ok(());
+        };
+        let packs = choice
+            .packs
+            .iter()
+            .map(|chosen| {
+                let pack = installed.iter().find(|pack| chosen.is(pack));
+                pack.map(Pack::pack_ref).ok_or_else(|| {
+                    JobEnd::Failed(format!(
+                        "the session's pack {} {} isn't installed",
+                        chosen.name, chosen.version
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        match db.with(|db| db.record_session_packs(session, &packs)) {
+            // An earlier run recorded them: a session's packs never change.
+            Ok(()) | Err(StoreError::PacksRecorded(_)) => Ok(()),
+            Err(e) => Err(stored(&e)),
+        }
     }
 
     /// The session's hotwords: the terms of its packs, in the session's
@@ -228,6 +291,7 @@ impl CleanUp {
     /// can't be, and as [`stored`] says on a store error.
     pub(crate) fn hotwords(&self, db: &Writer, session: SessionId) -> Result<Hotwords, JobEnd> {
         let packs = self.sources.packs().map_err(JobEnd::Failed)?;
+        self.record_packs(db, session, &packs)?;
         let terms = db
             .with(|db| db.session_terms(session, &packs))
             .map_err(|e| stored(&e))?;
@@ -256,7 +320,11 @@ impl CleanUp {
             Ok(Some(_)) => return JobEnd::Waiting(Some(Wait::HotwordText)),
             Err(e) => return stored(&e),
         };
-        let (decider, by) = match self.sources.decider() {
+        let chosen = match self.session_decider(session) {
+            Ok(chosen) => chosen,
+            Err(why) => return JobEnd::Failed(why),
+        };
+        let (decider, by) = match self.sources.decider(chosen) {
             Setup::NotSetUp => return JobEnd::Waiting(Some(Wait::Decider)),
             Setup::Unavailable(why) => return JobEnd::EngineDown(why),
             Setup::Ready(decider, by) => (decider, by),
@@ -269,6 +337,9 @@ impl CleanUp {
             Ok(packs) => packs,
             Err(why) => return JobEnd::Failed(why),
         };
+        if let Err(end) = self.record_packs(db, session, &packs) {
+            return end;
+        }
         let found = db.with(|db| read(db, session, &packs, boosted));
         let read = match found {
             Ok(read) => read,

@@ -1,11 +1,15 @@
-//! The Setup screen (the UI spec's `SetupM2`): the title, what to listen
-//! to with a live level meter for each source, the engines, and the space
-//! left.
+//! The Setup screen (the UI spec's `SetupM3`): the title, the subject (the
+//! term pack the session uses), what to listen to with a live level meter
+//! for each source, the engines, and the space left. Given no subjects or
+//! engines ([`Setup::with_subjects`], [`Setup::with_engines`]), it's the
+//! `SetupM2` screen: no Subject row, and a read-only engines line.
 //!
 //! ```text
 //! ╭─ ≈ nota · new recording ─────────────────── last settings ─╮
 //! │                                                            │
-//! │   Title      9 Oct, 14:05                                  │
+//! │   Title      Pharmacy · 9 Oct                              │
+//! │                                                            │
+//! │   Subject    ● pharmacy v1   ○ none                        │
 //! │                                                            │
 //! │ ▸ Listen to  pick the one that moves                       │
 //! │              ● System audio  Speakers · default  ▅▂▁▄▇▆▂▁  │
@@ -15,12 +19,18 @@
 //! │              Records everything playing on Speakers,       │
 //! │              notifications included.                       │
 //! │                                                            │
-//! │   Engines    parakeet, live and after the stop             │
+//! │   Engines    parakeet → qwen 4b                            │
 //! │              ✓ everything stays on this machine            │
 //! │                                                            │
 //! │              ⚠ space for about 2h 10m of recording         │
-//! ╰─ ⏎ start  tab next  ↑↓ source  ←→ device  esc back ─ R skips this ─╯
+//! ╰─ ⏎ start  tab next  ↑↓ source  ←→ device  m engines  esc back ─╯
 //! ```
+//!
+//! The title starts as the chosen subject's (`Pharmacy · 9 Oct`), or the
+//! date and time with none, and follows the subject until it's typed in.
+//! `m` opens the engines screen ([`Engines`]), where the decider is
+//! chosen; the engines line names it, with `☁` and who the transcript is
+//! sent to when it leaves the machine.
 //!
 //! Both sources' meters move whichever is chosen: the recorder listens to
 //! each in a preview, with nothing written. The screen only draws what it's
@@ -42,6 +52,9 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
 
+pub use engines::{EngineOption, EngineStatus, Engines};
+
+use self::engines::{EnginesKey, EnginesScreen};
 use crate::home::duration;
 use crate::level::bar;
 use crate::render::{Keep, MIN_HEIGHT, MIN_WIDTH, frame_row, too_small, truncate};
@@ -175,6 +188,21 @@ pub struct Choice {
     pub system: Input,
     /// Where the microphone is recorded from.
     pub microphone: Input,
+    /// The subject, by its place in what [`Setup::with_subjects`] gave, or
+    /// `None` for none.
+    pub subject: Option<usize>,
+    /// The decider, by its place in [`Engines::deciders`], or `None` if
+    /// Setup was given no engines.
+    pub decider: Option<usize>,
+}
+
+/// A subject Setup offers: an installed term pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Subject {
+    /// How the row names it (`pharmacy v1`).
+    pub label: String,
+    /// The title a recording on it starts with (`Pharmacy · 9 Oct`).
+    pub title: String,
 }
 
 /// What Setup asks for.
@@ -193,6 +221,8 @@ pub enum SetupAction {
 enum Field {
     /// The title, which takes typing.
     Title,
+    /// The subject: `←→` picks a pack or none.
+    Subject,
     /// The sources: `↑↓` picks one, `←→` its device.
     Listen,
 }
@@ -221,8 +251,25 @@ impl Meter {
 pub struct Setup {
     /// The title as typed.
     title: String,
-    /// The title it was pre-filled with, kept for a cleared one.
+    /// The title it was pre-filled with with no subject, kept for a
+    /// cleared one.
     default_title: String,
+    /// Whether the title has been typed in: until it has, it follows the
+    /// subject.
+    title_typed: bool,
+    /// Whether Setup has a Subject row: given subjects, even none.
+    subject_row: bool,
+    /// The subjects offered besides none.
+    subjects: Vec<Subject>,
+    /// The chosen subject, by its place in `subjects`, or none.
+    subject: Option<usize>,
+    /// The engines screen, if Setup was given engines.
+    engines: Option<EnginesScreen>,
+    /// Whether the engines screen is showing.
+    engines_open: bool,
+    /// Whether `d` made the chosen decider the default since the app last
+    /// asked ([`Setup::take_new_default`]).
+    new_default: bool,
     field: Field,
     listen: Listen,
     /// The device each source is pinned to, or the default.
@@ -230,7 +277,8 @@ pub struct Setup {
     microphone: Input,
     devices: Devices,
     meters: [Meter; 2],
-    engines: String,
+    /// The engines line Setup was made with, shown without engines.
+    engines_text: String,
     /// How much recording the disk has room for, if known.
     space: Option<Duration>,
     /// Whether the choices came from the last recording.
@@ -249,13 +297,20 @@ impl Setup {
         Self {
             default_title: title.clone(),
             title,
+            title_typed: false,
+            subject_row: false,
+            subjects: Vec::new(),
+            subject: None,
+            engines: None,
+            engines_open: false,
+            new_default: false,
             field: Field::Listen,
             listen: Listen::System,
             system: Input::Default,
             microphone: Input::Default,
             devices: Devices::default(),
             meters: [Meter::default(); 2],
-            engines: drawn(engines),
+            engines_text: drawn(engines),
             space: None,
             remembered: false,
             theme,
@@ -270,6 +325,43 @@ impl Setup {
         self.microphone = microphone;
         self.remembered = true;
         self
+    }
+
+    /// Offers `subjects` and none in a Subject row, with `chosen` (its place
+    /// in `subjects`, or `None` for none) chosen; a place past the list is
+    /// none. The title follows the chosen subject until it's typed in.
+    /// Control and bidirectional formatting characters are dropped from
+    /// each label and title.
+    #[must_use]
+    pub fn with_subjects(mut self, subjects: Vec<Subject>, chosen: Option<usize>) -> Self {
+        self.subjects = subjects
+            .into_iter()
+            .map(|subject| Subject {
+                label: drawn(&subject.label),
+                title: drawn(&subject.title),
+            })
+            .collect();
+        self.subject_row = true;
+        self.subject = chosen.filter(|&at| at < self.subjects.len());
+        self.follow_subject();
+        self
+    }
+
+    /// Offers `engines`: the engines line names the transcriber and the
+    /// chosen decider, and `m` opens the engines screen.
+    #[must_use]
+    pub fn with_engines(mut self, engines: Engines) -> Self {
+        self.engines = Some(EnginesScreen::new(engines));
+        self
+    }
+
+    /// Whether `d` on the engines screen made the chosen decider the
+    /// default since this was last asked: the app keeps it for later
+    /// recordings. Asking clears it.
+    pub const fn take_new_default(&mut self) -> bool {
+        let made = self.new_default;
+        self.new_default = false;
+        made
     }
 
     /// Lists `devices` as what `←→` chooses between.
@@ -300,13 +392,30 @@ impl Setup {
         let title = self.title.trim();
         Choice {
             title: if title.is_empty() {
-                self.default_title.clone()
+                self.current_default().to_owned()
             } else {
                 title.to_owned()
             },
             listen: self.listen,
             system: self.system.clone(),
             microphone: self.microphone.clone(),
+            subject: self.subject,
+            decider: self.engines.as_ref().map(|e| e.engines.chosen),
+        }
+    }
+
+    /// The title a recording starts with unless one is typed: the chosen
+    /// subject's, or the date and time with none.
+    fn current_default(&self) -> &str {
+        self.subject
+            .and_then(|at| self.subjects.get(at))
+            .map_or(&self.default_title, |subject| &subject.title)
+    }
+
+    /// Sets the title to the chosen subject's, unless it's been typed in.
+    fn follow_subject(&mut self) {
+        if !self.title_typed {
+            self.title = self.current_default().to_owned();
         }
     }
 
@@ -331,12 +440,17 @@ impl Setup {
 
     /// Handles a key press. Returns what Setup asks for, if anything.
     ///
-    /// - `⏎` starts, `esc` goes back and Ctrl+C closes nota, from either
+    /// - `⏎` starts, `esc` goes back and Ctrl+C closes nota, from any
     ///   field.
-    /// - `tab` (and `shift+tab`) moves between the title and the sources.
+    /// - `tab` moves to the next field (the title, the subject if offered,
+    ///   the sources), and `shift+tab` to the one before.
     /// - On the title, typing fills it and `backspace` deletes.
+    /// - On the subject, `←→` picks a pack or none.
     /// - On the sources, `↑↓` picks System audio, Microphone or Both, and
     ///   `←→` picks the chosen source's device, the default among them.
+    /// - Off the title, `m` opens the engines screen if Setup has engines.
+    ///   There the keys are its own (see [`Engines`]) until `esc` closes it;
+    ///   Ctrl+C still closes nota.
     pub fn handle_key(&mut self, key: KeyEvent) -> Option<SetupAction> {
         if key.kind == KeyEventKind::Release {
             return None;
@@ -349,16 +463,85 @@ impl Setup {
         if ctrl || key.modifiers.contains(KeyModifiers::ALT) {
             return None;
         }
+        if self.engines_open {
+            self.engines_key(key.code);
+            return None;
+        }
         match key.code {
             KeyCode::Enter => return Some(SetupAction::Start),
             KeyCode::Esc => return Some(SetupAction::Back),
-            KeyCode::Tab | KeyCode::BackTab => self.field = self.field.other(),
+            KeyCode::Tab => self.field = self.next_field(Step::Forward),
+            KeyCode::BackTab => self.field = self.next_field(Step::Back),
+            KeyCode::Char('m') if self.field != Field::Title => self.open_engines(),
             _ => match self.field {
                 Field::Title => self.type_key(key.code),
+                Field::Subject => self.subject_key(key.code),
                 Field::Listen => self.listen_key(key.code),
             },
         }
         None
+    }
+
+    /// The field `tab` (forward) or `shift+tab` (back) moves to, round
+    /// the fields there are: the Subject row only if subjects are offered.
+    fn next_field(&self, step: Step) -> Field {
+        let fields: &[Field] = if self.offers_subjects() {
+            &[Field::Title, Field::Subject, Field::Listen]
+        } else {
+            &[Field::Title, Field::Listen]
+        };
+        let at = fields.iter().position(|&f| f == self.field).unwrap_or(0);
+        let to = match step {
+            Step::Forward => (at + 1) % fields.len(),
+            Step::Back => (at + fields.len() - 1) % fields.len(),
+        };
+        fields[to]
+    }
+
+    /// Whether Setup has a Subject row: the app gave it subjects to offer,
+    /// even an empty list (none is always offered).
+    const fn offers_subjects(&self) -> bool {
+        self.subject_row
+    }
+
+    /// Opens the engines screen, on the chosen decider, if there is one.
+    fn open_engines(&mut self) {
+        if let Some(engines) = &mut self.engines {
+            engines.reopen();
+            self.engines_open = true;
+        }
+    }
+
+    /// Gives `code` to the engines screen, and notes what it asks for.
+    fn engines_key(&mut self, code: KeyCode) {
+        let Some(engines) = &mut self.engines else {
+            self.engines_open = false;
+            return;
+        };
+        match engines.handle_key(code) {
+            EnginesKey::Handled => {}
+            EnginesKey::MadeDefault => self.new_default = true,
+            EnginesKey::Done => self.engines_open = false,
+        }
+    }
+
+    /// Picks the subject before or after the chosen one, none last,
+    /// wrapping round.
+    fn subject_key(&mut self, code: KeyCode) {
+        let step = match code {
+            KeyCode::Left | KeyCode::Char('h') => Step::Back,
+            KeyCode::Right | KeyCode::Char('l') => Step::Forward,
+            _ => return,
+        };
+        // The packs in order, then none, as the row lists them.
+        let count = self.subjects.len() + 1;
+        let at = self.subject.unwrap_or(self.subjects.len());
+        let to = match step {
+            Step::Back => (at + count - 1) % count,
+            Step::Forward => (at + 1) % count,
+        };
+        self.subject = (to < self.subjects.len()).then_some(to);
+        self.follow_subject();
     }
 
     /// Adds pasted `text` to the title, as a single line: breaks and tabs
@@ -380,6 +563,7 @@ impl Setup {
     fn type_key(&mut self, code: KeyCode) {
         match code {
             KeyCode::Backspace => {
+                self.title_typed = true;
                 // A whole grapheme: an accent or a joined emoji goes with
                 // its base.
                 let last = graphemes(&self.title).next_back().map(|(g, _)| g.len());
@@ -394,6 +578,7 @@ impl Setup {
 
     /// Adds `c` to the title, unless it's at its limit.
     fn push_title(&mut self, c: char) {
+        self.title_typed = true;
         if self.title.chars().count() < MAX_TITLE_CHARS {
             self.title.push(c);
         }
@@ -537,6 +722,12 @@ impl Setup {
             too_small(area, &self.theme, buf);
             return;
         }
+        if self.engines_open
+            && let Some(engines) = &self.engines
+        {
+            engines.draw(area, &self.theme, buf);
+            return;
+        }
         let inside = Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 2);
         buf.set_style(inside, self.theme.panel);
         for y in inside.y..inside.bottom() {
@@ -575,11 +766,18 @@ impl Setup {
         let mut left = Vec::new();
         left.extend(key("⏎", " start"));
         left.extend(key("  tab", " next"));
-        if self.field == Field::Listen {
-            left.extend(key("  ↑↓", " source"));
-            if self.listen.source().is_some() {
-                left.extend(key("  ←→", " device"));
+        match self.field {
+            Field::Title => {}
+            Field::Subject => left.extend(key("  ←→", " subject")),
+            Field::Listen => {
+                left.extend(key("  ↑↓", " source"));
+                if self.listen.source().is_some() {
+                    left.extend(key("  ←→", " device"));
+                }
             }
+        }
+        if self.field != Field::Title && self.engines.is_some() {
+            left.extend(key("  m", " engines"));
         }
         left.extend(key("  esc", " back"));
         // The hint about Home's key is dropped rather than cut short.
@@ -601,46 +799,104 @@ impl Setup {
         );
     }
 
-    /// Every field, top to bottom, from the frame's inside.
+    /// Every field, top to bottom, from the frame's inside. When they'd
+    /// run past the frame, the gap under the title goes first.
     fn draw_fields(&self, inside: Rect, buf: &mut Buffer) {
         let width = usize::from(inside.width);
-        let mut y = inside.y + 1;
-        let mut row = |y: &mut u16, line: Line<'_>| {
-            if *y < inside.bottom() {
-                buf.set_line(inside.x, *y, &line, inside.width);
-            }
-            *y += 1;
-        };
-        row(&mut y, self.title_line(width));
-        y += 1;
-        row(&mut y, self.listen_heading());
-        for listen in Listen::ALL {
-            row(&mut y, self.listen_row(listen, width));
+        let mut lines = vec![self.title_line(width)];
+        let rest = self.lines_under_title(width);
+        // One row above the title is left blank, as on every screen.
+        if lines.len() + 1 + rest.len() < usize::from(inside.height) {
+            lines.push(Line::default());
         }
-        y += 1;
+        lines.extend(rest);
+        let rows = (inside.y + 1..inside.bottom()).zip(lines);
+        for (y, line) in rows {
+            buf.set_line(inside.x, y, &line, inside.width);
+        }
+    }
+
+    /// The rows under the title's: the subject, the sources and their
+    /// words, the engines, and the space line.
+    fn lines_under_title(&self, width: usize) -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
+        if self.offers_subjects() {
+            lines.push(self.subject_line(width));
+            lines.push(Line::default());
+        }
+        lines.push(self.listen_heading());
+        for listen in Listen::ALL {
+            lines.push(self.listen_row(listen, width));
+        }
+        lines.push(Line::default());
         let room = width.saturating_sub(usize::from(CONTENT_COL) + 2);
         for words in self.plain_words() {
             for text in capped(wrap(&words, room), room) {
-                row(&mut y, Self::indented(text, self.theme.text_secondary));
+                lines.push(Self::indented(text, self.theme.text_secondary));
             }
         }
-        y += 1;
-        row(&mut y, self.engines_line(width));
-        row(
-            &mut y,
-            Line::from(vec![
-                Span::raw(" ".repeat(usize::from(CONTENT_COL))),
+        lines.push(Line::default());
+        lines.push(self.engines_line(width));
+        lines.push(self.leaves_line());
+        if let Some(line) = self.space_line() {
+            lines.push(Line::default());
+            lines.push(line);
+        }
+        lines
+    }
+
+    /// `✓ everything stays on this machine`, or `☁ the transcript is sent
+    /// to Claude` when the chosen decider sends it elsewhere.
+    fn leaves_line(&self) -> Line<'static> {
+        let sends_to = self
+            .engines
+            .as_ref()
+            .and_then(|e| e.engines.decider())
+            .and_then(|d| d.sends_to.clone());
+        let (mark, words) = match sends_to {
+            Some(to) => (
+                Span::styled("☁ ", self.theme.gold),
+                Span::styled(format!("the transcript is sent to {to}"), self.theme.gold),
+            ),
+            None => (
                 Span::styled("✓ ", self.theme.green),
                 Span::styled(
                     "everything stays on this machine",
                     self.theme.text_secondary,
                 ),
-            ]),
-        );
-        if let Some(line) = self.space_line() {
-            y += 1;
-            row(&mut y, line);
+            ),
+        };
+        Line::from(vec![
+            Span::raw(" ".repeat(usize::from(CONTENT_COL))),
+            mark,
+            words,
+        ])
+    }
+
+    /// `  Subject    ● pharmacy v1   ○ none`, cut to `width` columns.
+    fn subject_line(&self, width: usize) -> Line<'static> {
+        let mut options = Vec::new();
+        let labels = self.subjects.iter().map(|s| s.label.as_str());
+        for (at, label) in labels.chain(["none"]).enumerate() {
+            let chosen = self.subject.unwrap_or(self.subjects.len()) == at;
+            let (radio, style) = if chosen {
+                ("●", self.theme.text_bright)
+            } else {
+                ("○", self.theme.text)
+            };
+            if at > 0 {
+                options.push(Span::raw("   "));
+            }
+            options.push(Span::styled(format!("{radio} {label}"), style));
         }
+        let room = width.saturating_sub(usize::from(CONTENT_COL) + 2);
+        let mut spans = vec![
+            self.marker(Field::Subject),
+            Span::styled("Subject", self.theme.text_secondary),
+            Span::raw("    "),
+        ];
+        spans.extend(truncate(options, room));
+        Line::from(spans)
     }
 
     /// `text` at the content column, in `style`.
@@ -771,10 +1027,23 @@ impl Setup {
         Span::styled(bars, style)
     }
 
-    /// `  Engines    parakeet, live and after the stop`.
+    /// `  Engines    parakeet → qwen 4b`, with `☁` after a decider that
+    /// sends the transcript elsewhere; without engines, the line Setup was
+    /// made with (`parakeet, live and after the stop`).
     fn engines_line(&self, width: usize) -> Line<'static> {
         let room = width.saturating_sub(usize::from(CONTENT_COL) + 2);
-        let shown = truncate(vec![Span::raw(self.engines.clone())], room);
+        let pipeline = self.engines.as_ref().map(|screen| {
+            let engines = &screen.engines;
+            match engines.decider() {
+                Some(d) if d.sends_to.is_some() => {
+                    format!("{} → {} ☁", engines.transcriber.name, d.name)
+                }
+                Some(d) => format!("{} → {}", engines.transcriber.name, d.name),
+                None => engines.transcriber.name.clone(),
+            }
+        });
+        let text = pipeline.unwrap_or_else(|| self.engines_text.clone());
+        let shown = truncate(vec![Span::raw(text)], room);
         let mut spans = vec![
             Span::raw("   "),
             Span::styled("Engines", self.theme.text_secondary),
@@ -811,16 +1080,6 @@ enum Step {
     Back,
     /// To the one after.
     Forward,
-}
-
-impl Field {
-    /// The other field: there are two.
-    const fn other(self) -> Self {
-        match self {
-            Self::Title => Self::Listen,
-            Self::Listen => Self::Title,
-        }
-    }
 }
 
 /// The end of `text` that fits in `room` columns, with `…` before it if the
@@ -870,6 +1129,8 @@ const fn meter_index(source: Source) -> usize {
 fn drawn(text: &str) -> String {
     text.chars().filter(|&c| is_drawn(c)).collect()
 }
+
+mod engines;
 
 #[cfg(test)]
 mod tests;

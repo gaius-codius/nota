@@ -277,3 +277,170 @@ fn a_sources_words_take_at_most_two_rows() {
     let lines = ["one", "two"].map(str::to_owned).to_vec();
     assert_eq!(capped(lines.clone(), 20), lines);
 }
+
+/// One engine for the engines screen, on this machine unless `sends_to`.
+fn engine(name: &str, sends_to: Option<&str>) -> EngineOption {
+    EngineOption {
+        name: name.to_owned(),
+        runs_on: "here".to_owned(),
+        status: EngineStatus::Ready,
+        sends_to: sends_to.map(str::to_owned),
+    }
+}
+
+/// The screen with the pharmacy and chemistry packs offered (pharmacy
+/// chosen), and a local decider (the default) and Claude.
+fn m3_screen() -> Setup {
+    screen()
+        .with_subjects(
+            vec![
+                Subject {
+                    label: "pharmacy v1".to_owned(),
+                    title: "Pharmacy · 9 Oct".to_owned(),
+                },
+                Subject {
+                    label: "chemistry v2".to_owned(),
+                    title: "Chemistry · 9 Oct".to_owned(),
+                },
+            ],
+            Some(0),
+        )
+        .with_engines(Engines {
+            transcriber: engine("parakeet", None),
+            deciders: vec![engine("qwen", None), engine("claude", Some("Claude"))],
+            chosen: 0,
+            default: 0,
+        })
+}
+
+/// `tab` goes round the title, the subject and the sources, and
+/// `shift+tab` back; with no subjects offered, the subject is skipped.
+#[test]
+fn tab_goes_round_the_three_fields() {
+    let mut setup = m3_screen();
+    assert_eq!(setup.field, Field::Listen);
+    press(&mut setup, KeyCode::Tab);
+    assert_eq!(setup.field, Field::Title);
+    press(&mut setup, KeyCode::Tab);
+    assert_eq!(setup.field, Field::Subject);
+    press(&mut setup, KeyCode::Tab);
+    assert_eq!(setup.field, Field::Listen);
+    press(&mut setup, KeyCode::BackTab);
+    assert_eq!(setup.field, Field::Subject);
+    // Without subjects there are two fields, as built in M2.
+    let mut setup = screen();
+    press(&mut setup, KeyCode::Tab);
+    assert_eq!(setup.field, Field::Title);
+    press(&mut setup, KeyCode::Tab);
+    assert_eq!(setup.field, Field::Listen);
+}
+
+/// `←→` on the subject goes through each pack and none, wrapping, and the
+/// title follows the subject: the pack's, or the date and time with none.
+#[test]
+fn the_subject_is_chosen_and_the_title_follows_it() {
+    let mut setup = m3_screen();
+    assert_eq!(setup.chosen().subject, Some(0));
+    assert_eq!(setup.chosen().title, "Pharmacy · 9 Oct");
+    press(&mut setup, KeyCode::BackTab);
+    assert_eq!(setup.field, Field::Subject);
+    press(&mut setup, KeyCode::Right);
+    assert_eq!(setup.chosen().subject, Some(1));
+    assert_eq!(setup.chosen().title, "Chemistry · 9 Oct");
+    press(&mut setup, KeyCode::Right);
+    assert_eq!(setup.chosen().subject, None);
+    assert_eq!(setup.chosen().title, "9 Oct, 14:05");
+    // Past none it wraps to the first pack; back from it is none again.
+    press(&mut setup, KeyCode::Right);
+    assert_eq!(setup.chosen().subject, Some(0));
+    press(&mut setup, KeyCode::Left);
+    assert_eq!(setup.chosen().subject, None);
+}
+
+/// Once the title is typed in, choosing another subject leaves it as
+/// typed: only a title nobody touched follows the subject.
+#[test]
+fn a_typed_title_stays_when_the_subject_changes() {
+    let mut setup = m3_screen();
+    press(&mut setup, KeyCode::Tab);
+    press(&mut setup, KeyCode::Char('!'));
+    assert_eq!(setup.chosen().title, "Pharmacy · 9 Oct!");
+    press(&mut setup, KeyCode::Tab);
+    press(&mut setup, KeyCode::Right);
+    assert_eq!(setup.chosen().subject, Some(1));
+    assert_eq!(setup.chosen().title, "Pharmacy · 9 Oct!");
+}
+
+/// A cleared title starts the recording with the chosen subject's.
+#[test]
+fn a_cleared_title_is_the_subject_s() {
+    let mut setup = m3_screen();
+    press(&mut setup, KeyCode::Tab);
+    for _ in 0.."Pharmacy · 9 Oct".chars().count() {
+        press(&mut setup, KeyCode::Backspace);
+    }
+    assert_eq!(setup.chosen().title, "Pharmacy · 9 Oct");
+}
+
+/// `m` opens the engines screen; `↓` and `space` choose Claude for this
+/// recording, without making it the default; `esc` closes the screen and
+/// leaves Setup open.
+#[test]
+fn the_engines_screen_chooses_the_decider_for_this_recording() {
+    let mut setup = m3_screen();
+    assert_eq!(setup.chosen().decider, Some(0));
+    press(&mut setup, KeyCode::Char('m'));
+    assert!(setup.engines_open);
+    press(&mut setup, KeyCode::Down);
+    assert_eq!(setup.chosen().decider, Some(0), "moving isn't choosing");
+    press(&mut setup, KeyCode::Char(' '));
+    assert_eq!(setup.chosen().decider, Some(1));
+    assert!(!setup.take_new_default());
+    // `esc` closes the engines screen, not Setup.
+    assert_eq!(press(&mut setup, KeyCode::Esc), None);
+    assert!(!setup.engines_open);
+    assert_eq!(press(&mut setup, KeyCode::Esc), Some(SetupAction::Back));
+}
+
+/// `d` chooses the decider under the cursor and makes it the default,
+/// which the app is told once.
+#[test]
+fn d_makes_the_decider_the_default() {
+    let mut setup = m3_screen();
+    press(&mut setup, KeyCode::Char('m'));
+    press(&mut setup, KeyCode::Down);
+    press(&mut setup, KeyCode::Char('d'));
+    assert_eq!(setup.chosen().decider, Some(1));
+    assert!(setup.take_new_default());
+    assert!(!setup.take_new_default(), "told once");
+    let engines = &setup.engines.as_ref().unwrap().engines;
+    assert_eq!((engines.chosen, engines.default), (1, 1));
+}
+
+/// On the title `m` is a letter typed, and without engines `m` opens
+/// nothing.
+#[test]
+fn m_types_on_the_title_and_needs_engines() {
+    let mut setup = m3_screen();
+    press(&mut setup, KeyCode::Tab);
+    press(&mut setup, KeyCode::Char('m'));
+    assert!(!setup.engines_open);
+    assert_eq!(setup.chosen().title, "Pharmacy · 9 Octm");
+    let mut setup = screen();
+    press(&mut setup, KeyCode::Char('m'));
+    assert!(!setup.engines_open);
+    assert_eq!(setup.chosen().decider, None);
+}
+
+/// While the engines screen is open, Ctrl+C still closes nota, and `⏎`
+/// doesn't start a recording.
+#[test]
+fn the_engines_screen_keeps_ctrl_c_and_holds_enter() {
+    let mut setup = m3_screen();
+    press(&mut setup, KeyCode::Char('m'));
+    assert_eq!(press(&mut setup, KeyCode::Enter), None);
+    assert_eq!(
+        setup.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+        Some(SetupAction::Quit)
+    );
+}
