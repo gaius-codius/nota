@@ -13,6 +13,7 @@ use std::path::Path;
 
 #[cfg(unix)]
 use nota_llm::cli::Cli;
+#[cfg(unix)]
 use nota_tui::{EngineOption, EngineStatus, Engines};
 
 use crate::choice::Decider;
@@ -22,9 +23,11 @@ use crate::cleanup::sources::cli_config;
 use crate::settings::{self, Environment, LocalDecider};
 
 /// The local decider's name while the settings name no model.
+#[cfg(unix)]
 const LOCAL: &str = "local model";
 
 /// Where the CLIs run, as the screen says it.
+#[cfg(unix)]
 const CLI_LOGIN: &str = "your CLI login";
 
 /// The engines for Setup: `transcriber` (its name, or `None` with no
@@ -46,6 +49,7 @@ pub(super) fn listed(
 }
 
 /// Where `decider` is listed.
+#[cfg(any(unix, test))]
 pub(super) fn place(decider: Decider) -> usize {
     Decider::ALL
         .iter()
@@ -60,6 +64,7 @@ pub(super) fn at(at: usize) -> Decider {
 
 /// The transcriber's row: parakeet on the CPU, or not set up without its
 /// models.
+#[cfg(unix)]
 fn transcriber_row(name: Option<&str>) -> EngineOption {
     EngineOption {
         name: name.unwrap_or("parakeet").to_owned(),
