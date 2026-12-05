@@ -1078,3 +1078,79 @@ fn a_full_disk_stop_is_shown_stopped_rather_than_processed() {
     ));
     assert!(matches!(recorded(None), Recorded::Back((), back) if back == id));
 }
+
+/// A key pressed with nothing held.
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
+}
+
+/// Acceptance: `⏎` on a session Home lists as ready opens Review, headed
+/// as Home lists it, and Review's `esc` goes back Home; one still
+/// processing opens on Processing instead.
+#[test]
+fn enter_opens_review_and_esc_goes_home() {
+    let tmp = TestDir::new("open-review");
+    let library = library_of_three(&tmp.0);
+    // Session 3's final pass is queued, so it's still processing.
+    stopped_job(&library);
+    let clock = Arc::new(FakeClock::new(SessionTime::ZERO));
+    let wall = Arc::new(AtomicI64::new(day(3)));
+    let mut home = Home::new(
+        listing_of(&library, &clock, &wall).sessions().unwrap(),
+        "parakeet",
+        Theme::no_color(),
+    );
+    let mut terminal = Terminal::new(TestBackend::new(62, 20)).unwrap();
+    terminal.draw(|frame| home.draw(frame)).unwrap();
+    let open = home.handle_key(key(KeyCode::Enter)).unwrap();
+    assert_eq!(
+        from_home(open, home.sessions()),
+        (Next::Home, Some(Open::Processing(SessionId::new(3))))
+    );
+    home.handle_key(key(KeyCode::Down));
+    let open = home.handle_key(key(KeyCode::Enter)).unwrap();
+    let header = ReviewHeader {
+        title: "Turning".into(),
+        date: Some("2 Oct".into()),
+        duration: Some(Duration::from_secs(120)),
+    };
+    assert_eq!(
+        from_home(open, home.sessions()),
+        (
+            Next::Home,
+            Some(Open::Review(SessionId::new(2), header.clone()))
+        )
+    );
+    let mut review = nota_tui::Review::new(header, Theme::no_color());
+    assert_eq!(
+        review.key(key(KeyCode::Esc)),
+        Some(nota_tui::ReviewAction::Home)
+    );
+    // Nothing is opened after it, so Home shows next.
+    assert_eq!(from_review(review::Left::Home), Next::Home);
+    assert_eq!(from_review(review::Left::Quit), Next::Quit);
+}
+
+/// Processing's `⏎` opens the session's Review, headed by its number when
+/// Home doesn't list it yet.
+#[test]
+fn enter_on_processing_opens_review() {
+    let id = SessionId::new(7);
+    assert_eq!(
+        from_processing(ProcessingAction::Review, id, &[]),
+        (
+            Next::Home,
+            Some(Open::Review(
+                id,
+                ReviewHeader {
+                    title: "session 7".into(),
+                    ..ReviewHeader::default()
+                }
+            ))
+        )
+    );
+    assert_eq!(
+        from_processing(ProcessingAction::Home, id, &[]),
+        (Next::Home, None)
+    );
+}

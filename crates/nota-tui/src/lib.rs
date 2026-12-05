@@ -17,10 +17,15 @@
 //!   notes, and `j`/`k` move through them.
 //!
 //! - [`Processing`]: the final processing steps and their engines, a
-//!   progress band, and the heard transcript available while work runs.
+//!   progress band, and the heard transcript available while work runs;
+//!   `⏎` opens the session's Review.
 //! - [`Review`] (the `ReviewM3` and `ReviewTermsM3` mockups): a session's
 //!   text with its fixes and "to check" cards, and the Terms tab listing
-//!   every correction. [`run_review`] runs it until it asks for something
+//!   every correction. `[`/`]` move over the fixes and words, `u` undoes a
+//!   fix, a word's card is answered with `⏎` or a typed word (`e`), and
+//!   `space` plays its moment. From 100 columns a summary panel beside it
+//!   lists the notes.
+//!   [`run_review`] runs it until it asks for something
 //!   ([`ReviewAction`]).
 //!
 //! All draw in the [`Theme`] [`Theme::load`] reads from the Omarchy theme,
