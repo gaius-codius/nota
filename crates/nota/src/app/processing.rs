@@ -8,11 +8,12 @@ use nota_recorder::fs::StdFs;
 use nota_recorder::segment::needs_salvage;
 use nota_recorder::session::SessionDir;
 use nota_store::{
-    ChunkKey, FinalLine, Job, JobKind, JobState, RevisionNumber, SessionState, StoreError,
+    ChunkKey, FinalLine, Job, JobKind, JobState, Outcome, RevisionNumber, SessionState, StoreError,
     TrackKind, Wait,
 };
 use nota_tui::{
-    Processing, ProcessingAction, ProcessingFailure, ProcessingJob, ProcessingState, ProcessingWait,
+    FixCounts, Processing, ProcessingAction, ProcessingFailure, ProcessingJob, ProcessingState,
+    ProcessingWait,
 };
 use std::collections::BTreeSet;
 use std::io;
@@ -156,6 +157,9 @@ impl Data<'_> {
                 Err(StoreError::NoRevision(..)) => Vec::new(),
                 Err(e) => return Err(e),
             };
+            let not_boosted = db
+                .hotword_left_out(self.id)?
+                .map_or(0, |left_out| left_out.terms().len());
             let heard = db
                 .utterances(self.id)?
                 .into_iter()
@@ -169,7 +173,7 @@ impl Data<'_> {
                     session.state,
                     db.session_jobs(self.id)?,
                     &final_text,
-                    &CleanUpView::of(db.proposals(self.id)),
+                    &CleanUpView::of(db.proposals(self.id), not_boosted),
                 ),
                 transcript: transcript(heard, &final_text, &db.tracks(self.id)?),
             })
@@ -204,6 +208,7 @@ impl Data<'_> {
             engine: "nota".into(),
             state: self.saved(state),
             note: None,
+            counts: None,
         }];
         let engine = final_text
             .first()
@@ -221,7 +226,10 @@ impl Data<'_> {
                 let missing = missing_note(&job.state, hotword.as_ref());
                 let notes: Vec<String> = missing.into_iter().chain(clean_up.note.clone()).collect();
                 let note = (!notes.is_empty()).then(|| notes.join("; "));
-                step(job, &clean_up.decider, note)
+                ProcessingJob {
+                    counts: Some(clean_up.counts),
+                    ..step(job, &clean_up.decider, note)
+                }
             }
         }));
         steps
@@ -236,11 +244,14 @@ struct CleanUpView {
     decider: String,
     /// How many chunks clean-up gave up on, in words, if any.
     note: Option<String>,
+    /// The fixes and cards so far, and the terms not boosted.
+    counts: FixCounts,
 }
 
 impl CleanUpView {
-    /// The view of the session's `proposals`.
-    fn of(proposals: Result<Vec<nota_store::Proposal>, StoreError>) -> Self {
+    /// The view of the session's `proposals`, with `not_boosted` of its
+    /// terms left unboosted by the hotword pass.
+    fn of(proposals: Result<Vec<nota_store::Proposal>, StoreError>, not_boosted: usize) -> Self {
         let proposals = proposals.unwrap_or_default();
         let decider = proposals.first().map_or_else(
             || "decider".to_owned(),
@@ -256,9 +267,25 @@ impl CleanUpView {
             .filter(|p| p.decided.gave_up())
             .map(|p| p.proposed.chunk)
             .collect();
+        // A fix counts from when its chunk is committed, before the run's
+        // end writes its revision; a card only once the run's end places
+        // it, and until the user reviews it.
+        let fixed = proposals
+            .iter()
+            .filter(|p| matches!(p.outcome, Outcome::Applied(_)))
+            .count();
+        let to_check = proposals
+            .iter()
+            .filter(|p| p.outcome == Outcome::Card && !p.reviewed())
+            .count();
         Self {
             decider,
             note: given_up_note(given_up.len()),
+            counts: FixCounts {
+                fixed,
+                to_check,
+                not_boosted,
+            },
         }
     }
 }
@@ -341,24 +368,35 @@ fn track_name(id: nota_core::TrackId, tracks: &[nota_store::Track]) -> String {
     )
 }
 
+/// What a job of `kind` waiting for `wait` waits for, as Processing says
+/// it, with the reason the last engine failed for, if one did. Clean-up's
+/// engine is its decider, so it never waits for a speech engine.
+fn wait_reason(kind: JobKind, wait: Option<Wait>, failed: Option<String>) -> ProcessingWait {
+    let decider = kind == JobKind::CleanUp;
+    match (wait, failed) {
+        (_, Some(reason)) if decider => ProcessingWait::DeciderDown(reason),
+        (_, Some(reason)) => ProcessingWait::EngineDown(reason),
+        (Some(Wait::Engine), None) if decider => ProcessingWait::WorkingDecider,
+        (Some(Wait::Engine), None) => ProcessingWait::Engine,
+        (Some(Wait::Audio), None) => ProcessingWait::Audio,
+        (Some(Wait::Space), None) => ProcessingWait::Space,
+        (Some(Wait::Decider), None) => ProcessingWait::Decider,
+        (Some(Wait::FinalText), None) => ProcessingWait::FinalText,
+        (Some(Wait::HotwordText), None) => ProcessingWait::HotwordText,
+        (None, None) => ProcessingWait::Queued,
+    }
+}
+
 /// A stored job as one Processing step, by `engine`, with `note` under it.
 fn step(job: Job, engine: &str, note: Option<String>) -> ProcessingJob {
     let progress = progress(job.progress);
     let state = match job.state {
         JobState::Waiting(wait) => ProcessingState::Waiting {
-            reason: match wait {
-                Some(Wait::Engine) => ProcessingWait::Engine,
-                Some(Wait::Audio) => ProcessingWait::Audio,
-                Some(Wait::Space) => ProcessingWait::Space,
-                Some(Wait::Decider) => ProcessingWait::Decider,
-                Some(Wait::FinalText) => ProcessingWait::FinalText,
-                Some(Wait::HotwordText) => ProcessingWait::HotwordText,
-                None => ProcessingWait::Queued,
-            },
+            reason: wait_reason(job.kind, wait, None),
             progress,
         },
         JobState::EngineDown(reason) => ProcessingState::Waiting {
-            reason: ProcessingWait::EngineDown(reason),
+            reason: wait_reason(job.kind, Some(Wait::Engine), Some(reason)),
             progress,
         },
         JobState::Running => ProcessingState::Running { progress },
@@ -379,6 +417,7 @@ fn step(job: Job, engine: &str, note: Option<String>) -> ProcessingJob {
         engine: engine.into(),
         state,
         note,
+        counts: None,
     }
 }
 
@@ -850,6 +889,191 @@ mod tests {
                  1 chunk left unfixed: the decider kept failing on it"
             )
         );
+    }
+
+    /// The Summary page as drawn from `fixture`'s session, 100 columns
+    /// wide so no step's row is cut.
+    fn drawn(fixture: &Fixture) -> String {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let mut page = Processing::new("Joinery".into(), "parakeet".into(), Theme::no_color());
+        page.set_jobs(fixture.read().jobs);
+        let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+        terminal.draw(|frame| page.draw(frame)).unwrap();
+        terminal.backend().to_string()
+    }
+
+    /// Acceptance (#282): a clean-up taken back after nota died, while
+    /// its decider's failure was kept, says it waits for the decider, with
+    /// the reason, and never for a speech engine.
+    #[test]
+    fn a_clean_up_taken_back_after_its_decider_failed_waits_for_the_decider() {
+        let fixture =
+            Fixture::new("a_clean_up_taken_back_after_its_decider_failed_waits_for_the_decider");
+        fixture.finish();
+        let db = fixture.library.db();
+        let jobs = db.with(|db| db.session_jobs(fixture.id)).unwrap();
+        let id = jobs
+            .into_iter()
+            .find(|j| j.kind == JobKind::CleanUp)
+            .unwrap()
+            .id;
+        // The decider failed, the run was tried again, and nota died
+        // during that try: the job is taken back keeping the reason.
+        db.with(|db| {
+            db.start_job(id)?;
+            db.end_job(id, &JobEnd::EngineDown("the decider is offline".into()))?;
+            db.start_job(id)?;
+            db.recover_jobs(3)
+        })
+        .unwrap();
+        let page = drawn(&fixture);
+        assert!(page.contains("waiting for the decider"), "{page}");
+        assert!(page.contains("last try: the decider is offline"), "{page}");
+        assert!(!page.contains("speech engine"), "{page}");
+        assert!(!page.contains("engine failed"), "{page}");
+    }
+
+    /// A clean-up marked as waiting for an engine waits for its decider;
+    /// the final pass, marked the same, still waits for a speech engine.
+    #[test]
+    fn only_clean_up_waits_for_a_decider_when_it_lacks_an_engine() {
+        let fixture = Fixture::new("only_clean_up_waits_for_a_decider_when_it_lacks_an_engine");
+        fixture.finish();
+        for kind in [JobKind::FinalPass, JobKind::CleanUp] {
+            end(&fixture, kind, &JobEnd::Waiting(Some(Wait::Engine)));
+        }
+        let jobs = fixture.read().jobs;
+        let reason = |step: &ProcessingJob| match &step.state {
+            ProcessingState::Waiting { reason, .. } => Some(reason.clone()),
+            _ => None,
+        };
+        assert_eq!(reason(&jobs[1]), Some(ProcessingWait::Engine));
+        assert_eq!(reason(&jobs[3]), Some(ProcessingWait::WorkingDecider));
+    }
+
+    /// A clean-up whose decider failed waits for it with the reason; a
+    /// final pass whose engine failed still waits for the engine.
+    #[test]
+    fn a_failed_decider_is_a_decider_wait_and_a_failed_engine_is_not() {
+        let fixture = Fixture::new("a_failed_decider_is_a_decider_wait_and_a_failed_engine_is_not");
+        fixture.finish();
+        for kind in [JobKind::FinalPass, JobKind::CleanUp] {
+            end(&fixture, kind, &JobEnd::EngineDown("down".into()));
+        }
+        let jobs = fixture.read().jobs;
+        let down = |reason: ProcessingWait| ProcessingState::Waiting {
+            reason,
+            progress: 0,
+        };
+        assert_eq!(
+            jobs[1].state,
+            down(ProcessingWait::EngineDown("down".into()))
+        );
+        assert_eq!(
+            jobs[3].state,
+            down(ProcessingWait::DeciderDown("down".into()))
+        );
+    }
+
+    /// Acceptance (#282): the clean-up step counts the fixes applied so
+    /// far, before the run's end writes them, and the cards placed that
+    /// the user hasn't reviewed; the other steps have no counts.
+    #[test]
+    fn the_clean_up_step_counts_its_fixes_and_cards_so_far() {
+        let fixture = Fixture::new("the_clean_up_step_counts_its_fixes_and_cards_so_far");
+        fixture.finish();
+        let range = |a, b| SampleRange::new(SampleIndex::new(a), SampleIndex::new(b)).unwrap();
+        // One chunk of four words, a candidate on each.
+        let mut line = text(TrackId::new(0), SampleIndex::ZERO, "dose dose dose dose");
+        line.words = (0..4)
+            .map(|n| nota_store::FinalWord {
+                text: "dose".into(),
+                range: range(n * 25, n * 25 + 25),
+                log_prob: None,
+            })
+            .collect();
+        let db = fixture.library.db();
+        db.with(|db| {
+            db.add_final_text(fixture.id, TrackId::new(0), SampleIndex::new(100), &[line])
+        })
+        .unwrap();
+        let refused = || nota_store::Decided::Refused {
+            yes: None,
+            rule: nota_store::Refusal::Dissimilar,
+            similarity: Some(0.5),
+        };
+        let applied = nota_store::Decided::Applied {
+            yes: None,
+            similarity: 0.9,
+        };
+        db.with(|db| {
+            db.add_proposals(
+                fixture.id,
+                &[
+                    proposal_at(0, 0, applied),
+                    proposal_at(0, 1, refused()),
+                    proposal_at(0, 2, refused()),
+                    proposal_at(0, 3, refused()),
+                ],
+            )
+        })
+        .unwrap();
+        let counts = |fixture: &Fixture| fixture.read().jobs[3].counts;
+        let so_far = |fixed, to_check| {
+            Some(FixCounts {
+                fixed,
+                to_check,
+                not_boosted: 0,
+            })
+        };
+        // Mid-run: the fix is applied, the refused yeses not yet ranked.
+        assert_eq!(counts(&fixture), so_far(1, 0));
+        let ids: Vec<_> = db
+            .with(|db| db.proposals(fixture.id))
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        // The run's end places two cards and leaves one over the cap; the
+        // user then reviews one of the cards.
+        db.with(|db| {
+            db.place_proposals(
+                fixture.id,
+                &nota_store::Placing {
+                    cards: vec![ids[1], ids[2]],
+                    over_cap: vec![ids[3]],
+                    ..nota_store::Placing::default()
+                },
+            )?;
+            db.review_proposal(ids[1], nota_store::Reviewed::Rejected)
+        })
+        .unwrap();
+        assert_eq!(counts(&fixture), so_far(1, 1));
+        assert!(fixture.read().jobs[..3].iter().all(|j| j.counts.is_none()));
+    }
+
+    /// Acceptance (#282): the clean-up step carries how many of the
+    /// session's terms the hotword pass couldn't boost, none before the
+    /// pass has said.
+    #[test]
+    fn the_clean_up_step_counts_the_terms_not_boosted() {
+        let fixture = Fixture::new("the_clean_up_step_counts_the_terms_not_boosted");
+        fixture.finish();
+        let not_boosted = |fixture: &Fixture| fixture.read().jobs[3].counts.map(|c| c.not_boosted);
+        assert_eq!(not_boosted(&fixture), Some(0));
+        // Two of the five terms given couldn't be boosted.
+        let left_out = nota_store::hotword_text::LeftOut::new(
+            5,
+            vec!["ad hoc/term".into(), "unsplittable".into()],
+        )
+        .unwrap();
+        fixture
+            .library
+            .db()
+            .with(|db| db.set_hotword_left_out(fixture.id, &left_out))
+            .unwrap();
+        assert_eq!(not_boosted(&fixture), Some(2));
     }
 
     /// Final rows do not replace the chronological heard text.

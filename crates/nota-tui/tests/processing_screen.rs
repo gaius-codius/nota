@@ -2,7 +2,7 @@
 #![cfg(test)]
 
 use nota_tui::{
-    Processing, ProcessingAction, ProcessingFailure, ProcessingJob, ProcessingState,
+    FixCounts, Processing, ProcessingAction, ProcessingFailure, ProcessingJob, ProcessingState,
     ProcessingWait, Theme,
 };
 use ratatui::Terminal;
@@ -32,6 +32,7 @@ fn job(name: &str, state: ProcessingState) -> ProcessingJob {
         engine: "parakeet".into(),
         state,
         note: None,
+        counts: None,
     }
 }
 
@@ -137,6 +138,135 @@ fn processing_done_with_a_note() {
         fixing,
     ]);
     insta::assert_snapshot!(draw(&mut screen, 62, 20));
+}
+
+/// Term clean-up's step, by `decider`, in `state`, with `counts` so far.
+fn fixing(state: ProcessingState, counts: FixCounts) -> ProcessingJob {
+    ProcessingJob {
+        name: "Fixing terms".into(),
+        engine: "llama-server · qwen".into(),
+        state,
+        note: None,
+        counts: Some(counts),
+    }
+}
+
+/// Six fixes, one card and three terms the hotword pass couldn't boost.
+const COUNTS: FixCounts = FixCounts {
+    fixed: 6,
+    to_check: 1,
+    not_boosted: 3,
+};
+
+/// Clean-up running shows its fixes and cards so far under its step, and
+/// the terms not boosted under them.
+#[test]
+fn processing_fixing_terms() {
+    let mut screen = screen();
+    // Partway through, as the counts are read between chunks.
+    screen.set_jobs(vec![
+        job("Recording saved", ProcessingState::Done),
+        job("Final transcript", ProcessingState::Done),
+        fixing(ProcessingState::Running { progress: 40 }, COUNTS),
+    ]);
+    insta::assert_snapshot!(draw(&mut screen, 62, 20));
+}
+
+/// Clean-up waiting for its decider says so with the reason, in place of
+/// its counts, and keeps the terms not boosted.
+#[test]
+fn processing_waiting_for_the_decider() {
+    let mut screen = screen();
+    // The decider failed partway, so the wait keeps the progress made.
+    screen.set_jobs(vec![
+        job("Recording saved", ProcessingState::Done),
+        job("Final transcript", ProcessingState::Done),
+        fixing(
+            ProcessingState::Waiting {
+                reason: ProcessingWait::DeciderDown(
+                    "the decider is unavailable: connection refused".into(),
+                ),
+                progress: 40,
+            },
+            COUNTS,
+        ),
+    ]);
+    insta::assert_snapshot!(draw(&mut screen, 62, 20));
+}
+
+/// A decider wait with no reason says it waits for the decider, keeps
+/// its progress and leaves the session processing.
+#[test]
+fn waiting_for_a_working_decider_says_so() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // Nothing failed yet: no reason to show.
+    screen.set_jobs(vec![fixing(
+        ProcessingState::Waiting {
+            reason: ProcessingWait::WorkingDecider,
+            progress: 40,
+        },
+        FixCounts::default(),
+    )]);
+    let output = draw(&mut screen, 100, 20);
+    assert!(
+        output.contains("○  Fixing terms · llama-server · qwen · 40%"),
+        "{output}"
+    );
+    assert!(output.contains("     waiting for the decider"), "{output}");
+    assert!(output.contains("◐ processing"), "{output}");
+    assert!(!output.contains("last try"), "{output}");
+    assert!(!output.contains("fixed"), "{output}");
+}
+
+/// The terms-not-boosted line is left out when every term was boosted.
+#[test]
+fn no_terms_not_boosted_leaves_out_their_line() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // Done, so the counts line shows and only the boost line can be missing.
+    let counts = FixCounts {
+        not_boosted: 0,
+        ..COUNTS
+    };
+    screen.set_jobs(vec![fixing(ProcessingState::Done, counts)]);
+    let output = draw(&mut screen, 62, 20);
+    assert!(output.contains("     6 fixed · 1 to check"), "{output}");
+    assert!(!output.contains("boosted"), "{output}");
+}
+
+/// One term not boosted is a term, not terms.
+#[test]
+fn one_term_not_boosted_is_singular() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // A count of one is where the plural would read wrong.
+    let counts = FixCounts {
+        not_boosted: 1,
+        ..COUNTS
+    };
+    screen.set_jobs(vec![fixing(ProcessingState::Done, counts)]);
+    let output = draw(&mut screen, 62, 20);
+    assert!(output.contains("     1 term not boosted "), "{output}");
+}
+
+/// A retry after the decider failed shows the reason in place of the
+/// counts.
+#[test]
+fn a_retry_replaces_the_counts() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // The run is underway again, but the decider hasn't answered yet.
+    screen.set_jobs(vec![fixing(
+        ProcessingState::Retrying {
+            progress: 40,
+            reason: "the decider is unavailable".into(),
+        },
+        COUNTS,
+    )]);
+    let output = draw(&mut screen, 62, 20);
+    assert!(
+        output.contains("last try: the decider is unavailable"),
+        "{output}"
+    );
+    assert!(!output.contains("fixed"), "{output}");
+    assert!(output.contains("3 terms not boosted"), "{output}");
 }
 
 /// A reason longer than three lines is cut so the steps stay in view.
