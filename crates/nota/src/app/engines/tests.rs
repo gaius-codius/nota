@@ -1,19 +1,18 @@
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use super::*;
 
 /// An environment whose settings file isn't there, with `path` as
-/// `PATH`.
+/// `PATH`, and a runtime folder for the CLIs to run in.
 fn env(path: Option<&Path>) -> Environment {
     Environment {
         settings: Some(PathBuf::from("/nonexistent/nota/settings.toml")),
         home: None,
-        runtime_dir: None,
+        runtime_dir: Some(PathBuf::from("/nonexistent/run")),
         path: path.map(|p| p.as_os_str().to_owned()),
-        exe: Err(Arc::new(std::io::Error::other("no nota in a test"))),
+        exe: Ok(PathBuf::from("/usr/bin/nota")),
     }
 }
 
@@ -33,8 +32,9 @@ fn a_model_is_named_without_its_quantisation() {
 }
 
 /// With no settings the local decider is `not set up`; a CLI that isn't
-/// on `PATH` says so, and one that is shows `☁ cloud`. Every CLI sends the
-/// transcript to its company.
+/// on `PATH` says so, and one that is shows `☁ cloud`, unless clean-up has
+/// no runtime folder to run it in. Every CLI sends the transcript to its
+/// company.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -58,7 +58,7 @@ fn each_decider_shows_where_it_runs_and_its_status() {
     );
     assert_eq!(
         claude.status,
-        EngineStatus::Problem("claude isn't in any PATH folder".to_owned())
+        EngineStatus::Problem("claude can't be used: claude isn't in any PATH folder".to_owned())
     );
     assert_eq!(claude.sends_to.as_deref(), Some("Claude"));
     assert_eq!(codex.sends_to.as_deref(), Some("Codex"));
@@ -69,9 +69,17 @@ fn each_decider_shows_where_it_runs_and_its_status() {
     std::fs::write(&program, "#!/bin/sh\n").unwrap();
     std::fs::set_permissions(&program, Permissions::from_mode(0o755)).unwrap();
     let found = listed(None, &env(Some(&dir)), Decider::Local, Decider::Local);
+    let mut no_runtime = env(Some(&dir));
+    no_runtime.runtime_dir = None;
+    let unrunnable = listed(None, &no_runtime, Decider::Local, Decider::Local);
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(found.deciders[1].status, EngineStatus::Cloud);
     assert_eq!(found.transcriber.status, EngineStatus::NotSetUp);
+    // Without a runtime folder clean-up can't run it, and Setup says so.
+    assert_eq!(
+        unrunnable.deciders[1].status,
+        EngineStatus::Problem("no folder to run claude in: set XDG_RUNTIME_DIR".to_owned())
+    );
 }
 
 /// A decider's place in the list and the decider at a place agree, and a

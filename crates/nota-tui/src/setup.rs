@@ -348,13 +348,15 @@ impl Setup {
         self
     }
 
-    /// Whether `d` on the engines screen made the chosen decider the
-    /// default since this was last asked: the app keeps it for later
-    /// recordings. Asking clears it.
-    pub const fn take_new_default(&mut self) -> bool {
+    /// The decider `d` on the engines screen last made the default, by
+    /// its place in [`Engines::deciders`], if it did since this was last
+    /// asked: the app keeps it for later recordings. It's the one `d` was
+    /// pressed on, even if another was chosen for this recording after.
+    /// Asking clears it.
+    pub const fn take_new_default(&mut self) -> Option<usize> {
         match &mut self.engines {
             Some(engines) => engines.take_made_default(),
-            None => false,
+            None => None,
         }
     }
 
@@ -844,7 +846,10 @@ impl Setup {
         let (mark, words) = match sends_to {
             Some(to) => (
                 Span::styled("☁ ", self.theme.gold),
-                Span::styled(format!("the transcript is sent to {to}"), self.theme.gold),
+                Span::styled(
+                    format!("the transcript and its terms go to {to}"),
+                    self.theme.gold,
+                ),
             ),
             None => (
                 Span::styled("✓ ", self.theme.green),
@@ -863,27 +868,35 @@ impl Setup {
 
     /// `  Subject    ● pharmacy v1   ○ none`, cut to `width` columns.
     fn subject_line(&self, width: usize) -> Line<'static> {
-        let mut options = Vec::new();
+        let chosen = self.subject.unwrap_or(self.subjects.len());
         let labels = self.subjects.iter().map(|s| s.label.as_str());
-        for (at, label) in labels.chain(["none"]).enumerate() {
-            let chosen = self.subject.unwrap_or(self.subjects.len()) == at;
-            let (radio, style) = if chosen {
-                ("●", self.theme.text_bright)
-            } else {
-                ("○", self.theme.text)
-            };
-            if at > 0 {
-                options.push(Span::raw("   "));
-            }
-            options.push(Span::styled(format!("{radio} {label}"), style));
-        }
+        let options: Vec<Span<'static>> = labels
+            .chain(["none"])
+            .enumerate()
+            .map(|(at, label)| {
+                let (radio, style) = if at == chosen {
+                    ("●", self.theme.text_bright)
+                } else {
+                    ("○", self.theme.text)
+                };
+                Span::styled(format!("{radio} {label}"), style)
+            })
+            .collect();
         let room = width.saturating_sub(usize::from(CONTENT_COL) + 2);
         let mut spans = vec![
             self.marker(Field::Subject),
             Span::styled("Subject", self.theme.text_secondary),
             Span::raw("    "),
         ];
-        spans.extend(truncate(options, room));
+        let first = first_shown(&options, chosen, room);
+        let mut shown = Vec::new();
+        for (at, option) in options.into_iter().enumerate().skip(first) {
+            if at > first {
+                shown.push(Span::raw(OPTION_GAP));
+            }
+            shown.push(option);
+        }
+        spans.extend(truncate(shown, room));
         Line::from(spans)
     }
 
@@ -1016,18 +1029,21 @@ impl Setup {
     }
 
     /// `  Engines    parakeet → qwen 4b`, with `☁` after a decider that
-    /// sends the transcript elsewhere; without engines, the line Setup was
+    /// sends the transcript elsewhere, and `no live text` in place of a
+    /// transcriber that isn't set up; without engines, the line Setup was
     /// made with (`parakeet, live and after the stop`).
     fn engines_line(&self, width: usize) -> Line<'static> {
         let room = width.saturating_sub(usize::from(CONTENT_COL) + 2);
         let pipeline = self.engines.as_ref().map(|screen| {
             let engines = &screen.engines;
+            let transcriber = match engines.transcriber.status {
+                EngineStatus::NotSetUp => "no live text",
+                _ => engines.transcriber.name.as_str(),
+            };
             match engines.decider() {
-                Some(d) if d.sends_to.is_some() => {
-                    format!("{} → {} ☁", engines.transcriber.name, d.name)
-                }
-                Some(d) => format!("{} → {}", engines.transcriber.name, d.name),
-                None => engines.transcriber.name.clone(),
+                Some(d) if d.sends_to.is_some() => format!("{transcriber} → {} ☁", d.name),
+                Some(d) => format!("{transcriber} → {}", d.name),
+                None => transcriber.to_owned(),
             }
         });
         let text = pipeline.unwrap_or_else(|| self.engines_text.clone());
@@ -1119,6 +1135,27 @@ fn drawn(text: &str) -> String {
 }
 
 mod engines;
+
+/// The space between two of a row's options.
+const OPTION_GAP: &str = "   ";
+
+/// The first of `options` a row `room` wide shows: the first of all if
+/// the chosen one (at `chosen`) fits after it, else the earliest that
+/// leaves the chosen one whole, so the choice is never cut off the row.
+fn first_shown(options: &[Span<'_>], chosen: usize, room: usize) -> usize {
+    let gap = OPTION_GAP.chars().count();
+    let mut used = options.get(chosen).map_or(0, Span::width);
+    let mut first = chosen.min(options.len().saturating_sub(1));
+    while let Some(before) = first.checked_sub(1).and_then(|at| options.get(at)) {
+        let wider = used + gap + before.width();
+        if wider > room {
+            break;
+        }
+        used = wider;
+        first -= 1;
+    }
+    first
+}
 
 #[cfg(test)]
 mod tests;

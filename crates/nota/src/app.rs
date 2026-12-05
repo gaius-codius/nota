@@ -45,7 +45,7 @@ use nota_tui::{Action, Event, Home, InputThread, Recording, RunError, Session, S
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 
-use crate::choice::SessionChoice;
+use crate::choice::{Decider, SessionChoice};
 use crate::cleanup::sources::Installed;
 use crate::cleanup::{CleanUp, Sources as _};
 use crate::final_pass::Jobs;
@@ -104,7 +104,7 @@ fn run_app(args: &RecordArgs, said: &mut Vec<String>) -> Result<(), BoxError> {
     let clock: Arc<dyn Clock> =
         Arc::new(SystemClock::start().map_err(|_| "the system clock can't be read")?);
     let theme = Theme::load();
-    let engines = engines(args);
+    let engines = engines(args, setup::last_decider(&args.data, None));
     let processing_engine = processing_engine(args);
     // Set while this nota records: no job runs then.
     let here = Arc::new(AtomicBool::new(false));
@@ -123,7 +123,7 @@ fn run_app(args: &RecordArgs, said: &mut Vec<String>) -> Result<(), BoxError> {
         listed_at: None,
         said: None,
     };
-    let mut home = Home::new(listing.sessions()?, engines, theme);
+    let mut home = Home::new(listing.sessions()?, &engines, theme);
     home.set_notice(notice.take());
     Pages {
         listing,
@@ -196,9 +196,12 @@ impl Pages<'_> {
                         said.extend(note.map(|note| format!("nota: {note}")));
                         let choice = chosen.choice();
                         self.chosen = Some(*chosen);
+                        self.show_decider(args);
                         (setup, choice)
                     }
-                    setup::Done::Back => {
+                    setup::Done::Back(note) => {
+                        said.extend(note.map(|note| format!("nota: {note}")));
+                        self.show_decider(args);
                         screen = Some(current);
                         continue;
                     }
@@ -220,6 +223,13 @@ impl Pages<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Names on Home's border the decider `R` would ask, as Setup last
+    /// left it.
+    fn show_decider(&mut self, args: &RecordArgs) {
+        let decider = setup::last_decider(&args.data, self.chosen.as_ref());
+        self.home.set_engines(&engines(args, decider));
     }
 
     /// What `R` records with: the last settings, or a first recording's
@@ -630,12 +640,18 @@ fn installed_packs(args: &RecordArgs, clock: &Arc<dyn Clock>, said: &mut Vec<Str
         })
 }
 
-/// The engines named on Home's bottom border.
-const fn engines(args: &RecordArgs) -> &'static str {
-    if args.models.is_some() {
+/// The engines named on Home's bottom border: the transcriber, and the
+/// decider `R` would ask when it sends the transcript off the machine
+/// (`parakeet → claude ☁`), so `R` never sends it unmarked.
+fn engines(args: &RecordArgs, decider: Decider) -> String {
+    let transcriber = if args.models.is_some() {
         "parakeet"
     } else {
         "no live text"
+    };
+    match decider {
+        Decider::Local => transcriber.to_owned(),
+        Decider::Claude | Decider::Codex => format!("{transcriber} → {} ☁", decider.as_str()),
     }
 }
 

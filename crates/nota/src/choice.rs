@@ -147,6 +147,22 @@ pub(crate) fn write<F: Fs>(fs: &F, dir: &Path, choice: &SessionChoice) -> io::Re
     fs.sync_dir(dir)
 }
 
+/// Removes the choice kept in `dir`, a session's directory, on `fs`, if
+/// there is one, and syncs the directory: after a [`write()`] that failed
+/// past its rename, so the session reads as having kept none.
+///
+/// # Errors
+///
+/// If the file is there and can't be removed, or the directory can't be
+/// synced.
+pub(crate) fn clear<F: Fs>(fs: &F, dir: &Path) -> io::Result<()> {
+    match fs.remove(&dir.join(FILE)) {
+        Ok(()) => fs.sync_dir(dir),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
 /// The choice kept in `dir`, a session's directory, on `fs`; `Ok(None)` if
 /// there's no file.
 ///

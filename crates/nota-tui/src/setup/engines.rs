@@ -96,9 +96,9 @@ pub(super) struct EnginesScreen {
     cursor: usize,
     /// Whether it's showing, over Setup.
     open: bool,
-    /// Whether `d` made the chosen decider the default since the app last
-    /// asked.
-    made_default: bool,
+    /// The decider `d` last made the default, by its place, if it did
+    /// since the app last asked.
+    made_default: Option<usize>,
 }
 
 impl EnginesScreen {
@@ -115,7 +115,7 @@ impl EnginesScreen {
             cursor: engines.chosen,
             engines,
             open: false,
-            made_default: false,
+            made_default: None,
         }
     }
 
@@ -130,12 +130,11 @@ impl EnginesScreen {
         self.open
     }
 
-    /// Whether `d` made the chosen decider the default since this was last
-    /// asked. Asking clears it.
-    pub(super) const fn take_made_default(&mut self) -> bool {
-        let made = self.made_default;
-        self.made_default = false;
-        made
+    /// The decider `d` last made the default, by its place, if it did
+    /// since this was last asked: the one `d` was pressed on, whatever was
+    /// chosen after. Asking clears it.
+    pub(super) const fn take_made_default(&mut self) -> Option<usize> {
+        self.made_default.take()
     }
 
     /// Handles `code`: `↑↓` (or `k` `j`) moves between the deciders,
@@ -152,7 +151,7 @@ impl EnginesScreen {
             KeyCode::Char('d') if self.cursor < count => {
                 self.engines.chosen = self.cursor;
                 self.engines.default = self.cursor;
-                self.made_default = true;
+                self.made_default = Some(self.cursor);
             }
             KeyCode::Esc => self.open = false,
             _ => {}

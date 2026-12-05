@@ -1,7 +1,7 @@
 //! Starting a recording: the terminal, the session, the tracks and the
 //! threads that record them.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
@@ -141,7 +141,12 @@ pub(super) fn start<B: CaptureBackend>(
     let (mut started, screening) =
         start_with_notes(args, setup, backend, clock, logind, handed, &mut notes)
             .map_err(|error| startup_failure(error, notes))?;
-    keep_choice(&mut started.outcome, args.choice.as_ref());
+    let kept = keep_choice(
+        started.lock.session().fs(),
+        &started.outcome.session,
+        args.choice.as_ref(),
+    );
+    started.outcome.notes.extend(kept);
     Ok((started, screening))
 }
 
@@ -643,21 +648,27 @@ fn keep_started<S>(
     }
 }
 
-/// Keeps `choice`, what Setup chose beyond the audio, in `outcome`'s
-/// session directory for its clean-up. It's kept once the streams have
-/// started, so a start that fails has nothing more to remove; a session a
-/// crash ends before then uses no packs and the local decider. A failure
-/// is a note on `outcome`: the recording goes on without it.
-fn keep_choice(outcome: &mut Outcome, choice: Option<&SessionChoice>) {
-    let Some(choice) = choice else {
-        return;
-    };
-    if let Err(error) = choice::write(&StdFs, &outcome.session, choice) {
-        outcome.notes.push(format!(
+/// Keeps `choice`, what Setup chose beyond the audio, in the session
+/// directory `dir` on `fs` (the recording's watched filesystem) for its
+/// clean-up. It's kept once the streams have started, so a start that
+/// fails has nothing more to remove; a session a crash ends before then
+/// uses no packs and the local decider. A failure is the note returned,
+/// which says what clean-up will use: the recording goes on without it.
+fn keep_choice<F: Fs>(fs: &F, dir: &Path, choice: Option<&SessionChoice>) -> Option<String> {
+    let error = choice::write(fs, dir, choice?).err()?;
+    // A write that failed after its rename may have left the choice in
+    // place: cleared, so the note says what clean-up will do.
+    Some(match choice::clear(fs, dir) {
+        Ok(()) => format!(
             "the session's subject and engine weren't kept, so it uses no \
              pack and the local decider: {error}"
-        ));
-    }
+        ),
+        Err(cleared) => format!(
+            "the session's subject and engine may not have been kept, so it \
+             may use no pack and the local decider: {error}; clearing it \
+             failed too: {cleared}"
+        ),
+    })
 }
 
 /// A failed start, with the recovery notes it collected first.
@@ -884,7 +895,7 @@ impl Reporting {
 /// where [`Reporting`] says.
 fn watch_disk(
     args: &RecordArgs,
-    audio: &std::path::Path,
+    audio: &Path,
     tracks: usize,
     watch: &Arc<DiskWatch<StdFs>>,
     reports: Reporting,
@@ -1128,8 +1139,8 @@ fn saving(
 
 /// Starts the engine, with its events passed to the live thread.
 fn start_engine(
-    parakeet: &std::path::Path,
-    vad: &std::path::Path,
+    parakeet: &Path,
+    vad: &Path,
     clock: &Arc<dyn Clock>,
     live: &Sender<LiveInput>,
 ) -> Result<EngineSupervisor, BoxError> {
@@ -2048,7 +2059,7 @@ mod salvage_note_tests {
         );
     }
     /// Removes the fixture's files through the filesystem boundary.
-    fn remove_fixture(path: &std::path::Path) {
+    fn remove_fixture(path: &Path) {
         if let Ok(children) = StdFs.list(path) {
             for child in children {
                 remove_fixture(&child);
@@ -2214,24 +2225,20 @@ mod space_tests {
         let fs = FakeFs::with_dirs([PathBuf::from("/data"), PathBuf::from("/data/sessions")]);
         let session = pending_session(&fs);
         fs.set_capacity(Some(0));
-        let watch = startup_watch(&fs, std::path::Path::new("/data"), 1_024).unwrap();
+        let watch = startup_watch(&fs, Path::new("/data"), 1_024).unwrap();
         // Keeping the row is the last startup write before capture runs.
         let error = keep_session(&watch, &session, &NewSession::bare(session.id)).unwrap_err();
         assert_eq!(
             start_error(error).to_string(),
             "the disk is full: free some space"
         );
-        assert!(
-            fs.list(std::path::Path::new("/data/sessions"))
-                .unwrap()
-                .is_empty()
-        );
+        assert!(fs.list(Path::new("/data/sessions")).unwrap().is_empty());
         // The removal is synced, so a crash doesn't bring the empty start back.
         for outcome in nota_recorder::fs::fake::CrashOutcome::standard() {
             let crashed = fs.crash(outcome);
             assert!(
                 crashed
-                    .list(std::path::Path::new("/data/sessions"))
+                    .list(Path::new("/data/sessions"))
                     .unwrap()
                     .is_empty()
             );
@@ -2244,7 +2251,7 @@ mod space_tests {
     fn a_full_start_after_the_title_rename_leaves_nothing() {
         let fs = FakeFs::with_dirs([PathBuf::from("/data"), PathBuf::from("/data/sessions")]);
         let session = pending_session(&fs);
-        let watch = startup_watch(&fs, std::path::Path::new("/data"), 1_024).unwrap();
+        let watch = startup_watch(&fs, Path::new("/data"), 1_024).unwrap();
         // Removal, create, write, file sync and rename precede the last sync.
         fs.fail_after(5, std::io::ErrorKind::StorageFull);
         let error = keep_session(&watch, &session, &NewSession::bare(session.id)).unwrap_err();
@@ -2252,17 +2259,13 @@ mod space_tests {
             start_error(error).to_string(),
             "the disk is full: free some space"
         );
-        assert!(
-            fs.list(std::path::Path::new("/data/sessions"))
-                .unwrap()
-                .is_empty()
-        );
+        assert!(fs.list(Path::new("/data/sessions")).unwrap().is_empty());
         // Both the title and the session name stay removed after a crash.
         for outcome in nota_recorder::fs::fake::CrashOutcome::standard() {
             let crashed = fs.crash(outcome);
             assert!(
                 crashed
-                    .list(std::path::Path::new("/data/sessions"))
+                    .list(Path::new("/data/sessions"))
                     .unwrap()
                     .is_empty()
             );
@@ -2323,7 +2326,7 @@ mod space_tests {
 
     /// A fake disk under `root` holding an earlier session, number 1: a
     /// synced journal and its kept title. Its file names and bytes, too.
-    fn with_an_earlier_session(root: &std::path::Path) -> (FakeFs, Vec<(PathBuf, Vec<u8>)>) {
+    fn with_an_earlier_session(root: &Path) -> (FakeFs, Vec<(PathBuf, Vec<u8>)>) {
         use nota_recorder::fs::FsFile;
         let earlier = SessionPaths {
             id: SessionId::new(1),
@@ -2561,5 +2564,51 @@ mod capture_warning_tests {
         ] {
             assert_eq!(capture_warning(Some(MIC), &notice), None);
         }
+    }
+}
+
+#[cfg(test)]
+mod choice_tests {
+    use std::io;
+
+    use nota_recorder::fs::fake::FakeFs;
+
+    use super::*;
+    use crate::choice::Decider;
+
+    const DIR: &str = "/data/sessions/1";
+
+    /// A failure at any step of keeping the choice leaves a note that says
+    /// what clean-up will read: no choice, if it says none was kept; and no
+    /// note means the whole choice was kept.
+    #[test]
+    fn a_failed_choice_s_note_says_what_clean_up_reads() {
+        let choice = SessionChoice {
+            packs: Vec::new(),
+            decider: Decider::Claude,
+        };
+        let dir = Path::new(DIR);
+        let mut noted = 0;
+        for step in 0..12 {
+            let fs = FakeFs::with_dirs([DIR]);
+            fs.fail_after(step, io::ErrorKind::Other);
+            let note = keep_choice(&fs, dir, Some(&choice));
+            // A fault the write didn't reach is put off past the read.
+            fs.fail_after(usize::MAX, io::ErrorKind::Other);
+            let read = choice::read(&fs, dir);
+            match &note {
+                None => assert_eq!(read, Ok(Some(choice.clone())), "step {step}"),
+                Some(note) => {
+                    noted += 1;
+                    assert!(note.contains("weren't kept"), "step {step}: {note}");
+                    assert_eq!(read, Ok(None), "step {step}: {note}");
+                }
+            }
+        }
+        assert!(noted >= 4, "only {noted} steps failed the write");
+        // Nothing chosen (`nota record`) writes nothing and notes nothing.
+        let fs = FakeFs::with_dirs([DIR]);
+        assert_eq!(keep_choice(&fs, dir, None), None);
+        assert_eq!(choice::read(&fs, dir), Ok(None));
     }
 }

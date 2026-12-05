@@ -36,6 +36,7 @@ use std::process::ExitCode;
 use nota_core::SessionId;
 use nota_store::{
     FinalLine, JobEnd, JobKind, JobState, Outcome, Pack, Proposal, RevisionNumber, Store,
+    StoreError,
 };
 use serde_json::{Value, json};
 
@@ -76,14 +77,21 @@ fn usage() -> Box<dyn Error + Send + Sync> {
     "usage: cleanup_bench attach DATA PACK | lookup-only DATA | status DATA | export DATA".into()
 }
 
-/// Records `pack` as the chosen pack of each session that chose none.
+/// Records `pack` as the chosen pack of each session that has no packs
+/// and no choice recorded. A session whose choice of none is recorded
+/// (clean-up records Setup's choice when it first reads the terms) is
+/// passed over: it chose.
 fn attach(db: &Path, pack: &Path) -> Result<()> {
     let pack = Pack::open(pack)?;
     let mut store = Store::open(db)?;
     let mut out = io::stdout().lock();
     for session in store.sessions()? {
         if store.session_packs(session.id)?.is_empty() {
-            store.record_session_packs(session.id, &[pack.pack_ref()])?;
+            match store.record_session_packs(session.id, &[pack.pack_ref()]) {
+                Ok(()) => {}
+                Err(StoreError::PacksRecorded(_)) => continue,
+                Err(e) => return Err(e.into()),
+            }
             writeln!(
                 out,
                 "session {} chose {}",

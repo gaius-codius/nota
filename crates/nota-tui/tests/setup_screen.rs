@@ -207,7 +207,7 @@ fn setup_m3_local() {
 }
 
 /// Acceptance (#163): with Claude chosen, the engines line carries `☁`
-/// and the words say the transcript is sent to Claude.
+/// and the words say the transcript and its terms go to Claude.
 #[test]
 fn setup_m3_cloud() {
     let terminal = draw(&mut m3_setup(1), 72, 20);

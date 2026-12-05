@@ -152,27 +152,14 @@ const CLI_FOLDER: &str = "cli";
 
 /// The user's own `cli`, with its own default model, started through
 /// nota's shim so it ends with nota, as clean-up and the bench ask it.
-/// Building it starts nothing: a CLI that isn't installed makes the
-/// decider unavailable at the first question, with the reason.
+/// Building it starts nothing; a CLI that isn't on `PATH`, or no folder to
+/// run it in, makes the decider unavailable, with the reason.
 #[cfg(unix)]
 pub(crate) fn cli_decider(cli: Cli, env: &Environment, clock: &Arc<dyn Clock>) -> Setup {
-    let Some(runtime) = &env.runtime_dir else {
-        return Setup::Unavailable(format!(
-            "no folder to run {} in: set XDG_RUNTIME_DIR",
-            cli.program()
-        ));
+    let config = match cli_config(cli, env) {
+        Ok(config) => config,
+        Err(why) => return Setup::Unavailable(why),
     };
-    let exe = match &env.exe {
-        Ok(exe) => exe.clone(),
-        Err(e) => return Setup::Unavailable(format!("nota's own program can't be found: {e}")),
-    };
-    let mut config = CliConfig::new(cli, runtime.join(CLI_FOLDER));
-    // The shim execs whatever program it's given, tied to this nota, as
-    // it does llama-server.
-    config.launcher = Some(Launcher {
-        program: exe,
-        args: vec!["engine".into(), "llama-server".into()],
-    });
     let prompt = Box::new(nota_llm::prompt::English::new(None));
     let by = DecidedBy {
         name: cli_name(cli).to_owned(),
@@ -183,6 +170,32 @@ pub(crate) fn cli_decider(cli: Cli, env: &Environment, clock: &Arc<dyn Clock>) -
         Box::new(CliDecider::new(config, prompt, Arc::clone(clock))),
         by,
     )
+}
+
+/// How `cli` is run: the program Setup's engines screen found on `PATH`,
+/// by its full path, so a relative `PATH` folder can't name another one
+/// once it runs in nota's runtime folder; or why it can't be.
+#[cfg(unix)]
+pub(crate) fn cli_config(cli: Cli, env: &Environment) -> Result<CliConfig, String> {
+    let runtime = env
+        .runtime_dir
+        .as_ref()
+        .ok_or_else(|| format!("no folder to run {} in: set XDG_RUNTIME_DIR", cli.program()))?;
+    let exe = env
+        .exe
+        .as_ref()
+        .map_err(|e| format!("nota's own program can't be found: {e}"))?;
+    let program = settings::program_on_path(Path::new(cli.program()), env)
+        .map_err(|why| format!("{} can't be used: {why}", cli.program()))?;
+    let mut config = CliConfig::new(cli, runtime.join(CLI_FOLDER));
+    config.program = program;
+    // The shim execs whatever program it's given, tied to this nota, as
+    // it does llama-server.
+    config.launcher = Some(Launcher {
+        program: exe.clone(),
+        args: vec!["engine".into(), "llama-server".into()],
+    });
+    Ok(config)
 }
 
 /// How a proposal records `cli` as its decider.

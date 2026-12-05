@@ -346,7 +346,7 @@ impl CleanUp {
             Err(e) => return stored(&e),
         };
         let precheck = self.sources.precheck();
-        self.suspects.asking(&by);
+        self.suspects.asking(session, &by);
         let mut pass = Pass {
             db,
             session,

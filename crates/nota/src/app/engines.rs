@@ -4,16 +4,20 @@
 //!
 //! Nothing here starts or asks an engine. The local decider's status is
 //! what the settings leave it ([`settings::local_decider`]); Claude and
-//! Codex are `☁ cloud` when their CLI is on `PATH`, and say why not
-//! otherwise. Running either to find out would spend the user's
-//! subscription.
+//! Codex are `☁ cloud` when clean-up could run them ([`cli_config`]:
+//! their CLI on `PATH`, and a runtime folder), and say why not otherwise.
+//! Running either to find out would spend the user's subscription.
 
 #[cfg(unix)]
 use std::path::Path;
 
+#[cfg(unix)]
+use nota_llm::cli::Cli;
 use nota_tui::{EngineOption, EngineStatus, Engines};
 
 use crate::choice::Decider;
+#[cfg(unix)]
+use crate::cleanup::sources::cli_config;
 #[cfg(unix)]
 use crate::settings::{self, Environment, LocalDecider};
 
@@ -74,8 +78,8 @@ fn transcriber_row(name: Option<&str>) -> EngineOption {
 fn decider_row(decider: Decider, env: &Environment) -> EngineOption {
     match decider {
         Decider::Local => local_row(settings::local_decider(env)),
-        Decider::Claude => cli_row("claude", "Claude", env),
-        Decider::Codex => cli_row("codex", "Codex", env),
+        Decider::Claude => cli_row(Cli::Claude, "Claude", env),
+        Decider::Codex => cli_row(Cli::Codex, "Codex", env),
     }
 }
 
@@ -109,16 +113,16 @@ fn local_row(local: LocalDecider) -> EngineOption {
     }
 }
 
-/// A CLI's row: `☁ cloud` if `program` is on `PATH`, and why not if it
-/// isn't. The transcript is sent to `company` when it's chosen.
+/// `cli`'s row: `☁ cloud` if clean-up could run it, and why not if it
+/// couldn't. The transcript is sent to `company` when it's chosen.
 #[cfg(unix)]
-fn cli_row(program: &str, company: &str, env: &Environment) -> EngineOption {
-    let status = match settings::program_on_path(Path::new(program), env) {
+fn cli_row(cli: Cli, company: &str, env: &Environment) -> EngineOption {
+    let status = match cli_config(cli, env) {
         Ok(_) => EngineStatus::Cloud,
-        Err(why) => EngineStatus::Problem(why.to_string()),
+        Err(why) => EngineStatus::Problem(why),
     };
     EngineOption {
-        name: program.to_owned(),
+        name: cli.program().to_owned(),
         runs_on: CLI_LOGIN.to_owned(),
         status,
         sends_to: Some(company.to_owned()),

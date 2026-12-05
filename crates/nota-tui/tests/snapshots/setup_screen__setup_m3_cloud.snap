@@ -17,7 +17,7 @@ expression: terminal.backend()
 "│              included.                                               │"
 "│                                                                      │"
 "│   Engines    parakeet v3 → claude ☁                                  │"
-"│              ☁ the transcript is sent to Claude                      │"
+"│              ☁ the transcript and its terms go to Claude             │"
 "│                                                                      │"
 "│                                                                      │"
 "│                                                                      │"

@@ -395,7 +395,7 @@ fn the_engines_screen_chooses_the_decider_for_this_recording() {
     assert_eq!(setup.chosen().decider, Some(0), "moving isn't choosing");
     press(&mut setup, KeyCode::Char(' '));
     assert_eq!(setup.chosen().decider, Some(1));
-    assert!(!setup.take_new_default());
+    assert_eq!(setup.take_new_default(), None);
     // `esc` closes the engines screen, not Setup.
     assert_eq!(press(&mut setup, KeyCode::Esc), None);
     assert!(!setup.engines_open());
@@ -411,10 +411,23 @@ fn d_makes_the_decider_the_default() {
     press(&mut setup, KeyCode::Down);
     press(&mut setup, KeyCode::Char('d'));
     assert_eq!(setup.chosen().decider, Some(1));
-    assert!(setup.take_new_default());
-    assert!(!setup.take_new_default(), "told once");
+    assert_eq!(setup.take_new_default(), Some(1));
+    assert_eq!(setup.take_new_default(), None, "told once");
     let engines = &setup.engines.as_ref().unwrap().engines;
     assert_eq!((engines.chosen, engines.default), (1, 1));
+}
+
+/// The default is the decider `d` was pressed on: choosing another for
+/// this recording before the app asks doesn't change it.
+#[test]
+fn the_new_default_is_the_one_d_was_pressed_on() {
+    let mut setup = m3_screen();
+    press(&mut setup, KeyCode::Char('m'));
+    press(&mut setup, KeyCode::Char('d'));
+    press(&mut setup, KeyCode::Down);
+    press(&mut setup, KeyCode::Char(' '));
+    assert_eq!(setup.chosen().decider, Some(1));
+    assert_eq!(setup.take_new_default(), Some(0));
 }
 
 /// On the title `m` is a letter typed, and without engines `m` opens
@@ -443,4 +456,69 @@ fn the_engines_screen_keeps_ctrl_c_and_holds_enter() {
         setup.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
         Some(SetupAction::Quit)
     );
+}
+
+/// The Subject row's words.
+fn subject_text(setup: &Setup, width: usize) -> String {
+    setup
+        .subject_line(width)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+/// On a row too narrow for every subject, the chosen one still shows,
+/// whole: a later pack, or `none`, isn't cut off after the first.
+#[test]
+fn the_chosen_subject_shows_on_a_narrow_row() {
+    let long = Subject {
+        label: format!("pharmacology {}", "x".repeat(40)),
+        title: "Pharmacology".to_owned(),
+    };
+    let short = Subject {
+        label: "chemistry v2".to_owned(),
+        title: "Chemistry".to_owned(),
+    };
+    let subjects = vec![long, short];
+    for (chosen, shown) in [(Some(1), "● chemistry v2"), (None, "● none")] {
+        let setup = screen().with_subjects(subjects.clone(), chosen);
+        let row = subject_text(&setup, 60);
+        assert!(row.contains(shown), "{row:?}");
+    }
+    // The first, chosen, starts the row as before.
+    let setup = screen().with_subjects(subjects, Some(0));
+    assert!(subject_text(&setup, 60).contains("● pharmacology"));
+}
+
+/// The Engines row's words.
+fn engines_text(setup: &Setup) -> String {
+    setup
+        .engines_line(72)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+/// The Engines row names the transcriber and the chosen decider, marks a
+/// cloud one `☁`, and says `no live text` for a transcriber that isn't
+/// set up rather than name one that won't run.
+#[test]
+fn the_engines_row_names_what_will_run() {
+    let mut setup = m3_screen();
+    assert!(engines_text(&setup).ends_with("parakeet → qwen"));
+    press(&mut setup, KeyCode::Char('m'));
+    press(&mut setup, KeyCode::Down);
+    press(&mut setup, KeyCode::Char(' '));
+    assert!(engines_text(&setup).ends_with("parakeet → claude ☁"));
+    let mut unset = engine("parakeet", None);
+    unset.status = EngineStatus::NotSetUp;
+    let setup = screen().with_engines(Engines {
+        transcriber: unset,
+        deciders: vec![engine("qwen", None)],
+        chosen: 0,
+        default: 0,
+    });
+    assert!(engines_text(&setup).ends_with("no live text → qwen"));
 }

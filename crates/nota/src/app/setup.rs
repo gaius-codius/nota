@@ -41,8 +41,9 @@ pub(super) enum Done {
     /// `⏎`: record with this setup, which is what the choice was. The note
     /// says why the choice couldn't be kept for next time, if it couldn't.
     Start(Setup, Box<Remembered>, Option<String>),
-    /// `esc`: back to Home.
-    Back,
+    /// `esc`: back to Home. The note says why a new default couldn't be
+    /// kept, if it couldn't.
+    Back(Option<String>),
     /// Ctrl+C, or a signal: close nota.
     Quit,
 }
@@ -132,6 +133,8 @@ fn show_with<B: CaptureBackend + Send + 'static>(
             })
     };
     page.quit.show_home(None);
+    // A `d` in the last batch of keys, before Setup ended, is kept too.
+    keep_default(&mut setup, &page.args.data, &mut default_note);
     // The preview's streams close before anything else opens them.
     drop(meters);
     match ran {
@@ -141,7 +144,7 @@ fn show_with<B: CaptureBackend + Send + 'static>(
             page.packs,
             default_note,
         )),
-        Ok(SetupAction::Back) => Ok(Done::Back),
+        Ok(SetupAction::Back) => Ok(Done::Back(default_note)),
         Ok(SetupAction::Quit) | Err(RunError::CommandsClosed(_)) => Ok(Done::Quit),
         Err(RunError::Terminal(e)) => Err(format!("the screen failed: {e}").into()),
         Err(RunError::InputLost(kind)) => Err(format!("the keyboard was lost: {kind}").into()),
@@ -231,13 +234,13 @@ fn default_decider(data: &std::path::Path) -> Decider {
         .unwrap_or_default()
 }
 
-/// Keeps the chosen decider as the default in `data` if `d` made it so
-/// since the last look, noting in `note` if it couldn't be kept.
+/// Keeps the decider `d` made the default in `data`, if it made one since
+/// the last look, noting in `note` if it couldn't be kept.
 fn keep_default(setup: &mut nota_tui::Setup, data: &std::path::Path, note: &mut Option<String>) {
-    if !setup.take_new_default() {
+    let Some(made) = setup.take_new_default() else {
         return;
-    }
-    let decider = engines::at(setup.chosen().decider.unwrap_or_default());
+    };
+    let decider = engines::at(made);
     *note = remembered::write_default(&StdFs, data, decider)
         .err()
         .map(|e| format!("the default engine couldn't be kept: {e}"));
@@ -265,6 +268,15 @@ fn start(choice: &Choice, data: &std::path::Path, packs: &[Pack], note: Option<S
         (a, b) => a.or(b),
     };
     Done::Start(kept.setup(choice.title.clone()), Box::new(kept), note)
+}
+
+/// The decider `R` would ask: the last chosen (`chosen`, if Setup chose
+/// in this run, else what it kept), or the default if none was kept.
+pub(super) fn last_decider(data: &std::path::Path, chosen: Option<&Remembered>) -> Decider {
+    chosen
+        .cloned()
+        .or_else(|| remembered::read(&StdFs, data).ok().flatten())
+        .map_or_else(|| default_decider(data), |kept| kept.decider)
 }
 
 /// What `R` keeps in the session: the last subject and decider (`chosen`,

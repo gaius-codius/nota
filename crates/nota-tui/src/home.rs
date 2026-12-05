@@ -136,6 +136,12 @@ impl Home {
         }
     }
 
+    /// Names `engines` on the bottom border in place of the last, cleaned
+    /// as [`Home::new`] cleans them.
+    pub fn set_engines(&mut self, engines: &str) {
+        self.engines = drawn(engines);
+    }
+
     /// Lists `sessions` instead, in the order [`Home::new`] gives them. The
     /// selection stays on the same session; if that session has gone, the
     /// selection stays at the same place in the list (or the last row).
