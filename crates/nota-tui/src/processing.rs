@@ -40,6 +40,15 @@ pub enum ProcessingWait {
     /// A decider to be set up. Nothing else waits on such a step, so the
     /// session counts as ready while it does.
     Decider,
+    /// A working decider, with no reason kept: a step whose engine is its
+    /// decider, marked as waiting for an engine. Clean-up doesn't end that
+    /// way today; the app maps it so it never reads as a speech engine.
+    WorkingDecider,
+    /// A working decider, after the last one asked failed.
+    DeciderDown(
+        /// Why the last one failed, shown under the step.
+        String,
+    ),
     /// The final transcript, which the step reads.
     FinalText,
     /// The hotword pass's transcript, which the step compares with the
@@ -48,6 +57,15 @@ pub enum ProcessingWait {
 }
 
 impl ProcessingWait {
+    /// Whether it's a wait for a decider, said under the step so the row
+    /// keeps to the page's width.
+    const fn is_decider(&self) -> bool {
+        matches!(
+            self,
+            Self::Decider | Self::WorkingDecider | Self::DeciderDown(_)
+        )
+    }
+
     /// The reason as the page shows it.
     fn label(&self) -> String {
         match self {
@@ -62,6 +80,7 @@ impl ProcessingWait {
             Self::Space => "waiting for free space".into(),
             Self::Queued => "queued or paused for a recording".into(),
             Self::Decider => "waiting for a decider to be set up".into(),
+            Self::WorkingDecider | Self::DeciderDown(_) => "waiting for the decider".into(),
             Self::FinalText => "waiting for the final transcript".into(),
             Self::HotwordText => "waiting for the terms to be heard again".into(),
         }
@@ -82,16 +101,27 @@ impl ProcessingState {
         )
     }
 
-    /// Why the speech engine failed, on an earlier try or the one running
-    /// now, if it's waiting for, or trying, the engine again.
+    /// Why the speech engine or decider failed, on an earlier try or the
+    /// one running now, if it's waiting for, or trying, it again.
     fn engine_failure(&self) -> Option<&str> {
         match self {
             Self::Waiting {
-                reason: ProcessingWait::EngineDown(reason),
+                reason: ProcessingWait::EngineDown(reason) | ProcessingWait::DeciderDown(reason),
                 ..
             }
             | Self::Retrying { reason, .. } => Some(reason),
             _ => None,
+        }
+    }
+
+    /// Whether the step is waiting for its decider, or trying it again:
+    /// its counts give way to the wait. Any other wait, such as a pause
+    /// for a recording, keeps them.
+    const fn waits_for_decider(&self) -> bool {
+        match self {
+            Self::Waiting { reason, .. } => reason.is_decider(),
+            Self::Retrying { .. } => true,
+            _ => false,
         }
     }
 }
@@ -210,6 +240,17 @@ impl ProcessingView {
     }
 }
 
+/// What term clean-up has made of a session so far, shown under its step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FixCounts {
+    /// The fixes applied, this run's included.
+    pub fixed: usize,
+    /// The "to check" cards placed and not yet reviewed.
+    pub to_check: usize,
+    /// The session's terms the hotword pass couldn't boost.
+    pub not_boosted: usize,
+}
+
 /// One step, named alongside the engine doing it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessingJob {
@@ -222,6 +263,8 @@ pub struct ProcessingJob {
     /// A note shown under the step whatever its state, such as the chunks
     /// term clean-up gave up on, or `None`.
     pub note: Option<String>,
+    /// Term clean-up's counts so far, for its step; `None` for the rest.
+    pub counts: Option<FixCounts>,
 }
 
 /// Navigation requested by the processing page.
@@ -581,7 +624,11 @@ impl Processing {
         ];
         for job in &self.jobs {
             lines.push(self.job_line(job, width));
+            lines.extend(self.decider_wait_line(&job.state, width));
             lines.extend(self.reason_lines(&job.state, width));
+            if let Some(counts) = job.counts {
+                lines.extend(self.count_lines(counts, &job.state, width));
+            }
             lines.extend(self.note_lines(job.note.as_deref(), width));
         }
         lines.push(Line::raw(""));
@@ -603,6 +650,11 @@ impl Processing {
     /// One step, its engine and its progress.
     fn job_line(&self, job: &ProcessingJob, width: usize) -> Line<'static> {
         let (glyph, style, state) = match &job.state {
+            ProcessingState::Waiting { reason, progress } if reason.is_decider() => (
+                "○",
+                self.theme.text_hint,
+                format!("{}%", progress.min(&100)),
+            ),
             ProcessingState::Waiting { reason, .. } => (
                 "○",
                 self.theme.text_hint,
@@ -642,13 +694,63 @@ impl Processing {
             return Vec::new();
         };
         wrap(
-            &format!("last try: {reason}"),
+            &format!("last try: {}", drawn(reason)),
             width.saturating_sub(REASON_INDENT.len()),
         )
         .into_iter()
         .take(MAX_REASON_LINES)
         .map(|text| Line::styled(format!("{REASON_INDENT}{text}"), self.theme.text_hint))
         .collect()
+    }
+
+    /// What a step waiting for its decider waits for, under the step in
+    /// place of its counts, so the row keeps to the page's width; none for
+    /// any other state.
+    fn decider_wait_line(&self, state: &ProcessingState, width: usize) -> Option<Line<'static>> {
+        let ProcessingState::Waiting { reason, .. } = state else {
+            return None;
+        };
+        reason.is_decider().then(|| {
+            Line::from(truncate(
+                vec![Span::styled(
+                    format!("{REASON_INDENT}{}", reason.label()),
+                    self.theme.gold,
+                )],
+                width,
+            ))
+        })
+    }
+
+    /// Clean-up's `counts` under its step: the fixes and cards so far,
+    /// unless the step in `state` waits for its decider (that wait takes
+    /// their line), and the
+    /// terms not boosted, if there are any.
+    fn count_lines(
+        &self,
+        counts: FixCounts,
+        state: &ProcessingState,
+        width: usize,
+    ) -> Vec<Line<'static>> {
+        let so_far = (!state.waits_for_decider())
+            .then(|| format!("{} fixed · {} to check", counts.fixed, counts.to_check));
+        let not_boosted = match counts.not_boosted {
+            0 => None,
+            1 => Some("1 term not boosted".to_owned()),
+            n => Some(format!("{n} terms not boosted")),
+        };
+        so_far
+            .into_iter()
+            .chain(not_boosted)
+            .map(|text| {
+                Line::from(truncate(
+                    vec![Span::styled(
+                        format!("{REASON_INDENT}{text}"),
+                        self.theme.text_secondary,
+                    )],
+                    width,
+                ))
+            })
+            .collect()
     }
 
     /// A step's note under it, wrapped and cut to [`MAX_REASON_LINES`]

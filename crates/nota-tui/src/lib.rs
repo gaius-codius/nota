@@ -59,7 +59,8 @@ mod theme;
 
 pub use home::{Action, Home, Session, Status};
 pub use processing::{
-    Processing, ProcessingAction, ProcessingFailure, ProcessingJob, ProcessingState, ProcessingWait,
+    FixCounts, Processing, ProcessingAction, ProcessingFailure, ProcessingJob, ProcessingState,
+    ProcessingWait,
 };
 pub use review::{
     BandItem, Candidate, Card, CorrectionId, Counts, Marker, NoteLine, Piece, Review, ReviewAction,
