@@ -15,7 +15,6 @@ use nota_core::SessionTime;
 use nota_tui::{
     BandItem, Candidate, Card, CorrectionId, Counts, Marker, NoteLine, Piece, Review, ReviewAction,
     ReviewBand, ReviewHeader, ReviewText, TermOutcome, TermRow, TextLine, TextSource, Theme,
-    UnresolvedStyle,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -930,25 +929,30 @@ fn a_fix_is_underlined_in_gold() {
     );
 }
 
-/// Each way of drawing an unresolved word, with colour and without,
-/// looks unlike a fix and unlike plain words.
+/// An unresolved word, with colour and without, looks unlike a fix and
+/// unlike plain words: underlined in the accent colour and bold.
 #[test]
 fn an_unresolved_word_never_looks_like_a_fix_or_plain_words() {
     let look = |cell: &Cell| (cell.fg, cell.bg, cell.underline_color, cell.modifier);
     for theme in [Theme::default(), Theme::no_color()] {
-        for style in [UnresolvedStyle::Highlight, UnresolvedStyle::Underline] {
-            let mut review = Review::new(ReviewHeader::default(), theme);
-            review.set_text(text());
-            review.set_unresolved_style(style);
-            let buf = draw_buffer(&mut review, 62, 20);
-            let open = look(cell_of(&buf, "dove"));
-            let fixed = look(cell_of(&buf, "mortise"));
-            let plain = look(cell_of(&buf, "Cut"));
-            assert!(
-                open != fixed && open != plain,
-                "{style:?} under {theme:?}: open {open:?}, fix {fixed:?}, plain {plain:?}"
-            );
-        }
+        let mut review = Review::new(ReviewHeader::default(), theme);
+        review.set_text(text());
+        let buf = draw_buffer(&mut review, 62, 20);
+        let open = cell_of(&buf, "dove");
+        assert!(
+            open.modifier
+                .contains(Modifier::UNDERLINED | Modifier::BOLD),
+            "{theme:?}: {open:?}"
+        );
+        let (open, fixed, plain) = (
+            look(open),
+            look(cell_of(&buf, "mortise")),
+            look(cell_of(&buf, "Cut")),
+        );
+        assert!(
+            open != fixed && open != plain,
+            "{theme:?}: open {open:?}, fix {fixed:?}, plain {plain:?}"
+        );
     }
 }
 

@@ -19,7 +19,7 @@ use std::path::Path;
 
 use nota_core::WallTime;
 use nota_store::{Pack, StoreError};
-use nota_tui::{Review, ReviewAction, ReviewHeader, UnresolvedStyle};
+use nota_tui::{Review, ReviewAction, ReviewHeader};
 
 use super::{
     Arc, BoxError, Clock, Duration, InputThread, Library, QuitSignals, RunError, Screen, SessionId,
@@ -41,10 +41,6 @@ use view::{Aliases, View};
 
 /// How often Review reads the session again.
 const REFRESH: Duration = Duration::from_secs(1);
-
-/// The environment variable that chooses how unresolved words are drawn,
-/// until one style is chosen on the built screen (#147).
-const UNRESOLVED: &str = "NOTA_UNRESOLVED";
 
 /// How Review was left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,7 +79,6 @@ pub(super) struct Page<'a> {
 pub(super) fn show(screen: &mut Screen, page: &Page<'_>) -> Result<Left, BoxError> {
     let length = page.header.duration;
     let mut review = Review::new(page.header.clone(), page.theme);
-    review.set_unresolved_style(unresolved_style(std::env::var(UNRESOLVED).ok().as_deref()));
     let installed = Installed::new(page.data, Arc::clone(page.clock));
     let mut data = Data {
         library: page.library,
@@ -155,16 +150,6 @@ fn until_left<B: ratatui::backend::Backend>(
         if let Some(left) = data.act(action) {
             return Ok(left);
         }
-    }
-}
-
-/// How unresolved words are drawn, from the value of [`UNRESOLVED`]:
-/// `underline` underlines them; anything else, or nothing, highlights
-/// them.
-fn unresolved_style(value: Option<&str>) -> UnresolvedStyle {
-    match value {
-        Some("underline") => UnresolvedStyle::Underline,
-        _ => UnresolvedStyle::Highlight,
     }
 }
 

@@ -64,7 +64,6 @@ pub use processing::{
 pub use review::{
     BandItem, Candidate, Card, CorrectionId, Counts, Marker, NoteLine, Piece, Review, ReviewAction,
     ReviewBand, ReviewHeader, ReviewText, TermOutcome, TermRow, TextLine, TextSource,
-    UnresolvedStyle,
 };
 pub use run::{
     Ended, Event, InputThread, RunError, run, run_home, run_processing, run_review, run_setup,

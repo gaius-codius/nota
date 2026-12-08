@@ -17,8 +17,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use super::{
-    CorrectionId, Marker, Piece, Review, ReviewText, TextLine, TextSource, UnresolvedStyle, clock,
-    shown_card,
+    CorrectionId, Marker, Piece, Review, ReviewText, TextLine, TextSource, clock, shown_card,
 };
 use crate::Theme;
 use crate::text::{display_width, graphemes, is_drawn};
@@ -565,7 +564,7 @@ impl Review {
                 .and_then(|index| Some((self.reading.items.get(index)?.open, index)))
                 .map_or(self.theme.text, |(open, index)| {
                     let selected = self.reading.selected == Some(index);
-                    piece_style(&self.theme, self.unresolved, open, selected)
+                    piece_style(&self.theme, open, selected)
                 });
             spans.push(Span::styled(run.text.clone(), style));
         }
@@ -574,27 +573,23 @@ impl Review {
 }
 
 /// How a fix (`open` false) or an unresolved word is drawn, `selected` or
-/// not. A fix is underlined in gold; an unresolved word is highlighted,
-/// or underlined in the accent colour and bold, so it never reads as a fix
-/// even without colour. The selection adds bold, and the highlight to a
-/// fix.
-fn piece_style(theme: &Theme, unresolved: UnresolvedStyle, open: bool, selected: bool) -> Style {
+/// not. A fix is underlined in gold; an unresolved word is underlined in
+/// the accent colour and bold, so it never reads as a fix even without
+/// colour (chosen on the built screen over the highlight background,
+/// #162). The selection adds bold, and the highlight to a fix.
+fn piece_style(theme: &Theme, open: bool, selected: bool) -> Style {
     let underlined = |colour: Style| {
         let style = theme.text.add_modifier(Modifier::UNDERLINED);
         colour
             .fg
             .map_or(style, |colour| style.underline_color(colour))
     };
-    let style = match (open, unresolved) {
-        (false, _) if selected => underlined(theme.gold).patch(theme.highlight),
-        (false, _) => underlined(theme.gold),
-        // A theme with no highlight colour reverses the word instead.
-        (true, UnresolvedStyle::Highlight) if theme.highlight.bg.is_none() => theme
-            .text
-            .patch(theme.highlight)
-            .add_modifier(Modifier::REVERSED),
-        (true, UnresolvedStyle::Highlight) => theme.text.patch(theme.highlight),
-        (true, UnresolvedStyle::Underline) => underlined(theme.accent).add_modifier(Modifier::BOLD),
+    let style = if open {
+        underlined(theme.accent).add_modifier(Modifier::BOLD)
+    } else if selected {
+        underlined(theme.gold).patch(theme.highlight)
+    } else {
+        underlined(theme.gold)
     };
     if selected {
         style.add_modifier(Modifier::BOLD)

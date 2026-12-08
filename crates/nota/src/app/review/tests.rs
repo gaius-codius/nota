@@ -1043,21 +1043,6 @@ fn a_session_without_final_text_shows_its_live_text() {
     );
 }
 
-/// `underline` underlines unresolved words; anything else highlights them.
-#[test]
-fn the_unresolved_style_is_read_from_its_variable() {
-    let styles = [Some("underline"), Some("Underline"), Some(""), None].map(unresolved_style);
-    assert_eq!(
-        styles,
-        [
-            UnresolvedStyle::Underline,
-            UnresolvedStyle::Highlight,
-            UnresolvedStyle::Highlight,
-            UnresolvedStyle::Highlight,
-        ]
-    );
-}
-
 /// A fix is in the text while the newest revision reads its way, and not
 /// once it's undone.
 #[test]

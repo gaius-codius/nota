@@ -278,17 +278,6 @@ pub struct NoteLine {
     pub text: String,
 }
 
-/// How an unresolved word is drawn. Both are built so one can be chosen on
-/// the built screen (#147); the other is then removed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum UnresolvedStyle {
-    /// The highlight background.
-    #[default]
-    Highlight,
-    /// An underline in the accent colour, unlike a fix's gold one.
-    Underline,
-}
-
 /// What Review asks the app for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewAction {
@@ -374,8 +363,6 @@ pub struct Review {
     band: ReviewBand,
     /// The notes, for the wide layout's summary panel.
     notes: Vec<NoteLine>,
-    /// How unresolved words are drawn.
-    unresolved: UnresolvedStyle,
     /// A problem, or a refusal (playback while recording), shown above the
     /// panel.
     notice: Option<String>,
@@ -408,7 +395,6 @@ impl Review {
             counts: Counts::default(),
             band: ReviewBand::default(),
             notes: Vec::new(),
-            unresolved: UnresolvedStyle::default(),
             notice: None,
             tab: Tab::Transcript,
             reading: transcript::Reading::default(),
@@ -464,11 +450,6 @@ impl Review {
     /// Replaces the notes the wide layout lists, in time order.
     pub fn set_notes(&mut self, notes: Vec<NoteLine>) {
         self.notes = notes;
-    }
-
-    /// Chooses how unresolved words are drawn.
-    pub const fn set_unresolved_style(&mut self, style: UnresolvedStyle) {
-        self.unresolved = style;
     }
 
     /// Shows `notice` above the panel, or clears it.
