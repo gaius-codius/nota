@@ -83,6 +83,36 @@ fn a_launcher_runs_the_server() {
     );
 }
 
+/// The server is started without nota's `LLAMA_` variables, which
+/// llama-server reads as its own settings (`LLAMA_ARG_*`, `LLAMA_API_KEY`):
+/// only what nota passes in its arguments sets it up. Other names,
+/// however close, are left alone.
+#[test]
+fn the_server_is_given_no_llama_variables() {
+    let names = [
+        "LLAMA_ARG_MODEL",
+        "PATH",
+        "LLAMA_API_KEY",
+        "LLAMA",
+        "XLLAMA_A",
+        "llama_arg_model",
+    ];
+    let command =
+        config(Device::Cpu).command_without(Path::new("/s.sock"), names.map(OsString::from));
+    let envs: Vec<_> = command
+        .get_envs()
+        .map(|(name, value)| (name.to_string_lossy().into_owned(), value.is_none()))
+        .filter(|(name, _)| names.contains(&name.as_str()))
+        .collect();
+    assert_eq!(
+        envs,
+        [
+            ("LLAMA_API_KEY".to_owned(), true),
+            ("LLAMA_ARG_MODEL".to_owned(), true)
+        ]
+    );
+}
+
 /// A directory for one test in the temporary folder, missing to begin
 /// with and removed when dropped.
 struct Dir(PathBuf);

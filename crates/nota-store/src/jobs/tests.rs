@@ -595,3 +595,23 @@ fn an_adopted_session_gets_its_jobs() {
         .unwrap();
     assert_eq!(store.jobs().unwrap().len(), 3);
 }
+
+/// A job's number is its row's: the one the store finds it by again.
+#[test]
+fn a_jobs_number_is_its_rows() {
+    let (_dir, mut store) = store("job-numbers");
+    store.finish_recording(S1, None).unwrap();
+    store.finish_recording(S2, None).unwrap();
+    let numbers: Vec<i64> = store.jobs().unwrap().iter().map(|j| j.id.get()).collect();
+    // Read straight from the table, not through `Job`.
+    let rows: Vec<i64> = store
+        .conn
+        .prepare("SELECT id FROM job ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 6);
+    assert_eq!(numbers, rows);
+}

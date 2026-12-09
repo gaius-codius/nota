@@ -458,7 +458,7 @@ fn checks_stop_bad_rows() {
 fn error_display_is_specific() {
     use std::error::Error as _;
     let existing = row(3, 0, 42, 50, 1);
-    let cases: [(StoreError, &str); 14] = [
+    let cases: [(StoreError, &str); 15] = [
         (StoreError::Sqlite(rusqlite::Error::InvalidQuery), "sqlite"),
         (
             StoreError::Create(std::io::Error::other("disk on fire")),
@@ -485,6 +485,10 @@ fn error_display_is_specific() {
             "session 32 is in",
         ),
         (StoreError::Corrupt("bad hash".to_owned()), "bad hash"),
+        (
+            StoreError::CleanUpRunning(SessionId::new(33)),
+            "session 33's clean-up is running",
+        ),
         (
             StoreError::NoWords {
                 session: SessionId::new(5),

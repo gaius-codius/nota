@@ -47,10 +47,11 @@ fn a_session_run_takes_every_flag_given() {
     );
 }
 
-/// Without `--precheck` C3 is off, and without `--log` the logs go in
-/// the data directory's `bench` folder.
+/// Without `--precheck` C3 is on, as clean-up runs it unless the settings
+/// turn it off, and without `--log` the logs go in the data directory's
+/// `bench` folder.
 #[test]
-fn a_run_defaults_to_no_pre_check_and_logs_in_the_data_directory() {
+fn a_run_defaults_to_the_pre_check_and_logs_in_the_data_directory() {
     let given = args(&[
         "--engines",
         "qwen",
@@ -64,13 +65,13 @@ fn a_run_defaults_to_no_pre_check_and_logs_in_the_data_directory() {
         Ok(BenchCommand::Run(RunArgs {
             engines: vec![EngineName::Local],
             source: Source::Fixture(PathBuf::from("f.json")),
-            precheck: Precheck::Off,
+            precheck: Precheck::On,
             log: PathBuf::from("/data/bench"),
         }))
     );
 }
 
-/// `--precheck off` turns C3 off by name, as its default leaves it.
+/// `--precheck off` turns C3 off.
 #[test]
 fn the_pre_check_can_be_turned_off_by_name() {
     let given = args(&[

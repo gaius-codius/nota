@@ -19,10 +19,10 @@
 //!   [`EndpointConfig::timeout`], fails** (a 5xx status, a connection
 //!   that breaks), **or refuses every question alike** (it wants a key,
 //!   has no such path or model, or is over its rate limit: 401, 403, 404,
-//!   405, 429): [`DecideError::Unavailable`], so the job stops rather than
-//!   send the rest of the transcript to a server that won't answer it. It
-//!   isn't asked again; nota doesn't run this server, so it can't restart
-//!   it.
+//!   405, 429; or it redirects, 3xx, which nota doesn't follow):
+//!   [`DecideError::Unavailable`], so the job stops rather than send the
+//!   rest of the transcript to a server that won't answer it. It isn't
+//!   asked again; nota doesn't run this server, so it can't restart it.
 //! - **The answer can't be read** (a malformed reply, a refusal of this
 //!   question alone such as one too long, a reply cut short): a failed
 //!   decision, [`DecideError::Failed`].
@@ -284,7 +284,8 @@ pub enum EndpointError {
     Refused(u16),
     /// It refused with a status that it would give every question (401,
     /// 403, 404, 405, 429): a key it wants, a wrong path or model, a rate
-    /// limit.
+    /// limit. A redirect (3xx) is one too: nota follows none, so every
+    /// question would be sent the same way.
     RefusesAll(u16),
     /// Its response wasn't HTTP as expected, or was too long.
     Unreadable(HttpError),
@@ -492,7 +493,9 @@ fn read(question: &Question, response: &Response) -> Result<Decisions, EndpointE
     match response.status {
         200 => {}
         status @ 500.. => return Err(EndpointError::Failed(status)),
-        status @ (401 | 403 | 404 | 405 | 429) => return Err(EndpointError::RefusesAll(status)),
+        status @ (300..=399 | 401 | 403 | 404 | 405 | 429) => {
+            return Err(EndpointError::RefusesAll(status));
+        }
         status => return Err(EndpointError::Refused(status)),
     }
     let decisions = reply::parse(&response.body, question.len()).map_err(EndpointError::Reply)?;

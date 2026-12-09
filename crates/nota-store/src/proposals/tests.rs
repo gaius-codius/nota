@@ -855,3 +855,80 @@ fn a_correction_needs_its_session() {
     }
     assert!(store.learned().unwrap().history().is_empty());
 }
+
+/// The id of session 1's clean-up, queued by its stop.
+fn clean_up(store: &mut Store) -> crate::JobId {
+    store.finish_recording(S1, None).unwrap();
+    let jobs = store.session_jobs(S1).unwrap();
+    let ids: Vec<_> = jobs
+        .iter()
+        .filter(|job| job.kind == crate::JobKind::CleanUp)
+        .map(|job| job.id)
+        .collect();
+    let [id] = ids[..] else {
+        panic!("{jobs:?}");
+    };
+    id
+}
+
+/// A correction with a change, a review of the session's one proposal and
+/// a pair: one that writes in every table a correction writes in.
+fn full_correction(store: &mut Store, chunk: ChunkKey) -> Correction {
+    store
+        .add_proposals(
+            S1,
+            &[proposal(chunk, "amlodipine", Decided::No { yes: None })],
+        )
+        .unwrap();
+    let id = store.proposals(S1).unwrap()[0].id;
+    Correction {
+        change: Some(change(chunk, "amlodipine")),
+        reviews: vec![(id, Reviewed::Accepted)],
+        pairs: vec![(
+            "amylo diping".to_owned(),
+            "amlodipine".to_owned(),
+            Verdict::Accepted,
+        )],
+    }
+}
+
+/// A correction made while the session's clean-up runs is refused, and
+/// writes nothing: the clean-up read the proposals before it and would
+/// write its fixes over it when it ends. Review checks this before, but a
+/// runner can take the clean-up between that check and the write.
+#[test]
+fn a_correction_waits_for_a_running_clean_up() {
+    let (_dir, mut store, chunk) = store("correct-clean-up-running");
+    let correction = full_correction(&mut store, chunk);
+    let job = clean_up(&mut store);
+    // As a runner takes it, here or in another nota on the library.
+    assert!(store.start_job(job).unwrap());
+
+    let refused = store.correct(S1, &correction, at());
+    assert!(
+        matches!(refused, Err(StoreError::CleanUpRunning(id)) if id == S1),
+        "{refused:?}"
+    );
+    assert_eq!(store.revisions(S1).unwrap(), [RevisionNumber::FINAL]);
+    assert_eq!(store.proposals(S1).unwrap()[0].review, None);
+    assert!(store.learned().unwrap().history().is_empty());
+}
+
+/// A clean-up still waiting to run doesn't hold a correction up: it reads
+/// the proposals, reviewed ones included, when it runs.
+#[test]
+fn a_correction_is_made_while_clean_up_waits() {
+    let (_dir, mut store, chunk) = store("correct-clean-up-waiting");
+    let correction = full_correction(&mut store, chunk);
+    clean_up(&mut store);
+
+    let made = store.correct(S1, &correction, at()).unwrap();
+    assert_eq!(
+        store.revisions(S1).unwrap(),
+        [RevisionNumber::FINAL, made.unwrap()]
+    );
+    assert_eq!(
+        store.proposals(S1).unwrap()[0].review,
+        Some(Reviewed::Accepted)
+    );
+}

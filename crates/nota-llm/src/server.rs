@@ -173,8 +173,14 @@ impl ServerConfig {
         }
     }
 
-    /// The command that starts a server listening on `socket`.
+    /// The command that starts a server listening on `socket`, without
+    /// the `LLAMA_` variables nota's environment has.
     fn command(&self, socket: &Path) -> Command {
+        self.command_without(socket, std::env::vars_os().map(|(name, _)| name))
+    }
+
+    /// [`Self::command`], with the environment's variable names `names`.
+    fn command_without(&self, socket: &Path, names: impl IntoIterator<Item = OsString>) -> Command {
         let mut args: Vec<OsString> = vec![
             "--model".into(),
             self.model.clone().into(),
@@ -202,7 +208,20 @@ impl ServerConfig {
             None => Command::new(&self.program),
         };
         command.args(args);
+        forget_llama_vars(&mut command, names);
         command
+    }
+}
+
+/// Starts `command` without any of the variables in `names` whose name
+/// starts with `LLAMA_`. llama-server reads those as its own settings
+/// (`LLAMA_ARG_*`, and `LLAMA_API_KEY`, which would make it ask nota for
+/// a key): it's set up only by the arguments nota gives it.
+fn forget_llama_vars(command: &mut Command, names: impl IntoIterator<Item = OsString>) {
+    for name in names {
+        if name.as_encoded_bytes().starts_with(b"LLAMA_") {
+            command.env_remove(name);
+        }
     }
 }
 

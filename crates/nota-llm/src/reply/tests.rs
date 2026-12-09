@@ -293,6 +293,17 @@ fn a_body_at_the_limit_is_read() {
     assert!(matches!(parse(&body, 1), Err(ReplyError::NotJson(_))));
 }
 
+/// A bare answer as long as the limit is read, not refused as too long.
+#[test]
+fn a_bare_answer_at_the_limit_is_read() {
+    let text = " ".repeat(MAX_REPLY_LEN);
+    assert!(
+        matches!(parse_answer(&text, 1), Err(ReplyError::NotJson(_))),
+        "{:?}",
+        parse_answer(&text, 1)
+    );
+}
+
 /// A weight too large to add up gives no probability, not a false 0.
 #[test]
 fn weights_too_large_to_add_give_no_probability() {

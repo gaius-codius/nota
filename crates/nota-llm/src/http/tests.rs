@@ -194,6 +194,47 @@ fn a_chunked_body_too_long_or_cut_short_is_refused() {
     ));
 }
 
+/// A chunked body exactly as long as the limit is read whole.
+#[test]
+fn a_chunked_body_at_its_limit_is_read() {
+    let mut bytes =
+        format!("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n{MAX_REPLY_LEN:x}\r\n")
+            .into_bytes();
+    bytes.extend(std::iter::repeat_n(b'x', MAX_REPLY_LEN));
+    bytes.extend_from_slice(b"\r\n0\r\n\r\n");
+    assert_eq!(read(&bytes).unwrap().body.len(), MAX_REPLY_LEN);
+}
+
+/// A reader that gives `.0`, then says once that it has ended, then gives
+/// `.1`, so a chunk can end short of its size with more bytes behind it.
+struct EndsOnce(Cursor<Vec<u8>>, Option<Cursor<Vec<u8>>>);
+
+impl Read for EndsOnce {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        match (n, self.1.take()) {
+            (0, Some(after)) => self.0 = after,
+            (_, after) => self.1 = after,
+        }
+        Ok(n)
+    }
+}
+
+/// A chunk shorter than its size is refused by its own size, not by
+/// what's read after it: here the bytes after the short chunk end the
+/// body as it should end.
+#[test]
+fn a_chunk_shorter_than_its_size_is_refused() {
+    // A whole chunk first, so the short one doesn't start the body.
+    let before = b"2\r\nok\r\n5\r\nab".to_vec();
+    let after = b"\r\n0\r\n\r\n".to_vec();
+    let mut input = EndsOnce(Cursor::new(before), Some(Cursor::new(after)));
+    let Err(HttpError::Io(e)) = body_in_chunks(&mut input) else {
+        panic!("a short chunk was read");
+    };
+    assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+}
+
 /// A status line may end at its code, with no reason after it.
 #[test]
 fn a_status_without_a_reason_is_read() {

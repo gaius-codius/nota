@@ -163,3 +163,114 @@ fn a_claude_result_unsure_or_out_of_shape_cant_be_used() {
         assert_eq!(got.to_string(), expected.to_string(), "{stdout}");
     }
 }
+
+/// A decider on `config`; these tests never ask it anything.
+fn decider(config: CliConfig) -> CliDecider {
+    let clock = Arc::new(nota_core::FakeClock::new(nota_core::SessionTime::ZERO));
+    CliDecider::new(config, Box::new(crate::prompt::English::new(None)), clock)
+}
+
+/// Every error that wraps another gives it as its source, so the reason
+/// can be followed to what failed.
+#[test]
+fn a_wrapped_error_is_the_source() {
+    let wrapping = [
+        CliError::Spawn(Cli::Claude, io::Error::other("spawn")),
+        CliError::Schema(Cli::Codex, io::Error::other("schema")),
+        CliError::Io(Cli::Codex, io::Error::other("io")),
+        CliError::WorkDir(PathBuf::from("work"), io::Error::other("work dir")),
+        CliError::Unreadable(Cli::Claude, ReplyError::CutShort),
+    ];
+    let sources: Vec<_> = wrapping
+        .iter()
+        .map(|e| e.source().map(ToString::to_string))
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            Some("spawn".to_owned()),
+            Some("schema".to_owned()),
+            Some("io".to_owned()),
+            Some("work dir".to_owned()),
+            Some(ReplyError::CutShort.to_string()),
+        ]
+    );
+    assert!(CliError::TooLong(Cli::Codex).source().is_none());
+}
+
+/// Only a program named by a path, started through a launcher, is looked
+/// for before it's run: a bare name is left to the launcher's exec, and
+/// without a launcher the spawn itself says it's missing.
+#[test]
+fn only_a_path_behind_a_launcher_is_checked() {
+    let launcher = Launcher {
+        program: PathBuf::from("/bin/true"),
+        args: Vec::new(),
+    };
+    let config = |program: &str, launcher: Option<Launcher>| {
+        let mut config = CliConfig::new(Cli::Codex, PathBuf::from("work"));
+        config.program = PathBuf::from(program);
+        config.launcher = launcher;
+        config
+    };
+    // One component: a name the launcher looks for on `PATH`.
+    let bare = decider(config("nota-no-such-cli", Some(launcher.clone())));
+    assert!(bare.check_program().is_ok());
+    // Two components, the fewest a path can have.
+    let path = decider(config("/nota-no-such-cli", Some(launcher)));
+    assert!(
+        matches!(
+            path.check_program(),
+            Err(CliError::Missing(Cli::Codex, p)) if p == Path::new("/nota-no-such-cli")
+        ),
+        "{:?}",
+        path.check_program()
+    );
+    let no_launcher = decider(config("/nota-no-such-cli", None));
+    assert!(no_launcher.check_program().is_ok());
+}
+
+/// A CLI that's there but can't be started is told apart from one that
+/// isn't there: only a spawn that found nothing is a missing CLI.
+#[test]
+fn a_spawn_that_finds_the_program_is_not_missing() {
+    let decider = decider(CliConfig::new(Cli::Claude, PathBuf::from("work")));
+    let denied = decider.failed(RunFailure::Spawn(io::ErrorKind::PermissionDenied.into()));
+    assert!(
+        matches!(&denied, Asked::Error(CliError::Spawn(Cli::Claude, e)) if e.kind() == io::ErrorKind::PermissionDenied),
+        "{denied:?}"
+    );
+    let missing = decider.failed(RunFailure::Spawn(io::ErrorKind::NotFound.into()));
+    assert!(
+        matches!(&missing, Asked::Error(CliError::Missing(Cli::Claude, p)) if p == Path::new("claude")),
+        "{missing:?}"
+    );
+}
+
+/// Neither CLI is given an API key from nota's environment: each runs on
+/// the subscription the user signed in to it with, and a key reaches a
+/// cloud model only through an endpoint's settings.
+#[test]
+fn a_cli_is_given_no_api_key() {
+    for cli in [Cli::Claude, Cli::Codex] {
+        let decider = decider(CliConfig::new(cli, PathBuf::from("work")));
+        let command = decider.command(&json!({}), None);
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        // Spelled out rather than read from the list, so a name dropped
+        // from it fails here.
+        assert_eq!(
+            removed,
+            [
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "CODEX_API_KEY",
+                "OPENAI_API_KEY"
+            ],
+            "{cli:?}"
+        );
+    }
+}

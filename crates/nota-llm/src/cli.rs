@@ -11,6 +11,11 @@
 //! `--tools ""` and no setting sources, Codex without the user's config
 //! and with its shell, web, app and browser tools turned off.
 //!
+//! Neither CLI is given an API key from nota's environment
+//! ([`API_KEY_VARS`]): with one, it would bill that key's account rather
+//! than the subscription. A key reaches a cloud model only through an
+//! endpoint's settings.
+//!
 //! Given a [`CliConfig::launcher`] (nota's own `engine` shim, as for
 //! llama-server; see [`crate::lifeline`]), the CLI is started through it
 //! and is killed when nota dies, however it dies.
@@ -81,6 +86,17 @@ pub const CODEX_TOOLS_OFF: [&str; 7] = [
     "browser_use",
     "computer_use",
     "in_app_browser",
+];
+
+/// The variables that would give a CLI an API key, removed from its
+/// environment so it runs on the user's subscription: Claude's
+/// (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`) and Codex's
+/// (`OPENAI_API_KEY`, `CODEX_API_KEY`).
+pub const API_KEY_VARS: [&str; 4] = [
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
 ];
 
 /// Which CLI.
@@ -304,6 +320,9 @@ impl CliDecider {
             .current_dir(&self.config.work_dir)
             // Whom the launcher ties the CLI to.
             .env(RECORDER_PID_VAR, std::process::id().to_string());
+        for key in API_KEY_VARS {
+            command.env_remove(key);
+        }
         match self.config.cli {
             Cli::Claude => command.args(claude_args(schema)),
             Cli::Codex => command.args(codex_args(schema_file)),

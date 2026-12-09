@@ -847,6 +847,7 @@ fn each_proposal_stands_where_its_outcome_and_the_text_put_it() {
         (at(Outcome::Card, None, false), TermOutcome::ToCheck),
         (at(Outcome::Card, accepted, true), TermOutcome::Accepted),
         (at(Outcome::Card, rejected, false), TermOutcome::KeptAsHeard),
+        (at(Outcome::Card, accepted, false), TermOutcome::Undone),
         (at(applied, None, true), TermOutcome::Fixed),
         (at(applied, rejected, false), TermOutcome::Undone),
         (
@@ -855,6 +856,14 @@ fn each_proposal_stands_where_its_outcome_and_the_text_put_it() {
         ),
         (at(Outcome::ToRank, None, false), TermOutcome::Placing),
         (at(Outcome::Rejected, accepted, true), TermOutcome::Accepted),
+        // Accepted from Terms, then undone: the review stays accepted,
+        // but the text no longer shows it.
+        (at(Outcome::Rejected, accepted, false), TermOutcome::Undone),
+        (at(Outcome::OverCap, accepted, false), TermOutcome::Undone),
+        (
+            at(Outcome::Superseded, accepted, false),
+            TermOutcome::Undone,
+        ),
         (
             at(Outcome::OverCap, rejected, false),
             TermOutcome::KeptAsHeard,
@@ -1397,4 +1406,17 @@ fn only_a_clean_up_run_going_holds_choices_back() {
     let seen: Vec<bool> = states.iter().map(|(state, _)| runs_now(state)).collect();
     let want: Vec<bool> = states.iter().map(|(_, running)| *running).collect();
     assert_eq!(seen, want);
+}
+
+/// A clean-up the store finds running when Review comes to write is said
+/// as Review's own check says it, so the user sees one message for both.
+#[test]
+fn a_clean_up_the_store_finds_running_is_reviews_message() {
+    let unsaved = Unsaved::from(StoreError::CleanUpRunning(SessionId::new(4)));
+    assert!(matches!(unsaved, Unsaved::CleanUpRunning), "{unsaved:?}");
+    let other = Unsaved::from(StoreError::NoSession(SessionId::new(4)));
+    assert!(
+        matches!(other, Unsaved::Store(StoreError::NoSession(id)) if id == SessionId::new(4)),
+        "{other:?}"
+    );
 }

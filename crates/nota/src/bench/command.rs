@@ -44,7 +44,7 @@ pub(crate) struct RunArgs {
     pub(crate) engines: Vec<EngineName>,
     /// Where the candidates come from.
     pub(crate) source: Source,
-    /// Whether C3 runs: off unless `--precheck on`.
+    /// Whether C3 runs: on unless `--precheck off`.
     pub(crate) precheck: Precheck,
     /// The folder each engine's log goes in.
     pub(crate) log: PathBuf,

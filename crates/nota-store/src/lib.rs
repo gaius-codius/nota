@@ -159,6 +159,10 @@ pub enum StoreError {
     /// A learned pair's span or term has no letters or digits. Nothing was
     /// stored.
     NoText,
+    /// The session's clean-up is running or trying again, so a correction
+    /// would be written over by its fixes when it ends. Nothing was
+    /// stored; the correction can be made once the clean-up ends.
+    CleanUpRunning(SessionId),
     /// Final-pass text that overlaps text stored for the track already,
     /// or ends past the point it's stored up to.
     FinalOverlap {
@@ -270,6 +274,7 @@ impl fmt::Display for StoreError {
                 pack.version
             ),
             Self::NoText => write!(f, "a learned pair needs heard text and a term"),
+            Self::CleanUpRunning(id) => write!(f, "session {}'s clean-up is running", id.get()),
             Self::FinalOverlap { track, start } => write!(
                 f,
                 "final-pass text on track {} from sample {} overlaps text already stored, \
