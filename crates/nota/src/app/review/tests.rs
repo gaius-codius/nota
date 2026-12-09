@@ -889,7 +889,19 @@ fn each_decision_says_why_in_words() {
             decided,
             ..base.clone()
         };
-        why(&p, stands)
+        why(&p, stands, None)
+    };
+    // The base's words, "met forming", with a fix the text shows there.
+    let fixed = line_with(
+        vec![applied_change(span(2, 3), "metformin")],
+        "take the metformin daily",
+    );
+    let superseded = |line| {
+        let p = Proposal {
+            decided: refused(),
+            ..base.clone()
+        };
+        why(&p, TermOutcome::Superseded, line)
     };
     let reads_twice = Decided::Refused {
         yes: None,
@@ -922,9 +934,10 @@ fn each_decision_says_why_in_words() {
             "the decider said yes, but it would read words twice",
         ),
         (says(refused(), TermOutcome::OverCap), "past the card cap"),
+        (superseded(Some(&fixed)), "a later fix changed these words"),
         (
-            says(refused(), TermOutcome::Superseded),
-            "a later fix changed these words",
+            superseded(None),
+            "a fix changed these words; it has since been undone",
         ),
         (
             says(sure(1.0), TermOutcome::Rejected),
@@ -963,7 +976,7 @@ fn what_the_user_did_is_said_instead_of_the_decision() {
         TermOutcome::KeptAsHeard,
     ]
     .into_iter()
-    .map(|stands| why(&fix, stands))
+    .map(|stands| why(&fix, stands, None))
     .collect();
     assert_eq!(
         said,
@@ -1115,6 +1128,70 @@ fn the_loop_reads_the_session_and_leaves_on_esc_or_q() {
 /// A key pressed with nothing held, as the screen takes it.
 fn press(page: &mut Review, code: KeyCode) {
     page.key(KeyEvent::new(code, KeyModifiers::NONE));
+}
+
+/// A card clean-up stored as superseded stays so when the fix that
+/// superseded it is undone: still not a card or counted, and Terms says
+/// the fix was undone rather than that a fix changed its words.
+#[test]
+fn a_stored_superseded_card_says_its_fix_was_undone() {
+    let fixture = Fixture::new("superseded-undone");
+    // A first run shows a card on "met forming".
+    fixture.add(&[proposal(
+        chunk(0),
+        span(2, 3),
+        ("met forming", "metoprolol"),
+        refused(),
+    )]);
+    fixture.place(&Placing {
+        cards: fixture.ids(),
+        ..Placing::default()
+    });
+    // A later run applies a fix there, and its end supersedes the card.
+    fixture.add(&[proposal(
+        chunk(0),
+        span(2, 3),
+        ("met forming", "metformin"),
+        applied(),
+    )]);
+    let ids = fixture.ids();
+    fixture.place(&Placing {
+        superseded: vec![ids[0]],
+        changes: vec![fix_change()],
+        applied: vec![ids[1]],
+        ..Placing::default()
+    });
+    let mut data = fixture.data(FakePlayer::default());
+    let (card, fix) = (fixture.correction(0), fixture.correction(1));
+    let stands = |data: &mut Data<'_>| {
+        let view = data.read().unwrap();
+        let row = view.terms.iter().find(|row| row.id == card).unwrap();
+        (
+            view.cards.len(),
+            view.counts.to_check,
+            row.outcome,
+            row.why.clone(),
+        )
+    };
+    assert_eq!(
+        stands(&mut data),
+        (
+            0,
+            0,
+            TermOutcome::Superseded,
+            "a later fix changed these words".to_owned()
+        )
+    );
+    data.act(ReviewAction::Undo(fix));
+    assert_eq!(
+        stands(&mut data),
+        (
+            0,
+            0,
+            TermOutcome::Superseded,
+            "a fix changed these words; it has since been undone".to_owned()
+        )
+    );
 }
 
 /// A card whose words another fix comes to cover is no longer open: not
