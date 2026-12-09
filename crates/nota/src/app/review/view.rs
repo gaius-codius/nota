@@ -640,6 +640,9 @@ pub(super) const fn outcome(proposal: &Proposal, in_text: bool) -> TermOutcome {
     match proposal.outcome {
         Outcome::Card if proposal.review.is_none() => TermOutcome::ToCheck,
         Outcome::Card if in_text => TermOutcome::Accepted,
+        // Accepted and then undone, or edited to another word: either way
+        // the user acted, and not by keeping what was heard.
+        Outcome::Card if accepted => TermOutcome::Undone,
         Outcome::Card => TermOutcome::KeptAsHeard,
         Outcome::Applied(Some(_)) if in_text => TermOutcome::Fixed,
         Outcome::Applied(Some(_)) => TermOutcome::Undone,

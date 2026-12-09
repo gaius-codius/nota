@@ -246,7 +246,7 @@ fn to_rank<'a>(
 }
 
 /// What the end of a run writes for a session with `proposals`,
-/// `recorded` of recording and its `chunks` with words, in session order:
+/// `recorded` of final text (see [`card_cap`]) and its `chunks` with words, in session order:
 /// the cards shown already that the applied fixes supersede, which take
 /// no place under the cap; its cards up to the cap; the rest over it,
 /// after them the yeses the applied fixes leave out, which take no place

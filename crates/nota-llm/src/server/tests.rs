@@ -89,7 +89,6 @@ fn a_launcher_runs_the_server() {
 /// however close, are left alone.
 #[test]
 fn the_server_is_given_no_llama_variables() {
-    let mut command = config(Device::Cpu).command(Path::new("/s.sock"));
     let names = [
         "LLAMA_ARG_MODEL",
         "PATH",
@@ -98,7 +97,8 @@ fn the_server_is_given_no_llama_variables() {
         "XLLAMA_A",
         "llama_arg_model",
     ];
-    forget_llama_vars(&mut command, names.map(OsString::from));
+    let command =
+        config(Device::Cpu).command_without(Path::new("/s.sock"), names.map(OsString::from));
     let envs: Vec<_> = command
         .get_envs()
         .map(|(name, value)| (name.to_string_lossy().into_owned(), value.is_none()))

@@ -311,14 +311,7 @@ impl CleanUpView {
             || "decider".to_owned(),
             |p| {
                 let by = &p.proposed.decided_by;
-                // Marked as Setup and Home mark it, so a decider that
-                // sends the transcript away is never named unmarked.
-                let cloud = if by.place == nota_core::decide::Place::Cloud {
-                    " ☁"
-                } else {
-                    ""
-                };
-                format!("{} · {}{cloud}", by.name, by.model)
+                format!("{} · {}{}", by.name, by.model, cloud_mark(by.place))
             },
         );
         // A chunk's candidates are given up on together, so count chunks,
@@ -346,12 +339,23 @@ impl CleanUpView {
                 fixed,
                 to_check,
                 not_boosted,
-                decider: proposals
-                    .last()
-                    .map(|p| shown_model(&p.proposed.decided_by.model)),
+                decider: proposals.last().map(|p| {
+                    let by = &p.proposed.decided_by;
+                    format!("{}{}", shown_model(&by.model), cloud_mark(by.place))
+                }),
                 packs,
             }),
         }
+    }
+}
+
+/// The mark after a decider's name if it's in the cloud, as Setup and
+/// Home mark it, so a decider that sends the transcript away is never
+/// named unmarked; nothing for a local one.
+fn cloud_mark(place: nota_core::decide::Place) -> &'static str {
+    match place {
+        nota_core::decide::Place::Cloud => " ☁",
+        nota_core::decide::Place::Local => "",
     }
 }
 
@@ -817,7 +821,13 @@ mod tests {
         .unwrap();
         db.with(|db| db.add_proposals(fixture.id, &[proposal]))
             .unwrap();
-        assert_eq!(fixture.read().jobs[3].engine, "claude · sonnet ☁");
+        let step = &fixture.read().jobs[3];
+        assert_eq!(step.engine, "claude · sonnet ☁");
+        // The decider the step draws, on its counts line.
+        assert_eq!(
+            step.counts.as_ref().and_then(|c| c.decider.as_deref()),
+            Some("sonnet ☁")
+        );
     }
 
     /// A proposal on the word at `position` of the chunk at `start`,

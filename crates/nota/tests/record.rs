@@ -2033,7 +2033,7 @@ fn a_moment_of_another_session_cant_play_while_one_records() {
     // audio well past it, not a pause a slow machine can outrun.
     assert!(
         wait_until(Duration::from_secs(20), || journaled_until(&tmp.0, 1)
-            >= 3 * 16_000),
+            >= 3 * u64::from(SampleRate::SPEECH.hz())),
         "{}",
         first.output()
     );

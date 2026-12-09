@@ -173,8 +173,14 @@ impl ServerConfig {
         }
     }
 
-    /// The command that starts a server listening on `socket`.
+    /// The command that starts a server listening on `socket`, without
+    /// the `LLAMA_` variables nota's environment has.
     fn command(&self, socket: &Path) -> Command {
+        self.command_without(socket, std::env::vars_os().map(|(name, _)| name))
+    }
+
+    /// [`Self::command`], with the environment's variable names `names`.
+    fn command_without(&self, socket: &Path, names: impl IntoIterator<Item = OsString>) -> Command {
         let mut args: Vec<OsString> = vec![
             "--model".into(),
             self.model.clone().into(),
@@ -202,8 +208,7 @@ impl ServerConfig {
             None => Command::new(&self.program),
         };
         command.args(args);
-        // The names the server would inherit from nota.
-        forget_llama_vars(&mut command, std::env::vars_os().map(|(name, _)| name));
+        forget_llama_vars(&mut command, names);
         command
     }
 }
