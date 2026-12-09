@@ -153,6 +153,28 @@ impl Endpoint {
         if loopback { Place::Local } else { Place::Cloud }
     }
 
+    /// The host as written: a name, or an address (an IPv6 one in
+    /// brackets). Who the transcript goes to, for a server elsewhere.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The host and its port, `localhost:8002`: where the server is, as
+    /// the engines screen says it.
+    #[must_use]
+    pub fn authority(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+
+    /// Whether the server takes a connection within `limit`, at any of
+    /// its host's addresses: the engines screen's test of whether it's
+    /// offline. It's closed at once; nothing is sent.
+    #[must_use]
+    pub fn takes_connections(&self, limit: Duration) -> bool {
+        connect_now(self.bare_host(), self.port, limit).is_ok()
+    }
+
     /// The `Host` header's value: the host, and the port unless it's 80.
     fn host_header(&self) -> String {
         if self.port == 80 {

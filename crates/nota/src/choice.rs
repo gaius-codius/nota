@@ -17,6 +17,11 @@
 //! pack 3f…(64 hex digits)… pharmacy 2026.11
 //! ```
 //!
+//! A session that chose the settings' endpoint also keeps the address it
+//! was chosen at, escaped as a pack's name is (`endpoint
+//! http://localhost:8002/v1`), so clean-up never sends its transcript to
+//! another server the settings name later.
+//!
 //! A pack line holds the pack's digest, then its name and version, each
 //! with `\` written `\\`, a space `\s`, a tab `\t`, a line break `\n` and a
 //! carriage return `\r`. Packs are in the order chosen; no pack line is a
@@ -48,7 +53,7 @@ const MAX_LEN: usize = 64 * 1024;
 const MAX_PACKS: usize = 256;
 
 /// The decider a session's clean-up asks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub(crate) enum Decider {
     /// The local model the settings describe.
     #[default]
@@ -57,11 +62,15 @@ pub(crate) enum Decider {
     Claude,
     /// The user's own `codex exec`: the transcript leaves the machine.
     Codex,
+    /// The OpenAI-compatible server the settings name: on this machine or
+    /// not, as its address says.
+    Endpoint,
 }
 
 impl Decider {
-    /// Every decider, in the order the engines screen lists them.
-    pub(crate) const ALL: [Self; 3] = [Self::Local, Self::Claude, Self::Codex];
+    /// Every decider, in the order the engines screen lists them: the
+    /// endpoint last, since it's listed only when the settings name one.
+    pub(crate) const ALL: [Self; 4] = [Self::Local, Self::Claude, Self::Codex, Self::Endpoint];
 
     /// Its name in nota's own files.
     pub(crate) const fn as_str(self) -> &'static str {
@@ -69,6 +78,7 @@ impl Decider {
             Self::Local => "local",
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Endpoint => "endpoint",
         }
     }
 
@@ -121,6 +131,10 @@ pub(crate) struct SessionChoice {
     pub(crate) packs: Vec<ChosenPack>,
     /// The decider its clean-up asks.
     pub(crate) decider: Decider,
+    /// The endpoint's address as the settings gave it when the recording
+    /// started, for a session that chose the endpoint; `None` if they
+    /// named none then.
+    pub(crate) endpoint: Option<String>,
 }
 
 /// Writes `choice` into `dir`, a session's directory, on `fs`: written
@@ -195,6 +209,9 @@ fn encode(choice: &SessionChoice) -> String {
         HEADER.to_owned(),
         format!("decider {}", choice.decider.as_str()),
     ];
+    if let Some(url) = &choice.endpoint {
+        lines.push(format!("endpoint {}", escape(url)));
+    }
     for pack in &choice.packs {
         lines.push(format!("pack {}", pack_text(pack)));
     }
@@ -221,6 +238,8 @@ fn decode(bytes: &[u8]) -> Result<SessionChoice, String> {
                 choice.decider = Decider::parse(value)?;
                 decider_seen = true;
             }
+            "endpoint" if choice.endpoint.is_some() => return Err("endpoint twice".to_owned()),
+            "endpoint" => choice.endpoint = Some(unescape(value)?),
             "pack" if choice.packs.len() == MAX_PACKS => {
                 return Err(format!("more than {MAX_PACKS} packs"));
             }

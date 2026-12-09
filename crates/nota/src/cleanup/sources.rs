@@ -1,8 +1,14 @@
 //! Where the app's clean-up finds its decider and packs: what each session
 //! chose in Setup ([`crate::choice`], kept in its directory), the decider
 //! that names (the local one the settings describe, [`crate::settings`],
-//! or the user's own `claude -p` or `codex exec`), and the packs installed
-//! in the data directory's `packs/` folder.
+//! the user's own `claude -p` or `codex exec`, or the OpenAI-compatible
+//! endpoint the settings name), and the packs installed in the data
+//! directory's `packs/` folder.
+//!
+//! The endpoint is asked only while the settings name the address the
+//! session kept when it started: one the user points elsewhere later, to a
+//! server on another machine say, never gets a transcript recorded while
+//! it pointed here.
 //!
 //! The settings file is read again at each run (and each look at the
 //! queue), so a decider set up while nota is open is used from the next run
@@ -20,6 +26,8 @@ use nota_core::decide::Place;
 use nota_core::{Clock, SessionId};
 #[cfg(unix)]
 use nota_llm::cli::{Cli, CliConfig, CliDecider};
+#[cfg(unix)]
+use nota_llm::endpoint::{Endpoint, EndpointDecider};
 #[cfg(unix)]
 use nota_llm::local::LocalDecider;
 #[cfg(unix)]
@@ -88,12 +96,15 @@ impl Installed {
 }
 
 impl Sources for Installed {
-    fn decider(&self, chosen: Decider) -> Setup {
+    fn decider(&self, chosen: &SessionChoice) -> Setup {
         #[cfg(unix)]
-        let decider = match chosen {
+        let decider = match chosen.decider {
             Decider::Local => local_decider(&self.env, &self.clock),
             Decider::Claude => cli_decider(Cli::Claude, &self.env, &self.clock),
             Decider::Codex => cli_decider(Cli::Codex, &self.env, &self.clock),
+            Decider::Endpoint => {
+                endpoint_decider(&self.env, &self.clock, chosen.endpoint.as_deref())
+            }
         };
         // Deciders are set up on unix only.
         #[cfg(not(unix))]
@@ -142,6 +153,57 @@ pub(crate) fn local_decider(env: &Environment, clock: &Arc<dyn Clock>) -> Setup 
             let decider = LocalDecider::new(*config, prompt, Arc::clone(clock));
             Setup::Ready(Box::new(decider), by)
         }
+    }
+}
+
+/// The endpoint the settings in `env` name, timed by `clock`, as long as
+/// it's the one at `kept`, the address the session kept when it started.
+/// It isn't set up while the settings name none; it can't be used while
+/// they name one that can't be, or one at another address.
+#[cfg(unix)]
+pub(crate) fn endpoint_decider(
+    env: &Environment,
+    clock: &Arc<dyn Clock>,
+    kept: Option<&str>,
+) -> Setup {
+    let config = match settings::endpoint(env) {
+        settings::EndpointSetting::None => return Setup::NotSetUp,
+        settings::EndpointSetting::Unreadable(why) | settings::EndpointSetting::Unusable(why) => {
+            return Setup::Unavailable(format!("the endpoint can't be used: {why}"));
+        }
+        settings::EndpointSetting::Ready(config) => config,
+    };
+    // Compared as parsed addresses, so a slash at the end, or the port
+    // written or left as 80, isn't a change.
+    let chosen = kept.and_then(|url| Endpoint::parse(url).ok());
+    if chosen.as_ref() != Some(&config.endpoint) {
+        return Setup::Unavailable(moved(kept, &config.endpoint));
+    }
+    let by = DecidedBy {
+        name: config.endpoint.to_string(),
+        model: config.model.clone().unwrap_or_else(|| "default".to_owned()),
+        place: config.endpoint.place(),
+    };
+    let prompt = Box::new(nota_llm::prompt::English::new(None));
+    Setup::Ready(
+        Box::new(EndpointDecider::new(config, prompt, Arc::clone(clock))),
+        by,
+    )
+}
+
+/// Why a session that chose the endpoint at `kept` isn't sent to the one
+/// the settings name now, at `now`.
+#[cfg(unix)]
+fn moved(kept: Option<&str>, now: &Endpoint) -> String {
+    match kept {
+        Some(kept) => format!(
+            "this recording chose the endpoint at {kept}, and the settings now name {now}: \
+             its transcript isn't sent to another server"
+        ),
+        None => format!(
+            "this recording chose the endpoint when the settings named none: \
+             its transcript isn't sent to {now}"
+        ),
     }
 }
 

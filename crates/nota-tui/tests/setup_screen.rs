@@ -259,3 +259,56 @@ fn setup_engines_cloud() {
     let terminal = draw(&mut setup, 62, 20);
     insta::assert_snapshot!(terminal.backend());
 }
+
+/// The mockup's engines with an endpoint the settings name, last:
+/// `endpoint`'s row, with the decider at `chosen`.
+fn with_endpoint(chosen: usize, endpoint: EngineOption) -> Engines {
+    let mut engines = engines(chosen);
+    engines.deciders.push(endpoint);
+    engines
+}
+
+/// Acceptance (#351): the engines screen lists the endpoint the settings
+/// name under Fix terms, by its model, with its host and port and its
+/// status: here on this machine, and offline.
+#[test]
+fn setup_engines_endpoint_offline() {
+    let endpoint = engine("gpt-oss-20b", "localhost:8002", EngineStatus::Offline, None);
+    let mut setup = Setup::new("9 Oct, 14:05", "parakeet", Theme::default())
+        .with_engines(with_endpoint(0, endpoint));
+    press(&mut setup, KeyCode::Char('m'));
+    let terminal = draw(&mut setup, 62, 20);
+    insta::assert_snapshot!(terminal.backend());
+}
+
+/// Acceptance (#351): an endpoint on another machine, chosen, is `☁
+/// cloud`, and the bottom border says the transcript leaves the machine.
+#[test]
+fn setup_engines_endpoint_cloud() {
+    let endpoint = engine(
+        "gpt-oss-20b",
+        "gpu-box.example:8080",
+        EngineStatus::Cloud,
+        Some("gpu-box.example"),
+    );
+    let mut setup = Setup::new("9 Oct, 14:05", "parakeet", Theme::default())
+        .with_engines(with_endpoint(3, endpoint));
+    press(&mut setup, KeyCode::Char('m'));
+    let terminal = draw(&mut setup, 62, 20);
+    insta::assert_snapshot!(terminal.backend());
+}
+
+/// Acceptance (#351): with an endpoint on another machine chosen, Setup
+/// says in words that the transcript and its terms go to its host.
+#[test]
+fn setup_m3_endpoint_cloud() {
+    let endpoint = engine(
+        "gpt-oss-20b",
+        "gpu-box.example:8080",
+        EngineStatus::Cloud,
+        Some("gpu-box.example"),
+    );
+    let mut setup = m3_setup(0).with_engines(with_endpoint(3, endpoint));
+    let terminal = draw(&mut setup, 72, 20);
+    insta::assert_snapshot!(terminal.backend());
+}

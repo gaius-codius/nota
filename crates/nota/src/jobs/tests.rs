@@ -99,6 +99,8 @@ struct Fake {
     clock: Option<Arc<nota_core::FakeClock>>,
     /// How long each run takes on `clock`.
     takes: Duration,
+    /// The decider each session's clean-up asks; none for the rest.
+    deciders: BTreeMap<SessionId, Decider>,
 }
 
 impl Fake {
@@ -176,6 +178,12 @@ impl Worker for Fake {
 
     fn lacks(&self, _job: &Job) -> Option<Wait> {
         self.no_engine.then_some(Wait::Engine)
+    }
+
+    fn decider(&self, job: &Job) -> Option<Decider> {
+        (job.kind == JobKind::CleanUp)
+            .then(|| self.deciders.get(&job.session).copied())
+            .flatten()
     }
 }
 
@@ -988,7 +996,7 @@ fn backed_off_after_answer(name: &str, kind: JobKind) -> Vec<(SessionId, JobKind
     let mut runner = loop_with_clock(&db, &Fake::default(), &clock);
     let jobs = db.with(|db| db.jobs()).unwrap();
     for job in &jobs {
-        let mut retry = Retry::first(job.kind, SessionTime::ZERO);
+        let mut retry = Retry::first(Engine::new(job.kind, None), SessionTime::ZERO);
         for _ in 0..3 {
             retry = retry.failed_again(SessionTime::ZERO);
         }
@@ -1094,15 +1102,131 @@ fn a_final_pass_backed_off_doesnt_hold_up_a_clean_up_retry() {
     let mut runner = loop_with_clock(&db, &Fake::default(), &clock);
     // The final pass ended first and has backed off to 40 s; the clean-up
     // job ended a second later at the shortest spacing.
-    let mut backed_off = Retry::first(JobKind::FinalPass, SessionTime::ZERO);
+    let mut backed_off = Retry::first(Engine::new(JobKind::FinalPass, None), SessionTime::ZERO);
     for _ in 0..3 {
         backed_off = backed_off.failed_again(SessionTime::ZERO);
     }
     runner.retries.insert(pass.id, backed_off);
     let one = SessionTime::from_nanos(1_000_000_000);
-    runner
+    runner.retries.insert(
+        clean_up.id,
+        Retry::first(Engine::new(JobKind::CleanUp, None), one),
+    );
+    let next = due_after(&runner, &clock, Duration::from_secs(6));
+    assert_eq!((next.session, next.kind), (S2, JobKind::CleanUp));
+}
+
+/// A library with sessions `S1` and `S2` whose only waiting jobs are
+/// their clean-ups, each down once with its engine; and those jobs.
+fn two_clean_ups(name: &str) -> (TestDir, Writer, Job, Job) {
+    let (dir, db) = library(name, &[]);
+    for session in [S1, S2] {
+        db.with(|db| {
+            db.create_session(&NewSession::bare(session))?;
+            db.finish_recording(session, None)
+        })
+        .unwrap();
+    }
+    let jobs = db.with(|db| db.jobs()).unwrap();
+    for job in &jobs {
+        let end = if job.kind == JobKind::CleanUp {
+            JobEnd::EngineDown("down".into())
+        } else {
+            JobEnd::Done
+        };
+        db.with(|db| db.end_job(job.id, &end)).unwrap();
+    }
+    let clean_up = |session| {
+        jobs.iter()
+            .find(|job| job.session == session && job.kind == JobKind::CleanUp)
+            .unwrap()
+            .clone()
+    };
+    let (one, two) = (clean_up(S1), clean_up(S2));
+    (dir, db, one, two)
+}
+
+/// A worker whose `S1` clean-up asks Claude and `S2`'s the local decider.
+fn claude_and_local() -> Fake {
+    Fake {
+        deciders: BTreeMap::from([(S1, Decider::Claude), (S2, Decider::Local)]),
+        ..Fake::default()
+    }
+}
+
+/// Acceptance (#354): the local decider answering a clean-up resets the
+/// spacing only of clean-ups that ask it: a session waiting on Claude
+/// keeps its backed-off wait.
+#[test]
+fn a_local_answer_leaves_a_claude_clean_up_backed_off() {
+    let (_dir, db, claude, local) = two_clean_ups("decider-own-reset");
+    let clock = Arc::new(nota_core::FakeClock::new(SessionTime::ZERO));
+    let mut runner = loop_with_clock(&db, &claude_and_local(), &clock);
+    for (job, decider) in [(&claude, Decider::Claude), (&local, Decider::Local)] {
+        let mut retry = Retry::first(
+            Engine::new(JobKind::CleanUp, Some(decider)),
+            SessionTime::ZERO,
+        );
+        for _ in 0..3 {
+            retry = retry.failed_again(SessionTime::ZERO);
+        }
+        runner.retries.insert(job.id, retry);
+    }
+    // The local session's run gets an answer from its decider, and ends.
+    runner.note_retry(&local, &JobEnd::Done, true);
+    let again: Vec<(JobId, u32)> = runner
         .retries
-        .insert(clean_up.id, Retry::first(JobKind::CleanUp, one));
+        .iter()
+        .map(|(id, retry)| (*id, retry.again))
+        .collect();
+    assert_eq!(again, [(claude.id, 3)]);
+}
+
+/// The same decider answering for another session puts a backed-off
+/// clean-up on it back to the shortest wait.
+#[test]
+fn an_answer_from_the_same_decider_resets_the_wait() {
+    let (_dir, db, first, second) = two_clean_ups("decider-same-reset");
+    let clock = Arc::new(nota_core::FakeClock::new(SessionTime::ZERO));
+    let worker = Fake {
+        deciders: BTreeMap::from([(S1, Decider::Claude), (S2, Decider::Claude)]),
+        ..Fake::default()
+    };
+    let mut runner = loop_with_clock(&db, &worker, &clock);
+    let mut retry = Retry::first(
+        Engine::new(JobKind::CleanUp, Some(Decider::Claude)),
+        SessionTime::ZERO,
+    );
+    for _ in 0..3 {
+        retry = retry.failed_again(SessionTime::ZERO);
+    }
+    runner.retries.insert(first.id, retry);
+    runner.note_retry(&second, &JobEnd::Done, true);
+    assert_eq!(runner.retries.get(&first.id).map(|r| r.again), Some(0));
+}
+
+/// Acceptance (#354): while Claude's clean-up waits out a long spacing,
+/// a clean-up on the local decider that's due still runs: each decider's
+/// retries take turns among themselves.
+#[test]
+fn a_backed_off_decider_doesnt_hold_up_another_s_clean_up() {
+    let (_dir, db, claude, local) = two_clean_ups("decider-own-turn");
+    let clock = Arc::new(nota_core::FakeClock::new(SessionTime::ZERO));
+    let mut runner = loop_with_clock(&db, &claude_and_local(), &clock);
+    // Claude's clean-up ended first and has backed off to 40 s; the local
+    // one ended a second later, at the shortest spacing, so it's behind
+    // Claude's in turn order.
+    let mut backed_off = Retry::first(
+        Engine::new(JobKind::CleanUp, Some(Decider::Claude)),
+        SessionTime::ZERO,
+    );
+    for _ in 0..3 {
+        backed_off = backed_off.failed_again(SessionTime::ZERO);
+    }
+    runner.retries.insert(claude.id, backed_off);
+    let one = SessionTime::from_nanos(1_000_000_000);
+    let first = Retry::first(Engine::new(JobKind::CleanUp, Some(Decider::Local)), one);
+    runner.retries.insert(local.id, first);
     let next = due_after(&runner, &clock, Duration::from_secs(6));
     assert_eq!((next.session, next.kind), (S2, JobKind::CleanUp));
 }

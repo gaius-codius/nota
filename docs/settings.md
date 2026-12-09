@@ -25,8 +25,9 @@ Setup's engines screen (`m` on the new recording screen) lists the local
 decider with its status: `✓ ready`, `○ not set up` when the file names no
 program or no model, or `!` and the reason when it names one nota can't
 use. The same screen offers your own `claude` and `codex` CLIs instead,
-marked `☁` because the transcript leaves your machine. `space` chooses one
-for this recording, and `d` makes it the default.
+marked `☁` because the transcript leaves your machine, and the endpoint
+the settings name, if they name one (see "The endpoint"). `space` chooses
+one for this recording, and `d` makes it the default.
 
 ## A complete example
 
@@ -45,8 +46,8 @@ device = "Vulkan0"
 
 The file holds the table `[local_decider]`, with the four keys below. All
 of them are text, in quotes. It may also hold `[hotword_pass]` (see "The
-hotword pass") and `[clean_up]` (see "The clean-up table"); any other
-table is a mistake. You can leave out any of them.
+hotword pass"), `[clean_up]` (see "The clean-up table") and `[endpoint]`
+(see "The endpoint"); any other table is a mistake. You can leave out any of them.
 
 ## The keys
 
@@ -149,6 +150,48 @@ or without a settings file, it's on; `false` turns it off. If the settings
 file can't be used, the clean-up job doesn't start the decider at all, and
 the engines screen says what's wrong with the file.
 
+## The endpoint
+
+Instead of the local decider, clean-up can ask a server that speaks
+OpenAI's chat API and that nota doesn't run: `llama-server` started by
+you, Ollama, or a server on another machine. The table `[endpoint]` names
+it:
+
+```toml
+[endpoint]
+url = "http://localhost:8002/v1"
+model = "gpt-oss-20b"
+```
+
+With the table, the engines screen lists it under "Fix terms", named by
+its model, with its host and port (`localhost:8002`). Without the table
+there's no such row. Its status:
+
+- `✓ ready` when it's on this machine (`localhost`, or an address such as
+  `127.0.0.1` or `[::1]`) and takes a connection;
+- `○ offline` when it's on this machine and doesn't;
+- `☁ cloud` when it's anywhere else, a machine on your own network
+  included: choosing it sends the transcript and its terms to that host,
+  and Setup says so. nota doesn't try to reach it until clean-up runs.
+
+A recording that chose the endpoint keeps its address. If the settings
+name another address by the time clean-up runs, clean-up doesn't send
+the transcript there: it waits, and Processing says why. Put the old
+address back, or record again with the new one chosen.
+
+### `url`
+
+The address the server's API is under, as other clients take it, such as
+`"http://localhost:11434/v1"` for Ollama. Text, in quotes. Only `http://`
+for now, with no user name or password in it: a server that needs TLS or
+a key waits for a later version.
+
+### `model`
+
+The model to ask for, as the server names it. Text, in quotes. Without it,
+nota names none, and the server uses its own; the engines screen then
+calls it `endpoint`.
+
 ## When the decider isn't set up
 
 If there's no settings file, or the file doesn't give both `program` and
@@ -180,13 +223,19 @@ These are the reasons the last message gives:
 |---|---|
 | not UTF-8 text | Save the file as UTF-8. |
 | not TOML: `<detail>` | The file isn't valid TOML. The detail names the line. Check the quotes around each value. |
-| nota has no setting `<key>` | The file has a table or key outside `[local_decider]`, `[hotword_pass]` and `[clean_up]`. Move a key such as `program` under the `[local_decider]` line, check the table's spelling, or remove it. |
+| nota has no setting `<key>` | The file has a table or key outside `[local_decider]`, `[hotword_pass]`, `[clean_up]` and `[endpoint]`. Move a key such as `program` under the `[local_decider]` line, check the table's spelling, or remove it. |
 | local_decider isn't a table | `local_decider` is written as a value. Write it as the table `[local_decider]`, with the keys on the lines below. |
 | nota has no setting local_decider.`<key>` | That key isn't one of `program`, `model`, `device` and `socket_dir`. Check its spelling, or remove it. |
 | local_decider.`<key>` isn't text | Put the value in quotes. |
 | clean_up isn't a table | `clean_up` is written as a value. Write it as the table `[clean_up]`, with its key on the line below. |
 | nota has no setting clean_up.`<key>` | That key isn't `similarity_precheck`. Check its spelling, or remove it. |
 | clean_up.similarity_precheck isn't true or false | Write `true` or `false`, with no quotes. |
+| endpoint isn't a table | `endpoint` is written as a value. Write it as the table `[endpoint]`, with its keys on the lines below. |
+| nota has no setting endpoint.`<key>` | That key isn't `url` or `model`. Check its spelling, or remove it. |
+| endpoint.`<key>` isn't text | Put the value in quotes. |
+| endpoint.url is missing | The table names no address. Give `url`, or remove the table. |
+| endpoint.url can't be used: `<reason>` | The reason says what's wrong with the address; see "The endpoint". |
+| endpoint.model is empty | Give the model's name, or remove the key. |
 | local_decider.program is empty | Give the program's path or name, or remove the key. |
 | local_decider.`<key>` starts with ~/ but there's no home directory | nota found no home folder. Set `HOME`, or give an absolute path. |
 | local_decider.`<key>` must be an absolute path or start with ~/: `<text>` | Write the path in full from `/`, or from `~/` (see "Paths"). |

@@ -1,0 +1,24 @@
+---
+source: crates/nota-tui/tests/setup_screen.rs
+expression: terminal.backend()
+---
+"╭─ ≈ nota · engines ─────────────────────────────── default ─╮"
+"│                                                            │"
+"│ Transcribe                                                 │"
+"│   ● parakeet v3    local · cpu                     ✓ ready │"
+"│                                                            │"
+"│ Fix terms                                                  │"
+"│ ▸ ● qwen 3.5 4b    local · vulkan0                 ✓ ready │"
+"│   ○ claude         your CLI login                  ☁ cloud │"
+"│   ○ codex          your CLI login                  ☁ cloud │"
+"│   ○ gpt-oss-20b    localhost:8002                ○ offline │"
+"│                                                            │"
+"│   Summaries come in a later version.                       │"
+"│                                                            │"
+"│                                                            │"
+"│                                                            │"
+"│                                                            │"
+"│                                                            │"
+"│                                                            │"
+"│                                                            │"
+"╰─ space choose  d default  esc done ─── ✓ stays on machine ─╯"

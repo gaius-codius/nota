@@ -91,3 +91,138 @@ fn places_and_deciders_agree() {
     }
     assert_eq!(at(9), Decider::Local);
 }
+
+/// A folder holding a settings file with `text`, removed when dropped.
+struct Settings(PathBuf);
+
+impl Settings {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test scaffolding outside the recorder's write path"
+    )]
+    fn new(name: &str, text: &str) -> std::io::Result<Self> {
+        let dir = std::env::temp_dir().join(format!("nota-engines-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join("settings.toml"), text)?;
+        Ok(Self(dir))
+    }
+
+    /// The engines listed with these settings, `chosen` chosen and
+    /// `default` the default.
+    fn listed(&self, chosen: Decider, default: Decider) -> Engines {
+        let env = Environment {
+            settings: Some(self.0.join("settings.toml")),
+            ..env(None)
+        };
+        listed(None, &env, chosen, default)
+    }
+}
+
+impl Drop for Settings {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test scaffolding outside the recorder's write path"
+    )]
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The endpoint the settings name, as its row shows it: the fourth and
+/// last, if there are four.
+fn endpoint_row_of(settings: &Settings) -> Option<EngineOption> {
+    let shown = settings.listed(Decider::Local, Decider::Local);
+    let [_, _, _, endpoint] = &shown.deciders[..] else {
+        return None;
+    };
+    Some(endpoint.clone())
+}
+
+/// Acceptance (#351): an endpoint on this machine is listed last, by its
+/// model, with its host and port, ready while something listens there and
+/// offline once nothing does; the transcript stays on the machine.
+#[test]
+fn an_endpoint_here_is_ready_while_it_listens() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let settings = Settings::new(
+        "endpoint-here",
+        &format!("[endpoint]\nurl = 'http://127.0.0.1:{port}/v1'\nmodel = 'gpt-oss-20b'\n"),
+    )
+    .unwrap();
+    let row = |status| EngineOption {
+        name: "gpt-oss-20b".to_owned(),
+        runs_on: format!("127.0.0.1:{port}"),
+        status,
+        sends_to: None,
+    };
+    assert_eq!(endpoint_row_of(&settings), Some(row(EngineStatus::Ready)));
+    // Nothing listens there once the listener is dropped.
+    drop(listener);
+    assert_eq!(endpoint_row_of(&settings), Some(row(EngineStatus::Offline)));
+}
+
+/// Acceptance (#351): an endpoint on another machine is `☁ cloud`, and
+/// the transcript goes to its host; one with no model is named `endpoint`.
+#[test]
+fn an_endpoint_elsewhere_is_cloud_and_sent_to_its_host() {
+    let settings = Settings::new(
+        "endpoint-cloud",
+        "[endpoint]\nurl = 'http://gpu-box.example:8080/v1'\n",
+    )
+    .unwrap();
+    assert_eq!(
+        endpoint_row_of(&settings),
+        Some(EngineOption {
+            name: "endpoint".to_owned(),
+            runs_on: "gpu-box.example:8080".to_owned(),
+            status: EngineStatus::Cloud,
+            sends_to: Some("gpu-box.example".to_owned()),
+        })
+    );
+}
+
+/// An endpoint table that can't be used is listed, saying why.
+#[test]
+fn an_unusable_endpoint_is_listed_with_its_problem() {
+    let settings = Settings::new("endpoint-unusable", "[endpoint]\nmodel = 'm'\n").unwrap();
+    let row = endpoint_row_of(&settings).unwrap();
+    assert_eq!(
+        row.status,
+        EngineStatus::Problem(format!(
+            "the settings {} aren't usable: endpoint.url is missing",
+            settings.0.join("settings.toml").display()
+        ))
+    );
+    assert_eq!((row.name.as_str(), row.sends_to), ("endpoint", None));
+}
+
+/// Acceptance (#351): settings that name no endpoint, or that can't be
+/// read to tell, list no endpoint row.
+#[test]
+fn without_an_endpoint_there_is_no_row() {
+    for (name, text) in [
+        ("endpoint-none", "[local_decider]\nmodel = '/m'\n"),
+        ("endpoint-unreadable", "[endpoint\n"),
+    ] {
+        let settings = Settings::new(name, text).unwrap();
+        let shown = settings.listed(Decider::Local, Decider::Local);
+        let names: Vec<&str> = shown.deciders.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, ["local model", "claude", "codex"], "{text}");
+    }
+}
+
+/// A remembered endpoint the settings no longer name gives way to the
+/// local decider, so the screen shows what a recording would keep.
+#[test]
+fn an_endpoint_that_is_not_listed_gives_way_to_the_local_decider() {
+    let settings = Settings::new("endpoint-gone", "").unwrap();
+    let shown = settings.listed(Decider::Endpoint, Decider::Endpoint);
+    assert_eq!((shown.chosen, shown.default), (0, 0));
+    assert_eq!(at(shown.chosen), Decider::Local);
+    // Listed, it's chosen where it is.
+    let settings = Settings::new("endpoint-there", "[endpoint]\nurl = 'http://gpu-box'\n").unwrap();
+    let shown = settings.listed(Decider::Endpoint, Decider::Local);
+    assert_eq!((shown.chosen, shown.default), (3, 0));
+    assert_eq!(at(shown.chosen), Decider::Endpoint);
+}

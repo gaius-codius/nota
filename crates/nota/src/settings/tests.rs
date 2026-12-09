@@ -950,3 +950,104 @@ fn the_guide_describes_the_hotword_pass() {
         assert!(section.contains(&row), "not in the guide: {row}");
     }
 }
+
+/// What the settings in `text` leave the endpoint as: its URL and model,
+/// or the reason it can't be used (`Err(Some)`), or none (`Err(None)`).
+fn endpoint_in(text: &str) -> Result<(String, Option<String>), Option<String>> {
+    let dir = TestDir::new("endpoint");
+    let file = dir.settings(text);
+    match endpoint(&dir.env()) {
+        EndpointSetting::Ready(config) => Ok((config.endpoint.to_string(), config.model)),
+        EndpointSetting::Unusable(why) => Err(Some(why.to_string().replace(
+            &format!("the settings {} aren't usable: ", file.display()),
+            "",
+        ))),
+        EndpointSetting::None => Err(None),
+        EndpointSetting::Unreadable(why) => panic!("unreadable: {why}"),
+    }
+}
+
+/// An `[endpoint]` table gives the server's URL and the model to ask for,
+/// or the server's own model without one.
+#[test]
+fn an_endpoint_table_gives_its_url_and_model() {
+    assert_eq!(
+        endpoint_in("[endpoint]\nurl = 'http://localhost:8002/v1'\nmodel = 'gpt-oss-20b'\n"),
+        Ok((
+            "http://localhost:8002/v1".to_owned(),
+            Some("gpt-oss-20b".to_owned())
+        ))
+    );
+    assert_eq!(
+        endpoint_in("[endpoint]\nurl = 'http://gpu-box:8080'\n"),
+        Ok(("http://gpu-box:8080".to_owned(), None))
+    );
+}
+
+/// Without a file, or without the table, the settings name no endpoint.
+#[test]
+fn without_an_endpoint_table_there_is_none() {
+    assert_eq!(endpoint_in("[local_decider]\nmodel = '/m'\n"), Err(None));
+    let dir = TestDir::new("endpoint-no-file");
+    assert!(matches!(endpoint(&dir.env()), EndpointSetting::None));
+    let no_home = Environment {
+        settings: None,
+        ..dir.env()
+    };
+    assert!(matches!(endpoint(&no_home), EndpointSetting::None));
+}
+
+/// An endpoint table nota can't use says why, naming the key.
+#[test]
+fn an_unusable_endpoint_says_why() {
+    let why = |text: &str| endpoint_in(text).unwrap_err().unwrap();
+    assert_eq!(why("[endpoint]\nmodel = 'm'\n"), "endpoint.url is missing");
+    assert_eq!(
+        why("[endpoint]\nurl = 'https://api.example.com/v1'\n"),
+        "endpoint.url can't be used: https isn't supported yet: use an http:// address"
+    );
+    assert_eq!(
+        why("[endpoint]\nurl = 'http://a'\nmodel = ''\n"),
+        "endpoint.model is empty"
+    );
+    assert_eq!(why("[endpoint]\nurl = 3\n"), "endpoint.url isn't text");
+    assert_eq!(
+        why("[endpoint]\nurl = 'http://a'\nkey = 'k'\n"),
+        "nota has no setting endpoint.key"
+    );
+    assert_eq!(why("endpoint = 'http://a'\n"), "endpoint isn't a table");
+}
+
+/// A file that isn't TOML may name an endpoint or not: it's unreadable,
+/// not none. A mistake in the endpoint's table leaves the local decider
+/// as it was.
+#[test]
+fn a_bad_endpoint_table_leaves_the_local_decider_alone() {
+    let dir = TestDir::new("endpoint-broken-file");
+    dir.settings("[endpoint\n");
+    assert!(matches!(
+        endpoint(&dir.env()),
+        EndpointSetting::Unreadable(Unavailable::Invalid(..))
+    ));
+    let dir = TestDir::new("endpoint-bad-table");
+    dir.settings("[endpoint]\nurl = 'ftp://a'\n");
+    assert!(matches!(local_decider(&dir.env()), LocalDecider::NotSetUp));
+}
+
+/// The guide describes, under "The endpoint", every key its table may
+/// hold and no other.
+#[test]
+fn the_guide_names_every_endpoint_key_and_no_other() {
+    let mut accepted = ENDPOINT_KEYS.to_vec();
+    accepted.sort_unstable();
+
+    assert_eq!(guide_keys("## The endpoint\n"), accepted);
+}
+
+/// The guide's endpoint example is one nota can ask.
+#[test]
+fn the_guide_s_endpoint_example_is_ready() {
+    let dir = TestDir::new("endpoint-guide");
+    dir.settings(guide_example("## The endpoint\n"));
+    assert!(matches!(endpoint(&dir.env()), EndpointSetting::Ready(_)));
+}

@@ -43,6 +43,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use nota_core::decide::Place;
 use nota_core::recorder::{Command, Setup};
 use nota_core::{Clock, SessionId, SessionTime, SystemClock, WallTime, wall_now};
 use nota_recorder::segment::Published;
@@ -115,7 +116,7 @@ fn run_app(args: &RecordArgs, said: &mut Vec<String>) -> Result<(), BoxError> {
     let clock: Arc<dyn Clock> =
         Arc::new(SystemClock::start().map_err(|_| "the system clock can't be read")?);
     let theme = Theme::load();
-    let engines = engines(args, setup::last_decider(&args.data, None));
+    let engines = engines(args, setup::last_decider(&args.data, None), endpoint_now());
     let processing_engine = processing_engine(args);
     // Set while this nota records: no job runs then.
     let here = Arc::new(AtomicBool::new(false));
@@ -249,7 +250,8 @@ impl Pages<'_> {
     /// left it.
     fn show_decider(&mut self, args: &RecordArgs) {
         let decider = setup::last_decider(&args.data, self.chosen.as_ref());
-        self.home.set_engines(&engines(args, decider));
+        self.home
+            .set_engines(&engines(args, decider, endpoint_now()));
     }
 
     /// What `R` records with: the last settings, or a first recording's
@@ -586,7 +588,7 @@ fn record_from(
 ) -> Recorded {
     let mut record = args.clone();
     record.start = Command::Start(setup);
-    record.choice = Some(choice);
+    record.choice = Some(with_endpoint(choice));
     let mut stopping = |screen: &mut Screen| {
         stopping_home(home);
         // Only a courtesy: if drawing fails, the next draw says so.
@@ -769,8 +771,11 @@ fn installed_packs(args: &RecordArgs, clock: &Arc<dyn Clock>, said: &mut Vec<Str
 
 /// The engines named on Home's bottom border: the transcriber, and the
 /// decider `R` would ask when it sends the transcript off the machine
-/// (`parakeet → claude ☁`), so `R` never sends it unmarked.
-fn engines(args: &RecordArgs, decider: Decider) -> String {
+/// (`parakeet → claude ☁`), so `R` never sends it unmarked. The endpoint
+/// is marked unless it runs on this machine (`endpoint`, where it runs if
+/// the settings name one that can be used): one the settings can't say is
+/// here is taken to be elsewhere.
+fn engines(args: &RecordArgs, decider: Decider, endpoint: Option<Place>) -> String {
     let transcriber = if args.models.is_some() {
         "parakeet"
     } else {
@@ -778,8 +783,40 @@ fn engines(args: &RecordArgs, decider: Decider) -> String {
     };
     match decider {
         Decider::Local => transcriber.to_owned(),
-        Decider::Claude | Decider::Codex => format!("{transcriber} → {} ☁", decider.as_str()),
+        Decider::Endpoint if endpoint == Some(Place::Local) => transcriber.to_owned(),
+        Decider::Claude | Decider::Codex | Decider::Endpoint => {
+            format!("{transcriber} → {} ☁", decider.as_str())
+        }
     }
+}
+
+/// Where the endpoint the user's settings name runs, if they name one
+/// that can be used.
+#[cfg(unix)]
+fn endpoint_now() -> Option<Place> {
+    engines::endpoint_place(&crate::settings::Environment::current())
+}
+
+/// No endpoint is set up off unix.
+#[cfg(not(unix))]
+const fn endpoint_now() -> Option<Place> {
+    None
+}
+
+/// `choice` with the address of the endpoint the user's settings name
+/// now, if it chose the endpoint: its clean-up asks only that one.
+#[cfg(unix)]
+fn with_endpoint(mut choice: SessionChoice) -> SessionChoice {
+    if choice.decider == Decider::Endpoint {
+        choice.endpoint = engines::endpoint_address(&crate::settings::Environment::current());
+    }
+    choice
+}
+
+/// `choice` as it is: no endpoint is set up off unix.
+#[cfg(not(unix))]
+fn with_endpoint(choice: SessionChoice) -> SessionChoice {
+    choice
 }
 
 /// Home's list of the sessions, and when it was last read, so it can be

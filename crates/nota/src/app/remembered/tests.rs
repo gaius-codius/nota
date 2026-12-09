@@ -249,6 +249,7 @@ fn the_session_keeps_the_remembered_pack_and_decider() {
         SessionChoice {
             packs: vec![pack],
             decider: Decider::Codex,
+            endpoint: None,
         }
     );
     for subject in [Some(Subject::None), None] {

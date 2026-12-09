@@ -424,12 +424,38 @@ fn the_engines_are_named_when_there_are_any() {
         fake_engine: false,
         choice: None,
     };
-    assert_eq!(engines(&args, Decider::Local), "no live text");
+    assert_eq!(engines(&args, Decider::Local, None), "no live text");
     args.models = Some((PathBuf::from("p"), PathBuf::from("v")));
-    assert_eq!(engines(&args, Decider::Local), "parakeet");
+    assert_eq!(engines(&args, Decider::Local, None), "parakeet");
     // A cloud decider is named, marked ☁, so `R` never sends it unmarked.
-    assert_eq!(engines(&args, Decider::Claude), "parakeet → claude ☁");
-    assert_eq!(engines(&args, Decider::Codex), "parakeet → codex ☁");
+    assert_eq!(engines(&args, Decider::Claude, None), "parakeet → claude ☁");
+    assert_eq!(engines(&args, Decider::Codex, None), "parakeet → codex ☁");
+}
+
+/// The endpoint is marked ☁ on Home unless the settings say it runs on
+/// this machine: one elsewhere, or one they can't say, sends `R`'s
+/// transcript off it.
+#[test]
+fn the_endpoint_is_marked_unless_it_is_on_this_machine() {
+    let args = RecordArgs {
+        data: PathBuf::from("/d"),
+        start: Command::Stop,
+        models: Some((PathBuf::from("p"), PathBuf::from("v"))),
+        tone: false,
+        latency_log: None,
+        fake_engine: false,
+        choice: None,
+    };
+    let local = Some(Place::Local);
+    assert_eq!(engines(&args, Decider::Endpoint, local), "parakeet");
+    let cloud = "parakeet → endpoint ☁";
+    assert_eq!(engines(&args, Decider::Endpoint, Some(Place::Cloud)), cloud);
+    assert_eq!(engines(&args, Decider::Endpoint, None), cloud);
+    // Where the endpoint runs says nothing about Claude.
+    assert_eq!(
+        engines(&args, Decider::Claude, local),
+        "parakeet → claude ☁"
+    );
 }
 
 #[test]

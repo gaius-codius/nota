@@ -41,11 +41,17 @@ fn any_choice() -> impl Strategy<Value = SessionChoice> {
     (
         proptest::collection::vec(any_pack(), 0..4),
         proptest::sample::select(Decider::ALL.to_vec()),
+        // Any text, spaces and line breaks included, as an address.
+        proptest::option::of(".{0,40}"),
     )
-        .prop_map(|(mut packs, decider)| {
+        .prop_map(|(mut packs, decider, endpoint)| {
             let mut seen = std::collections::BTreeSet::new();
             packs.retain(|p| seen.insert(p.digest));
-            SessionChoice { packs, decider }
+            SessionChoice {
+                packs,
+                decider,
+                endpoint,
+            }
         })
 }
 
@@ -87,10 +93,34 @@ fn the_format_reads_as_documented() {
                 digest: [0xab; 32],
             }],
             decider: Decider::Claude,
+            endpoint: None,
         })
     );
     // No decider line is the local decider, and no pack line is none.
     assert_eq!(decode(b"nota choice 1\n"), Ok(SessionChoice::default()));
+}
+
+/// A session that chose the endpoint keeps the address it was chosen at,
+/// escaped as the module says.
+#[test]
+fn the_endpoint_s_address_reads_as_documented() {
+    let text = "nota choice 1\ndecider endpoint\nendpoint http://localhost:8002/v1\n";
+    assert_eq!(
+        decode(text.as_bytes()),
+        Ok(SessionChoice {
+            packs: Vec::new(),
+            decider: Decider::Endpoint,
+            endpoint: Some("http://localhost:8002/v1".to_owned()),
+        })
+    );
+    let choice = SessionChoice {
+        endpoint: Some("http://a b".to_owned()),
+        ..SessionChoice::default()
+    };
+    assert_eq!(
+        encode(&choice),
+        "nota choice 1\ndecider local\nendpoint http://a\\sb\n"
+    );
 }
 
 /// Each line that can't be what it claims refuses the file, rather than
@@ -110,6 +140,8 @@ fn a_file_that_doesnt_parse_is_refused() {
         format!("nota choice 1\npack {} pharmacy 1\n", "zz".repeat(32)),
         format!("nota choice 1\npack {digest} pharm\\acy 1\n"),
         format!("nota choice 1\npack {digest} a 1\npack {digest} b 1\n"),
+        "nota choice 1\nendpoint http://a\nendpoint http://b\n".to_owned(),
+        "nota choice 1\nendpoint http://a\\x\n".to_owned(),
     ] {
         assert!(decode(bad.as_bytes()).is_err(), "{bad:?}");
     }
@@ -179,6 +211,7 @@ fn a_crash_while_writing_leaves_the_whole_choice_or_none() {
     let choice = SessionChoice {
         packs: vec![ChosenPack::of(&pack("pharmacy", "1", "amlodipine"))],
         decider: Decider::Codex,
+        endpoint: None,
     };
     let summary = CrashTest::new(
         |fs: &FakeFs| write(fs, dir(), &choice).is_ok(),

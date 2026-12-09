@@ -297,6 +297,7 @@ pub(super) fn last_session_choice(
             SessionChoice {
                 packs: Vec::new(),
                 decider,
+                endpoint: None,
             },
             None,
         );

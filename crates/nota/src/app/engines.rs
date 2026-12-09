@@ -7,12 +7,26 @@
 //! Codex are `☁ cloud` when clean-up could run them ([`cli_config`]:
 //! their CLI on `PATH`, and a runtime folder), and say why not otherwise.
 //! Running either to find out would spend the user's subscription.
+//!
+//! The endpoint is listed only when the settings name one
+//! ([`settings::endpoint`]), last, so the others keep their places. One on
+//! another machine is `☁ cloud`, and isn't contacted. One on this machine
+//! is tried with a connection that sends nothing, closed at once, so the
+//! screen can say `○ offline` when nothing listens there; on this machine
+//! that takes no time, where a host elsewhere could hold Setup up.
 
 #[cfg(unix)]
 use std::path::Path;
 
 #[cfg(unix)]
+use std::time::Duration;
+
+#[cfg(unix)]
+use nota_core::decide::Place;
+#[cfg(unix)]
 use nota_llm::cli::Cli;
+#[cfg(unix)]
+use nota_llm::endpoint::Endpoint;
 #[cfg(unix)]
 use nota_tui::{EngineOption, EngineStatus, Engines};
 
@@ -20,7 +34,7 @@ use crate::choice::Decider;
 #[cfg(unix)]
 use crate::cleanup::sources::cli_config;
 #[cfg(unix)]
-use crate::settings::{self, Environment, LocalDecider};
+use crate::settings::{self, EndpointSetting, Environment, LocalDecider};
 
 /// The local decider's name while the settings name no model.
 #[cfg(unix)]
@@ -30,9 +44,21 @@ const LOCAL: &str = "local model";
 #[cfg(unix)]
 const CLI_LOGIN: &str = "your CLI login";
 
+/// The endpoint's name when the settings name no model, or one that can't
+/// be used.
+#[cfg(unix)]
+const ENDPOINT: &str = "endpoint";
+
+/// How long an endpoint on this machine has to take a connection before
+/// it's shown offline: a server listening takes one at once.
+#[cfg(unix)]
+const PROBE: Duration = Duration::from_millis(250);
+
 /// The engines for Setup: `transcriber` (its name, or `None` with no
 /// live text), each [`Decider`] as `env` leaves it, and `chosen` chosen,
-/// `default` the default.
+/// `default` the default. A decider that isn't listed (the endpoint, when
+/// the settings no longer name one) gives way to the local one, so the
+/// screen shows the decider a recording would keep.
 #[cfg(unix)]
 pub(super) fn listed(
     transcriber: Option<&str>,
@@ -40,11 +66,16 @@ pub(super) fn listed(
     chosen: Decider,
     default: Decider,
 ) -> Engines {
+    let deciders: Vec<EngineOption> = Decider::ALL
+        .into_iter()
+        .filter_map(|d| decider_row(d, env))
+        .collect();
+    let shown = |decider| Some(place(decider)).filter(|&at| at < deciders.len());
     Engines {
         transcriber: transcriber_row(transcriber),
-        deciders: Decider::ALL.map(|d| decider_row(d, env)).to_vec(),
-        chosen: place(chosen),
-        default: place(default),
+        chosen: shown(chosen).unwrap_or_default(),
+        default: shown(default).unwrap_or_default(),
+        deciders,
     }
 }
 
@@ -78,13 +109,72 @@ fn transcriber_row(name: Option<&str>) -> EngineOption {
     }
 }
 
-/// `decider`'s row, as `env` leaves it now.
+/// `decider`'s row, as `env` leaves it now; none for an endpoint the
+/// settings don't name.
 #[cfg(unix)]
-fn decider_row(decider: Decider, env: &Environment) -> EngineOption {
+fn decider_row(decider: Decider, env: &Environment) -> Option<EngineOption> {
     match decider {
-        Decider::Local => local_row(settings::local_decider(env)),
-        Decider::Claude => cli_row(Cli::Claude, "Claude", env),
-        Decider::Codex => cli_row(Cli::Codex, "Codex", env),
+        Decider::Local => Some(local_row(settings::local_decider(env))),
+        Decider::Claude => Some(cli_row(Cli::Claude, "Claude", env)),
+        Decider::Codex => Some(cli_row(Cli::Codex, "Codex", env)),
+        Decider::Endpoint => endpoint_row(settings::endpoint(env)),
+    }
+}
+
+/// The endpoint's row, named by its model, with its host and port: none
+/// if the settings name none, or can't be read to tell.
+#[cfg(unix)]
+fn endpoint_row(setting: EndpointSetting) -> Option<EngineOption> {
+    let config = match setting {
+        EndpointSetting::None | EndpointSetting::Unreadable(_) => return None,
+        EndpointSetting::Unusable(why) => {
+            return Some(EngineOption {
+                name: ENDPOINT.to_owned(),
+                runs_on: "settings".to_owned(),
+                status: EngineStatus::Problem(why.to_string()),
+                sends_to: None,
+            });
+        }
+        EndpointSetting::Ready(config) => config,
+    };
+    let (status, sends_to) = reach(&config.endpoint);
+    Some(EngineOption {
+        name: config.model.unwrap_or_else(|| ENDPOINT.to_owned()),
+        runs_on: config.endpoint.authority(),
+        status,
+        sends_to,
+    })
+}
+
+/// Whether `endpoint` can be asked, and who the transcript goes to: on
+/// this machine, ready while something listens there; elsewhere, `☁
+/// cloud`, sent to its host, which isn't contacted.
+#[cfg(unix)]
+fn reach(endpoint: &Endpoint) -> (EngineStatus, Option<String>) {
+    match endpoint.place() {
+        Place::Local if endpoint.takes_connections(PROBE) => (EngineStatus::Ready, None),
+        Place::Local => (EngineStatus::Offline, None),
+        Place::Cloud => (EngineStatus::Cloud, Some(endpoint.host().to_owned())),
+    }
+}
+
+/// Where the endpoint the settings in `env` name runs, if they name one
+/// that can be used: whether `R` sends its transcript off the machine.
+#[cfg(unix)]
+pub(super) fn endpoint_place(env: &Environment) -> Option<Place> {
+    match settings::endpoint(env) {
+        EndpointSetting::Ready(config) => Some(config.endpoint.place()),
+        _ => None,
+    }
+}
+
+/// The address of the endpoint the settings in `env` name, if they name
+/// one that can be used: what a recording that chose it keeps.
+#[cfg(unix)]
+pub(super) fn endpoint_address(env: &Environment) -> Option<String> {
+    match settings::endpoint(env) {
+        EndpointSetting::Ready(config) => Some(config.endpoint.to_string()),
+        _ => None,
     }
 }
 

@@ -2587,6 +2587,7 @@ mod choice_tests {
         let choice = SessionChoice {
             packs: Vec::new(),
             decider: Decider::Claude,
+            endpoint: None,
         };
         let dir = Path::new(DIR);
         let mut sweep = Sweep::new();
