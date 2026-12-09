@@ -2319,6 +2319,31 @@ fn a_session_with_no_kept_choice_asks_the_local_decider() {
     assert_eq!(fixture.shown(), [AMLODIPINE]);
 }
 
+/// Clean-up names the decider a session's run asks, with the endpoint's
+/// kept address, so the job runner spaces its retries per decider (#354):
+/// the local one when no choice was kept, none when it can't be read.
+#[test]
+fn clean_up_names_the_decider_each_session_asks() {
+    let fixture = Fixture::unrecorded("named", &[AMLODIPINE], &["amlodipine"]);
+    let endpoint = "http://127.0.0.1:8080/v1".to_owned();
+    let kept = SessionChoice {
+        packs: Vec::new(),
+        decider: ChosenDecider::Endpoint,
+        endpoint: Some(endpoint.clone()),
+    };
+    let named = |choice| {
+        chose(&fixture, Fake::saying_yes([]), choice)
+            .0
+            .decider(SESSION)
+    };
+    assert_eq!(
+        named(Ok(Some(kept))),
+        Some(Asks::new(ChosenDecider::Endpoint, Some(endpoint)))
+    );
+    assert_eq!(named(Ok(None)), Some(Asks::new(ChosenDecider::Local, None)));
+    assert_eq!(named(Err("unreadable".to_owned())), None);
+}
+
 /// A chosen pack that's no longer installed fails the run with its name
 /// and version, rather than fix the session with no terms.
 #[test]
