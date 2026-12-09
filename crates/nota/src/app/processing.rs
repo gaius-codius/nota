@@ -18,6 +18,8 @@ use nota_tui::{
 use std::collections::BTreeSet;
 use std::io;
 
+use crate::cleanup::loading::Loading;
+
 /// How often Processing reads the session again.
 const REFRESH: Duration = Duration::from_secs(1);
 
@@ -42,19 +44,28 @@ impl EngineLine {
     }
 }
 
+/// What Processing shows beside the library's record: the speech engines
+/// configured, and the clean-up deciders loading in this nota.
+pub(super) struct Engines {
+    /// The speech engines named on the bottom border.
+    pub(super) line: EngineLine,
+    /// The local deciders loading for clean-up now, by session.
+    pub(super) loading: Loading,
+}
+
 /// Opens a session on Processing until it asks for another page.
 pub(super) fn show(
     screen: &mut Screen,
     library: &Library,
     id: SessionId,
-    engines: &EngineLine,
+    engines: &Engines,
     theme: Theme,
     clock: &Arc<dyn Clock>,
     quit: &QuitSignals,
 ) -> Result<ProcessingAction, BoxError> {
     let mut page = Processing::new(
         format!("session {}", id.get()),
-        engines.label().into(),
+        engines.line.label().into(),
         theme,
     );
     let mut data = Data {
@@ -116,8 +127,9 @@ struct Data<'a> {
     library: &'a Library,
     /// The session being shown.
     id: SessionId,
-    /// The engines to name before final text is available.
-    engines: &'a EngineLine,
+    /// The engines to name before final text is available, and the
+    /// deciders loading.
+    engines: &'a Engines,
     /// The app's clock.
     clock: &'a Arc<dyn Clock>,
     /// When the library was last read.
@@ -164,6 +176,11 @@ impl Data<'_> {
                 .ok()
                 .flatten()
                 .map_or(0, |left_out| left_out.terms().len());
+            // So are the packs' names: unreadable, they're left off.
+            let packs = db
+                .session_packs(self.id)
+                .map(|packs| packs.into_iter().map(|pack| pack.name).collect())
+                .unwrap_or_default();
             let heard = db
                 .utterances(self.id)?
                 .into_iter()
@@ -177,7 +194,7 @@ impl Data<'_> {
                     session.state,
                     db.session_jobs(self.id)?,
                     &final_text,
-                    &CleanUpView::of(db.proposals(self.id), not_boosted),
+                    &CleanUpView::of(db.proposals(self.id), not_boosted, packs),
                 ),
                 transcript: transcript(heard, &final_text, &db.tracks(self.id)?),
             })
@@ -218,7 +235,9 @@ impl Data<'_> {
             .first()
             .map(|line| &line.heard.heard_by)
             .map(|by| format!("{} · {}", by.engine, by.model));
-        let engine = engine.as_deref().unwrap_or_else(|| self.engines.label());
+        let engine = engine
+            .as_deref()
+            .unwrap_or_else(|| self.engines.line.label());
         let hotword = jobs
             .iter()
             .find(|job| job.kind == JobKind::HotwordPass)
@@ -230,13 +249,28 @@ impl Data<'_> {
                 let missing = missing_note(&job.state, hotword.as_ref());
                 let notes: Vec<String> = missing.into_iter().chain(clean_up.note.clone()).collect();
                 let note = (!notes.is_empty()).then(|| notes.join("; "));
+                let step = step(job, &clean_up.decider, note);
                 ProcessingJob {
-                    counts: clean_up.counts,
-                    ..step(job, &clean_up.decider, note)
+                    state: self.starting(step.state),
+                    counts: clean_up.counts.clone(),
+                    ..step
                 }
             }
         }));
         steps
+    }
+
+    /// Clean-up's `state`, or that it's starting its decider if it's
+    /// running while this nota notes the decider loading. A retry keeps
+    /// its reason: why the last decider failed says more than that this
+    /// one is loading.
+    fn starting(&self, state: ProcessingState) -> ProcessingState {
+        match (state, self.engines.loading.model(self.id)) {
+            (ProcessingState::Running { progress }, Some(decider)) => {
+                ProcessingState::Starting { progress, decider }
+            }
+            (state, _) => state,
+        }
     }
 }
 
@@ -255,8 +289,13 @@ struct CleanUpView {
 
 impl CleanUpView {
     /// The view of the session's `proposals`, with `not_boosted` of its
-    /// terms left unboosted by the hotword pass.
-    fn of(proposals: Result<Vec<nota_store::Proposal>, StoreError>, not_boosted: usize) -> Self {
+    /// terms left unboosted by the hotword pass, and the names of its
+    /// `packs`.
+    fn of(
+        proposals: Result<Vec<nota_store::Proposal>, StoreError>,
+        not_boosted: usize,
+        packs: Vec<String>,
+    ) -> Self {
         let read = proposals.is_ok();
         let proposals = proposals.unwrap_or_default();
         let decider = proposals.first().map_or_else(
@@ -291,6 +330,10 @@ impl CleanUpView {
                 fixed,
                 to_check,
                 not_boosted,
+                decider: proposals
+                    .first()
+                    .map(|p| p.proposed.decided_by.model.clone()),
+                packs,
             }),
         }
     }
@@ -460,6 +503,9 @@ mod tests {
         library: Library,
         /// The session being shown.
         id: SessionId,
+        /// Where a clean-up run in this nota would note its decider
+        /// loading.
+        loading: Loading,
     }
 
     impl Fixture {
@@ -491,6 +537,7 @@ mod tests {
                 _dir: dir,
                 library,
                 id: paths.id,
+                loading: Loading::default(),
             }
         }
 
@@ -499,7 +546,10 @@ mod tests {
             Data {
                 library: &self.library,
                 id: self.id,
-                engines: &EngineLine::Configured("parakeet".into()),
+                engines: &Engines {
+                    line: EngineLine::Configured("parakeet".into()),
+                    loading: self.loading.clone(),
+                },
                 clock: &clock,
                 at: None,
             }
@@ -1025,12 +1075,14 @@ mod tests {
             )
         })
         .unwrap();
-        let counts = |fixture: &Fixture| fixture.read().jobs[3].counts;
+        let counts = |fixture: &Fixture| fixture.read().jobs[3].counts.clone();
         let so_far = |fixed, to_check| {
             Some(FixCounts {
                 fixed,
                 to_check,
                 not_boosted: 0,
+                decider: Some("qwen.gguf".into()),
+                packs: Vec::new(),
             })
         };
         // Mid-run: the fix is applied, the refused yeses not yet ranked.
@@ -1066,7 +1118,12 @@ mod tests {
     fn the_clean_up_step_counts_the_terms_not_boosted() {
         let fixture = Fixture::new("the_clean_up_step_counts_the_terms_not_boosted");
         fixture.finish();
-        let not_boosted = |fixture: &Fixture| fixture.read().jobs[3].counts.map(|c| c.not_boosted);
+        let not_boosted = |fixture: &Fixture| {
+            fixture.read().jobs[3]
+                .counts
+                .as_ref()
+                .map(|c| c.not_boosted)
+        };
         assert_eq!(not_boosted(&fixture), Some(0));
         // Two of the five terms given couldn't be boosted.
         let left_out = nota_store::hotword_text::LeftOut::new(
@@ -1080,6 +1137,132 @@ mod tests {
             .with(|db| db.set_hotword_left_out(fixture.id, &left_out))
             .unwrap();
         assert_eq!(not_boosted(&fixture), Some(2));
+    }
+
+    /// The clean-up job of `fixture`'s session.
+    fn clean_up_job(fixture: &Fixture) -> nota_store::JobId {
+        let jobs = fixture.library.db().with(|db| db.session_jobs(fixture.id));
+        let job = jobs
+            .unwrap()
+            .into_iter()
+            .find(|j| j.kind == JobKind::CleanUp);
+        job.unwrap().id
+    }
+
+    /// Acceptance (#349): while this nota's clean-up run of the session
+    /// has its local decider loading, the step is starting that decider,
+    /// keeping its progress.
+    #[test]
+    fn a_running_clean_up_whose_decider_loads_is_starting() {
+        let fixture = Fixture::new("a_running_clean_up_whose_decider_loads_is_starting");
+        fixture.finish();
+        let id = clean_up_job(&fixture);
+        let db = fixture.library.db();
+        db.with(|db| {
+            db.start_job(id)?;
+            db.job_progress(id, Progress { done: 2, total: 5 })
+        })
+        .unwrap();
+        // The run has asked its first question, which loads the model.
+        let begun = fixture.loading.begin(fixture.id, "qwen 4b".into());
+        assert_eq!(
+            fixture.read().jobs[3].state,
+            ProcessingState::Starting {
+                progress: 40,
+                decider: "qwen 4b".into()
+            }
+        );
+        // Once the question returns, the run is plainly running.
+        drop(begun);
+        assert_eq!(
+            fixture.read().jobs[3].state,
+            ProcessingState::Running { progress: 40 }
+        );
+    }
+
+    /// A clean-up retrying after its decider failed keeps its reason while
+    /// the next decider loads: why the last one failed says more.
+    #[test]
+    fn a_retrying_clean_up_keeps_its_reason_while_its_decider_loads() {
+        let fixture = Fixture::new("a_retrying_clean_up_keeps_its_reason_while_its_decider_loads");
+        fixture.finish();
+        let id = clean_up_job(&fixture);
+        // The last run's decider failed; this run tries again.
+        fixture
+            .library
+            .db()
+            .with(|db| {
+                db.start_job(id)?;
+                db.end_job(id, &JobEnd::EngineDown("the decider is offline".into()))?;
+                db.start_job(id)
+            })
+            .unwrap();
+        let _begun = fixture.loading.begin(fixture.id, "qwen 4b".into());
+        assert_eq!(
+            fixture.read().jobs[3].state,
+            ProcessingState::Retrying {
+                progress: 0,
+                reason: "the decider is offline".into()
+            }
+        );
+    }
+
+    /// A decider loading for another session leaves this one's clean-up
+    /// running.
+    #[test]
+    fn another_sessions_loading_decider_leaves_this_one_running() {
+        let fixture = Fixture::new("another_sessions_loading_decider_leaves_this_one_running");
+        fixture.finish();
+        let id = clean_up_job(&fixture);
+        fixture.library.db().with(|db| db.start_job(id)).unwrap();
+        // Noted for a session that isn't the one shown.
+        let other = SessionId::new(fixture.id.get() + 1);
+        let _begun = fixture.loading.begin(other, "qwen 4b".into());
+        assert_eq!(
+            fixture.read().jobs[3].state,
+            ProcessingState::Running { progress: 0 }
+        );
+    }
+
+    /// Acceptance (#349): the counts name the decider that made the
+    /// session's proposals and the packs the session chose, in its order.
+    #[test]
+    fn the_clean_up_counts_name_the_decider_and_the_packs() {
+        let fixture = Fixture::new("the_clean_up_counts_name_the_decider_and_the_packs");
+        let about = |name: &str| crate::pack::GlossaryAbout {
+            name: name.to_owned(),
+            version: "1".to_owned(),
+            language: "en".to_owned(),
+            author: "a tester".to_owned(),
+        };
+        let packs = ["joinery", "finishes"].map(|name| {
+            crate::pack::glossary("dovetail", &about(name))
+                .unwrap()
+                .pack_ref()
+        });
+        let db = fixture.library.db();
+        db.with(|db| db.record_session_packs(fixture.id, &packs))
+            .unwrap();
+        fixture.finish();
+        let counts = |fixture: &Fixture| fixture.read().jobs[3].counts.clone().unwrap();
+        // Before any proposal, no decider is known.
+        assert_eq!(counts(&fixture).decider, None);
+        assert_eq!(counts(&fixture).packs, ["joinery", "finishes"]);
+        let mut line = text(TrackId::new(0), SampleIndex::ZERO, "dose");
+        line.words = vec![nota_store::FinalWord {
+            text: "dose".into(),
+            range: SampleRange::new(SampleIndex::ZERO, SampleIndex::new(100)).unwrap(),
+            log_prob: None,
+        }];
+        db.with(|db| {
+            db.add_final_text(fixture.id, TrackId::new(0), SampleIndex::new(100), &[line])?;
+            db.add_proposals(
+                fixture.id,
+                &[proposal_at(0, 0, nota_store::Decided::No { yes: None })],
+            )
+        })
+        .unwrap();
+        assert_eq!(counts(&fixture).decider.as_deref(), Some("qwen.gguf"));
     }
 
     /// Final rows do not replace the chronological heard text.
