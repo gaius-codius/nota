@@ -9,6 +9,12 @@
 //! the shared [`Loading`] while that first question is asked, and takes it
 //! out when the question returns, however it returns.
 //!
+//! The note covers the whole first question, so it stays for the first
+//! answer's few seconds after the model has loaded. It covers only the
+//! first: when a later question finds the server down, the local decider
+//! starts and loads another, and the step shows its counts meanwhile
+//! (a follow-up asks the decider itself to say when it loads).
+//!
 //! [`Loading`] lives in this nota only: a clean-up run by another nota on
 //! the same library shows its counts while its decider loads.
 

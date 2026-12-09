@@ -109,7 +109,11 @@ impl ProcessingState {
                 reason: ProcessingWait::EngineDown(reason) | ProcessingWait::DeciderDown(reason),
                 ..
             }
-            | Self::Retrying { reason, .. } => Some(reason),
+            | Self::Retrying { reason, .. }
+            | Self::Starting {
+                last_try: Some(reason),
+                ..
+            } => Some(reason),
             _ => None,
         }
     }
@@ -133,6 +137,11 @@ const MAX_REASON_LINES: usize = 3;
 
 /// The columns of the clean-up step's progress bar, as in the M3 design.
 const BAR_WIDTH: usize = 12;
+
+/// The fewest columns the counts line keeps for the decider's name when
+/// the packs' names would take them all: enough for a short model name
+/// like `qwen 4b`.
+const MIN_DECIDER_COLUMNS: usize = 8;
 
 /// How far a reason under a step is indented: past the step's glyph.
 const REASON_INDENT: &str = "     ";
@@ -180,6 +189,9 @@ pub enum ProcessingState {
         progress: u8,
         /// The decider loading, named under the step.
         decider: String,
+        /// Why the last decider failed, if this is a retry: shown under
+        /// the loading line until the decider answers.
+        last_try: Option<String>,
     },
     /// Work underway while the speech engine is tried again: it failed
     /// on an earlier run, or is down now.
@@ -349,7 +361,8 @@ impl Processing {
         }
     }
 
-    /// Advances the Summary spinner using the supplied session clock time.
+    /// Advances the running steps' spinner using the supplied session
+    /// clock time.
     pub fn tick(&mut self, now: nota_core::SessionTime) {
         let phase = usize::try_from((now.as_nanos() / 250_000_000) % 4).unwrap_or(0);
         self.spinner = ['◐', '◓', '◑', '◒'][phase];
@@ -676,7 +689,8 @@ impl Processing {
         let mut lines = Vec::new();
         for job in &self.jobs {
             lines.push(self.job_line(job, width));
-            lines.extend(self.decider_line(&job.state, width));
+            let decider = job.counts.as_ref().and_then(|c| c.decider.as_deref());
+            lines.extend(self.decider_line(&job.state, decider, width));
             lines.extend(self.reason_lines(&job.state, width, most));
             if let Some(counts) = &job.counts {
                 lines.extend(self.count_lines(counts, &job.state, width));
@@ -753,13 +767,17 @@ impl Processing {
     fn clean_up_line(&self, job: &ProcessingJob, width: usize) -> Line<'static> {
         let (glyph, style, words) = self.look(&job.state);
         let right = match &job.state {
-            ProcessingState::Running { progress } | ProcessingState::Starting { progress, .. } => {
-                self.bar(*progress, "")
-            }
+            ProcessingState::Running { progress }
+            | ProcessingState::Starting {
+                progress,
+                last_try: None,
+                ..
+            } => self.bar(*progress, ""),
             ProcessingState::Waiting { reason, progress } if reason.is_decider() => {
                 self.bar(*progress, "")
             }
-            ProcessingState::Retrying { progress, .. } => self.bar(*progress, " · retrying"),
+            ProcessingState::Starting { progress, .. }
+            | ProcessingState::Retrying { progress, .. } => self.bar(*progress, " · retrying"),
             _ => vec![Span::styled(words, self.theme.text)],
         };
         spread(
@@ -806,15 +824,28 @@ impl Processing {
         .collect()
     }
 
-    /// What a step waiting for its decider waits for, or the decider it
-    /// is starting, under the step in place of its counts, so the row
-    /// keeps to the page's width; none for any other state.
-    fn decider_line(&self, state: &ProcessingState, width: usize) -> Option<Line<'static>> {
-        let (text, style) = match state {
-            ProcessingState::Waiting { reason, .. } if reason.is_decider() => {
+    /// What a step waiting for its decider waits for, naming `decider`
+    /// once it's known, or the decider it is starting, under the step in
+    /// place of its counts, so the row keeps to the page's width; none for
+    /// any other state.
+    fn decider_line(
+        &self,
+        state: &ProcessingState,
+        decider: Option<&str>,
+        width: usize,
+    ) -> Option<Line<'static>> {
+        let (text, style) = match (state, decider) {
+            (
+                ProcessingState::Waiting {
+                    reason: ProcessingWait::WorkingDecider | ProcessingWait::DeciderDown(_),
+                    ..
+                },
+                Some(decider),
+            ) => (format!("waiting for {}", drawn(decider)), self.theme.gold),
+            (ProcessingState::Waiting { reason, .. }, _) if reason.is_decider() => {
                 (reason.label(), self.theme.gold)
             }
-            ProcessingState::Starting { decider, .. } => (
+            (ProcessingState::Starting { decider, .. }, _) => (
                 format!("starting {} …", drawn(decider)),
                 self.theme.text_secondary,
             ),
@@ -883,10 +914,18 @@ impl Processing {
         });
         let packs_width = packs.as_deref().map_or(0, spans_width);
         if let Some(decider) = &counts.decider {
-            let room = width.saturating_sub(spans_width(&spans) + " · ".len() + packs_width);
+            let decider = vec![Span::styled(drawn(decider), hint)];
+            let separator = Span::styled(" · ", hint);
+            let before = spans_width(&spans) + spans_width(std::slice::from_ref(&separator));
+            // The decider gets what the packs leave, but at least a few
+            // columns: a long pack name is cut after it instead.
+            let room = width
+                .saturating_sub(before + packs_width)
+                .max(MIN_DECIDER_COLUMNS.min(spans_width(&decider)))
+                .min(width.saturating_sub(before));
             if room > 0 {
-                spans.push(Span::styled(" · ", hint));
-                spans.extend(truncate(vec![Span::styled(drawn(decider), hint)], room));
+                spans.push(separator);
+                spans.extend(truncate(decider, room));
             }
         }
         spans.extend(packs.into_iter().flatten());

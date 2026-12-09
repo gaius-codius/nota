@@ -261,13 +261,21 @@ impl Data<'_> {
     }
 
     /// Clean-up's `state`, or that it's starting its decider if it's
-    /// running while this nota notes the decider loading. A retry keeps
-    /// its reason: why the last decider failed says more than that this
-    /// one is loading.
+    /// running, or retrying, while this nota notes the decider loading. A
+    /// retry keeps its reason, shown under the loading line.
     fn starting(&self, state: ProcessingState) -> ProcessingState {
         match (state, self.engines.loading.model(self.id)) {
-            (ProcessingState::Running { progress }, Some(decider)) => {
-                ProcessingState::Starting { progress, decider }
+            (ProcessingState::Running { progress }, Some(model)) => ProcessingState::Starting {
+                progress,
+                decider: shown_model(&model),
+                last_try: None,
+            },
+            (ProcessingState::Retrying { progress, reason }, Some(model)) => {
+                ProcessingState::Starting {
+                    progress,
+                    decider: shown_model(&model),
+                    last_try: Some(reason),
+                }
             }
             (state, _) => state,
         }
@@ -276,9 +284,10 @@ impl Data<'_> {
 
 /// What the clean-up step shows from the session's proposals.
 struct CleanUpView {
-    /// The decider named on the step: the one the proposals were decided
-    /// by, or just "decider" before there are any (or if they can't be
-    /// read).
+    /// The decider named on the step: the one the newest proposal was
+    /// decided by, so a decider changed between runs shows from its first
+    /// proposal, or just "decider" before there are any (or if they can't
+    /// be read).
     decider: String,
     /// How many chunks clean-up gave up on, in words, if any.
     note: Option<String>,
@@ -298,7 +307,7 @@ impl CleanUpView {
     ) -> Self {
         let read = proposals.is_ok();
         let proposals = proposals.unwrap_or_default();
-        let decider = proposals.first().map_or_else(
+        let decider = proposals.last().map_or_else(
             || "decider".to_owned(),
             |p| {
                 let by = &p.proposed.decided_by;
@@ -331,12 +340,18 @@ impl CleanUpView {
                 to_check,
                 not_boosted,
                 decider: proposals
-                    .first()
-                    .map(|p| p.proposed.decided_by.model.clone()),
+                    .last()
+                    .map(|p| shown_model(&p.proposed.decided_by.model)),
                 packs,
             }),
         }
     }
+}
+
+/// `model` as the clean-up step names it: the local decider's models are
+/// named by their file, so without the `.gguf` every one ends in.
+fn shown_model(model: &str) -> String {
+    model.strip_suffix(".gguf").unwrap_or(model).to_owned()
 }
 
 /// What the clean-up step says of `chunks` given up on, if any.
@@ -1081,7 +1096,7 @@ mod tests {
                 fixed,
                 to_check,
                 not_boosted: 0,
-                decider: Some("qwen.gguf".into()),
+                decider: Some("qwen".into()),
                 packs: Vec::new(),
             })
         };
@@ -1164,12 +1179,13 @@ mod tests {
         })
         .unwrap();
         // The run has asked its first question, which loads the model.
-        let begun = fixture.loading.begin(fixture.id, "qwen 4b".into());
+        let begun = fixture.loading.begin(fixture.id, "qwen-4b.gguf".into());
         assert_eq!(
             fixture.read().jobs[3].state,
             ProcessingState::Starting {
                 progress: 40,
-                decider: "qwen 4b".into()
+                decider: "qwen-4b".into(),
+                last_try: None,
             }
         );
         // Once the question returns, the run is plainly running.
@@ -1180,8 +1196,8 @@ mod tests {
         );
     }
 
-    /// A clean-up retrying after its decider failed keeps its reason while
-    /// the next decider loads: why the last one failed says more.
+    /// A clean-up retrying after its decider failed is starting its next
+    /// decider while that loads, keeping why the last one failed.
     #[test]
     fn a_retrying_clean_up_keeps_its_reason_while_its_decider_loads() {
         let fixture = Fixture::new("a_retrying_clean_up_keeps_its_reason_while_its_decider_loads");
@@ -1200,9 +1216,10 @@ mod tests {
         let _begun = fixture.loading.begin(fixture.id, "qwen 4b".into());
         assert_eq!(
             fixture.read().jobs[3].state,
-            ProcessingState::Retrying {
+            ProcessingState::Starting {
                 progress: 0,
-                reason: "the decider is offline".into()
+                decider: "qwen 4b".into(),
+                last_try: Some("the decider is offline".into()),
             }
         );
     }
@@ -1225,7 +1242,8 @@ mod tests {
     }
 
     /// Acceptance (#349): the counts name the decider that made the
-    /// session's proposals and the packs the session chose, in its order.
+    /// session's newest proposal, without its model file's `.gguf`, and the
+    /// packs the session chose, in its order.
     #[test]
     fn the_clean_up_counts_name_the_decider_and_the_packs() {
         let fixture = Fixture::new("the_clean_up_counts_name_the_decider_and_the_packs");
@@ -1262,7 +1280,14 @@ mod tests {
             )
         })
         .unwrap();
-        assert_eq!(counts(&fixture).decider.as_deref(), Some("qwen.gguf"));
+        assert_eq!(counts(&fixture).decider.as_deref(), Some("qwen"));
+        // A later run, with another decider set up, names that one.
+        let mut later = proposal_at(0, 0, nota_store::Decided::No { yes: None });
+        later.proposed.term = "dosage".into();
+        later.proposed.decided_by.model = "gemma.gguf".into();
+        db.with(|db| db.add_proposals(fixture.id, &[later]))
+            .unwrap();
+        assert_eq!(counts(&fixture).decider.as_deref(), Some("gemma"));
     }
 
     /// Final rows do not replace the chronological heard text.
