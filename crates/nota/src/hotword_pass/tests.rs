@@ -159,7 +159,11 @@ impl Fixture {
             packs: self.pack.iter().cloned().collect(),
             precheck: crate::cleanup::Precheck::Off,
         };
-        CleanUp::new(Box::new(sources), SampleRate::SPEECH)
+        CleanUp::new(
+            Box::new(sources),
+            SampleRate::SPEECH,
+            crate::cleanup::loading::Loading::default(),
+        )
     }
 
     /// The session's hotword texts, as samples and text.

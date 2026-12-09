@@ -55,6 +55,7 @@ use ratatui::Terminal;
 use ratatui::backend::Backend;
 
 use crate::cleanup::CleanUp;
+use crate::cleanup::loading::Loading;
 use crate::cleanup::sources::Installed;
 use crate::final_pass::Jobs;
 use crate::hotword_pass::settings_boost;
@@ -116,7 +117,10 @@ fn run_app(args: &RecordArgs, said: &mut Vec<String>) -> Result<(), BoxError> {
     let processing_engine = processing_engine(args);
     // Set while this nota records: no job runs then.
     let here = Arc::new(AtomicBool::new(false));
-    let (runner, mut notice) = start_jobs(args, &library, &clock, &here);
+    // Shared by clean-up's runs, which note a local decider loading, and
+    // Processing, which says so.
+    let loading = Loading::default();
+    let (runner, mut notice) = start_jobs(args, &library, &clock, &here, &loading);
     let jobs = Background { runner, here };
     let mut listing = Listing {
         library: &library,
@@ -137,7 +141,10 @@ fn run_app(args: &RecordArgs, said: &mut Vec<String>) -> Result<(), BoxError> {
         listing,
         home,
         data: &args.data,
-        engine: processing_engine,
+        engine: processing::Engines {
+            line: processing_engine,
+            loading,
+        },
         theme,
         quit: &quit,
         notice: None,
@@ -167,8 +174,8 @@ struct Pages<'a> {
     home: Home,
     /// The data directory, whose installed packs Review reads.
     data: &'a Path,
-    /// The engine named on Processing.
-    engine: processing::EngineLine,
+    /// The engine named on Processing, and the deciders loading.
+    engine: processing::Engines,
     /// The screen colours.
     theme: Theme,
     /// Signals that close the app.
@@ -450,6 +457,7 @@ fn start_jobs(
     library: &Library,
     clock: &Arc<dyn Clock>,
     here: &Arc<AtomicBool>,
+    loading: &Loading,
 ) -> (Option<Runner>, Option<String>) {
     let cant = |e: io::Error| format!("the work after a recording can't run: {e}");
     let engine = match final_engine(args) {
@@ -472,6 +480,7 @@ fn start_jobs(
             CleanUp::new(
                 Box::new(Installed::new(&args.data, Arc::clone(clock))),
                 RATE,
+                loading.clone(),
             ),
             Box::new(settings_boost),
         ),
