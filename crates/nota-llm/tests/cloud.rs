@@ -814,6 +814,24 @@ fn a_server_that_refuses_every_question_stops_the_job() {
     }
 }
 
+/// A redirect makes the decider unavailable too: nota follows none, so
+/// the server would send every question the same way.
+#[test]
+fn a_server_that_redirects_stops_the_job() {
+    for status in [300, 301, 302, 307, 308, 399] {
+        let (endpoint, _request) = serve(Serve::With(response(status, SECRETS[1])));
+        let e = endpoint_decider(endpoint)
+            .decide(&question(), &go_on)
+            .unwrap_err();
+        assert!(matches!(e, DecideError::Unavailable(_)), "{status}: {e:?}");
+        assert!(
+            matches!(reason(&e), EndpointError::RefusesAll(s) if *s == status),
+            "{e:?}"
+        );
+        assert_no_secrets(&everything_said(&e));
+    }
+}
+
 /// An endpoint decider's debug form holds nothing of a question it
 /// asked.
 #[test]

@@ -202,7 +202,21 @@ impl ServerConfig {
             None => Command::new(&self.program),
         };
         command.args(args);
+        // The names the server would inherit from nota.
+        forget_llama_vars(&mut command, std::env::vars_os().map(|(name, _)| name));
         command
+    }
+}
+
+/// Starts `command` without any of the variables in `names` whose name
+/// starts with `LLAMA_`. llama-server reads those as its own settings
+/// (`LLAMA_ARG_*`, and `LLAMA_API_KEY`, which would make it ask nota for
+/// a key): it's set up only by the arguments nota gives it.
+fn forget_llama_vars(command: &mut Command, names: impl IntoIterator<Item = OsString>) {
+    for name in names {
+        if name.as_encoded_bytes().starts_with(b"LLAMA_") {
+            command.env_remove(name);
+        }
     }
 }
 

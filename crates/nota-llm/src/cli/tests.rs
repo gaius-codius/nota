@@ -246,3 +246,31 @@ fn a_spawn_that_finds_the_program_is_not_missing() {
         "{missing:?}"
     );
 }
+
+/// Neither CLI is given an API key from nota's environment: each runs on
+/// the subscription the user signed in to it with, and a key reaches a
+/// cloud model only through an endpoint's settings.
+#[test]
+fn a_cli_is_given_no_api_key() {
+    for cli in [Cli::Claude, Cli::Codex] {
+        let decider = decider(CliConfig::new(cli, PathBuf::from("work")));
+        let command = decider.command(&json!({}), None);
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        // Spelled out rather than read from the list, so a name dropped
+        // from it fails here.
+        assert_eq!(
+            removed,
+            [
+                "ANTHROPIC_API_KEY",
+                "ANTHROPIC_AUTH_TOKEN",
+                "CODEX_API_KEY",
+                "OPENAI_API_KEY"
+            ],
+            "{cli:?}"
+        );
+    }
+}
