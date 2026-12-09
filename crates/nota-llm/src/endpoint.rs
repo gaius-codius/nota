@@ -23,9 +23,16 @@
 //!   [`DecideError::Unavailable`], so the job stops rather than send the
 //!   rest of the transcript to a server that won't answer it. It isn't
 //!   asked again; nota doesn't run this server, so it can't restart it.
+//! - **It refuses the first question with 400 or 422, having answered
+//!   none:** [`DecideError::Unavailable`] too. A server that doesn't take
+//!   what nota sends (log-probabilities, the chat template's options, a
+//!   strict JSON schema) refuses every question this way, and taking each
+//!   refusal as that question's own would settle every candidate of the
+//!   recording with no answer, for good.
 //! - **The answer can't be read** (a malformed reply, a refusal of this
-//!   question alone such as one too long, a reply cut short): a failed
-//!   decision, [`DecideError::Failed`].
+//!   question alone such as one too long or, once the server has
+//!   answered, a 400 or 422, a reply cut short): a failed decision,
+//!   [`DecideError::Failed`].
 //!
 //! No reason holds what the server said, only its status: a refusal may
 //! quote the question back.
@@ -282,6 +289,10 @@ pub enum EndpointError {
     /// It refused this question with this status (a 4xx such as 400 or
     /// 413: a question too long, say).
     Refused(u16),
+    /// It refused the first question with this status (400 or 422)
+    /// before answering any: most likely it doesn't take what nota sends,
+    /// so it would refuse every question the same way.
+    RefusedFirst(u16),
     /// It refused with a status that it would give every question (401,
     /// 403, 404, 405, 429): a key it wants, a wrong path or model, a rate
     /// limit. A redirect (3xx) is one too: nota follows none, so every
@@ -304,6 +315,11 @@ impl fmt::Display for EndpointError {
             Self::Connection(e) => write!(f, "the connection to the server failed: {e}"),
             Self::Failed(status) => write!(f, "the server failed (status {status})"),
             Self::Refused(status) => write!(f, "the server refused the question (status {status})"),
+            Self::RefusedFirst(status) => write!(
+                f,
+                "the server refused nota's first question (status {status}): \
+                 check it takes chat requests with log-probabilities and a JSON schema"
+            ),
             Self::RefusesAll(status) => write!(
                 f,
                 "the server refuses questions (status {status}): check its address, \
@@ -363,6 +379,10 @@ pub struct EndpointDecider {
     prompt: Box<dyn Prompt>,
     /// The session clock, for the time limit.
     clock: Arc<dyn Clock>,
+    /// Whether the server has answered a question with 200, so a 400 or
+    /// 422 since is that question's refusal, not the server's (the
+    /// module's docs).
+    answered: bool,
 }
 
 impl EndpointDecider {
@@ -374,6 +394,7 @@ impl EndpointDecider {
             config,
             prompt,
             clock,
+            answered: false,
         }
     }
 
@@ -488,14 +509,20 @@ fn connect_now(host: &str, port: u16, place: Place, limit: Duration) -> io::Resu
     Err(last)
 }
 
-/// The decisions in `response`, the server's answer to `question`.
-fn read(question: &Question, response: &Response) -> Result<Decisions, EndpointError> {
+/// The decisions in `response`, the server's answer to `question`;
+/// `answered` says whether it has answered a question before.
+fn read(
+    question: &Question,
+    response: &Response,
+    answered: bool,
+) -> Result<Decisions, EndpointError> {
     match response.status {
         200 => {}
         status @ 500.. => return Err(EndpointError::Failed(status)),
         status @ (300..=399 | 401 | 403 | 404 | 405 | 429) => {
             return Err(EndpointError::RefusesAll(status));
         }
+        status @ (400 | 422) if !answered => return Err(EndpointError::RefusedFirst(status)),
         status => return Err(EndpointError::Refused(status)),
     }
     let decisions = reply::parse(&response.body, question.len()).map_err(EndpointError::Reply)?;
@@ -520,7 +547,13 @@ impl Decider for EndpointDecider {
             return Err(DecideError::Stopped);
         }
         match self.ask(question, stop) {
-            Ok(response) => read(question, &response).map_err(EndpointError::into_decide),
+            Ok(response) => {
+                let decisions = read(question, &response, self.answered);
+                // Any 200 shows the server takes what nota sends, even one
+                // whose reply can't be read.
+                self.answered |= response.status == 200;
+                decisions.map_err(EndpointError::into_decide)
+            }
             Err(Asked::Stopped) => Err(DecideError::Stopped),
             Err(Asked::Error(e)) => Err(e.into_decide()),
         }

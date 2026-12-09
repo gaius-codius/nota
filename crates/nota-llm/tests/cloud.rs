@@ -583,6 +583,27 @@ fn serve(serve: Serve) -> (Endpoint, mpsc::Receiver<String>) {
     (endpoint, rx)
 }
 
+/// A stand-in server on this machine that answers one request per
+/// connection with each of `responses` in turn: the endpoint for it.
+fn serve_in_turn(responses: Vec<String>) -> Endpoint {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for response in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            read_request(&mut stream);
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    Endpoint::parse(&format!("http://127.0.0.1:{port}/v1")).unwrap()
+}
+
+/// A server's answer of a yes and a no to [`question`].
+fn yes_and_no() -> String {
+    let answer = r#"{"decisions":[{"id":1,"apply":true},{"id":2,"apply":false}]}"#;
+    response(200, &completion(answer))
+}
+
 /// Connections a hanging stand-in keeps open.
 static HELD: Mutex<Vec<TcpStream>> = Mutex::new(Vec::new());
 
@@ -659,8 +680,9 @@ fn a_server_gives_a_yes_and_a_no() {
     assert!(request.contains(r#""model":"qwen3""#), "{request}");
 }
 
-/// A malformed answer, or a refusal, is a failed decision with no word of
-/// the question in its reason, though the server quoted it.
+/// A malformed answer, or a refusal from a server that has answered
+/// before, is a failed decision with no word of the question in its
+/// reason, though the server quoted it.
 #[test]
 fn a_malformed_server_answer_is_a_failed_decision() {
     let chunk = serde_json::to_string(SECRETS[1]).unwrap();
@@ -671,12 +693,58 @@ fn a_malformed_server_answer_is_a_failed_decision() {
         response(400, &format!("bad request: {}", SECRETS[1])),
     ];
     for case in cases {
-        let (endpoint, _request) = serve(Serve::With(case.clone()));
+        // An answer first: a refusal before any is the server's, not the
+        // question's.
+        let endpoint = serve_in_turn(vec![yes_and_no(), case.clone()]);
+        let mut decider = endpoint_decider(endpoint);
+        decider.decide(&question(), &go_on).unwrap();
+        let e = decider.decide(&question(), &go_on).unwrap_err();
+        assert!(matches!(e, DecideError::Failed(_)), "{case}: {e:?}");
+        assert_no_secrets(&everything_said(&e));
+    }
+}
+
+/// Acceptance (#362): a server that refuses the first question it's sent
+/// with 400 or 422 is taken to refuse what nota sends (log-probabilities,
+/// a JSON schema), not that question: the decider is unavailable, so the
+/// job waits rather than settle every candidate with no answer.
+#[test]
+fn a_server_that_refuses_its_first_question_stops_the_job() {
+    for status in [400, 422] {
+        let (endpoint, _request) = serve(Serve::With(response(status, SECRETS[1])));
         let e = endpoint_decider(endpoint)
             .decide(&question(), &go_on)
             .unwrap_err();
-        assert!(matches!(e, DecideError::Failed(_)), "{case}: {e:?}");
+        assert!(matches!(e, DecideError::Unavailable(_)), "{status}: {e:?}");
+        assert_eq!(
+            reason::<EndpointError>(&e).to_string(),
+            format!(
+                "the server refused nota's first question (status {status}): \
+                 check it takes chat requests with log-probabilities and a JSON schema"
+            )
+        );
         assert_no_secrets(&everything_said(&e));
+    }
+}
+
+/// Acceptance (#362): once the server has answered, a later 400 or 422 is
+/// that question's failure alone, and the decider goes on asking.
+#[test]
+fn a_refusal_after_an_answer_fails_that_question_alone() {
+    for status in [400, 422] {
+        let refusal = response(status, SECRETS[1]);
+        let endpoint = serve_in_turn(vec![yes_and_no(), refusal, yes_and_no()]);
+        let mut decider = endpoint_decider(endpoint);
+        decider.decide(&question(), &go_on).unwrap();
+        let e = decider.decide(&question(), &go_on).unwrap_err();
+        assert!(matches!(e, DecideError::Failed(_)), "{status}: {e:?}");
+        assert_eq!(
+            reason::<EndpointError>(&e).to_string(),
+            format!("the server refused the question (status {status})")
+        );
+        // The next question is asked and answered as usual.
+        let decisions = decider.decide(&question(), &go_on).unwrap();
+        assert_eq!(answers(&decisions), [Answer::Yes, Answer::No]);
     }
 }
 
