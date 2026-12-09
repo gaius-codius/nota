@@ -46,14 +46,18 @@ jobs:
       - run: scripts/install-linux-build-deps.sh
       # Must match the afl crate in fuzz/Cargo.lock (see ci.yml).
       - run: cargo install cargo-afl --version 0.18.2 --locked --force
-      - name: Build the targets and their seeds
+      - name: Build the targets and this target's seeds
         working-directory: fuzz
-        # make_seeds writes every target's seeds: the journals in in/, the
-        # engine-protocol frames in in-protocol/, through the protocol's own
-        # encoder, so they keep up with its version, and the decider's
-        # replies in in-reply/, each read back by the decider's reader.
+        env:
+          TARGET: ${{ matrix.target }}
+        # make_seeds writes the named target's seeds: the journals in in/,
+        # the engine-protocol frames in in-protocol/, through the protocol's
+        # own encoder, so they keep up with its version, or the decider's
+        # replies in in-reply/, read back by the decider's readers. Only
+        # this target's, so a seed another target's reader no longer takes
+        # can't stop this run.
         run: |
-          cargo run --locked --bin make_seeds
+          cargo run --locked --bin make_seeds -- "$TARGET"
           cargo afl build --locked --release
       - name: Fuzz
         working-directory: fuzz

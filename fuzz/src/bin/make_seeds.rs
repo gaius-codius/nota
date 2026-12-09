@@ -4,13 +4,15 @@
 //! `llm_reply` into `fuzz/in-reply/`. Run from the `fuzz/` directory.
 //! Existing seed journals are left alone; the protocol and reply seeds are
 //! written afresh each run, so they always carry the current protocol
-//! version and the readers' current shapes.
+//! version and the readers' current shapes. With a target's name as its
+//! argument, it writes only that target's seeds.
 //!
 //! The writer names each journal after its id, so each seed is written in
 //! `seeds.tmp/`, then copied into `in/` under the seed's name. The protocol
-//! seeds are encoded with `nota_core::protocol::encode`. Each protocol and
-//! reply seed is read back by the reader its target fuzzes before it is
-//! written, so a seed the target would refuse fails here. All file
+//! seeds are encoded with `nota_core::protocol::encode`. Each protocol seed,
+//! and each reply seed a reader in the target takes, is read back by that
+//! reader before it is written, so a seed the target would refuse fails
+//! here. All file
 //! operations go through the recorder's filesystem layer.
 
 use std::io;
@@ -25,7 +27,7 @@ use nota_core::{
     SystemClock, TrackId,
 };
 use nota_llm::http::read_response;
-use nota_llm::reply::{parse, parse_answer};
+use nota_llm::reply::{ReplyError, parse, parse_answer};
 use nota_recorder::fs::{Fs, FsFile, StdFile, StdFs};
 use nota_recorder::journal::format::{HEADER_LEN, MAX_FRAME_SAMPLES};
 use nota_recorder::journal::{JournalHeader, JournalId, JournalWriter};
@@ -82,13 +84,36 @@ fn seed(
     Ok(())
 }
 
+/// Writes the seeds of the target named as the one argument, or of every
+/// target with none. The weekly run seeds only the target it fuzzes, so a
+/// seed one target's reader no longer takes can't stop another target's
+/// run.
 fn main() -> Result<()> {
     // The filesystem layer wants absolute paths.
     let here = std::env::current_dir()?;
-    // The protocol seeds first: they don't depend on in/, so a stale
-    // journal seed there can't stop them being written.
-    protocol_seeds(&here.join("in-protocol"))?;
-    reply_seeds(&here.join("in-reply"))?;
+    let mut args = std::env::args().skip(1);
+    let (target, extra) = (args.next(), args.next());
+    if extra.is_some() {
+        return Err("give at most one target".into());
+    }
+    match target.as_deref() {
+        None => {
+            // The protocol and reply seeds first: they don't depend on in/,
+            // so a stale journal seed there can't stop them being written.
+            protocol_seeds(&here.join("in-protocol"))?;
+            reply_seeds(&here.join("in-reply"))?;
+            journal_seeds(&here)
+        }
+        Some("journal_reader") => journal_seeds(&here),
+        Some("engine_protocol") => protocol_seeds(&here.join("in-protocol")),
+        Some("llm_reply") => reply_seeds(&here.join("in-reply")),
+        Some(other) => Err(format!("no seeds for the target {other:?}").into()),
+    }
+}
+
+/// Writes the `journal_reader` seeds in `here`'s `in/`, by way of
+/// `seeds.tmp/`, leaving any already there alone.
+fn journal_seeds(here: &Path) -> Result<()> {
     let (dir, scratch) = (&here.join("in"), &here.join("seeds.tmp"));
     ensure_dir(dir)?;
     ensure_dir(scratch)?;
@@ -246,8 +271,11 @@ const CLAUDE_ANSWER: &str = r#"{"decisions":[{"id":1,"apply":true}]}"#;
 /// - `codex`, a CLI's bare answer
 /// - `claude`, Claude's JSON result around its structured answer
 ///
-/// Each is read back first as its decider reads it, and must give the
-/// answers written in it, so a seed the target would refuse fails here.
+/// Each but `claude` is read back first as its decider reads it, and must
+/// give the answers written in it, so a seed the target would refuse fails
+/// here. No reader in the target takes `claude`, since nota-llm keeps
+/// Claude's reader to itself: it is checked to be JSON, with the answer in
+/// it readable, and gives the fuzzer a CLI's result to mutate.
 fn reply_seeds(dir: &Path) -> Result<()> {
     ensure_dir(dir)?;
     let (yes, no) = (Answer::Yes, Answer::No);
@@ -264,12 +292,17 @@ fn reply_seeds(dir: &Path) -> Result<()> {
     replace_seed(dir, "codex", CODEX_ANSWER.as_bytes())?;
 
     // Nothing in the target reads Claude's wrapper (nota-llm keeps that
-    // reader to itself), so the answer inside it is the part checked.
+    // reader to itself), so the answer inside it is checked, and the whole
+    // must be JSON that the bare-answer reader refuses for its shape alone.
     expect_answer("claude", CLAUDE_ANSWER, &[yes])?;
     let result = format!(
         r#"{{"type":"result","subtype":"success","is_error":false,"duration_ms":2310,"num_turns":2,"result":"{}","session_id":"00000000-0000-4000-8000-000000000000","structured_output":{CLAUDE_ANSWER}}}"#,
         CLAUDE_ANSWER.replace('"', "\\\""),
     );
+    match parse_answer(&result, 1) {
+        Err(ReplyError::NotDecisions(_)) => {}
+        other => return Err(format!("the claude seed isn't a JSON result: {other:?}").into()),
+    }
     replace_seed(dir, "claude", result.as_bytes())
 }
 

@@ -52,6 +52,7 @@ A violated assertion panics, which AFL saves as a crash.
 cargo install cargo-afl
 cd fuzz
 cargo run --bin make_seeds        # journals to in/, frames to in-protocol/, replies to in-reply/
+                                  # (or name one target: make_seeds journal_reader)
 cargo afl build --release
 AFL_SKIP_CPUFREQ=1 AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 \
   cargo afl fuzz -i in -o out target/release/journal_reader
@@ -105,7 +106,7 @@ unknown, so a run reaches the word fields from the start. It writes them
 afresh on every run, so they never fall behind the protocol's version:
 
 ```sh
-cargo run --bin make_seeds
+cargo run --bin make_seeds engine_protocol
 cargo afl build --release
 AFL_SKIP_CPUFREQ=1 AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 \
   cargo afl fuzz -i in-protocol -o out-protocol target/release/engine_protocol
@@ -134,9 +135,10 @@ asserts on what they accept:
 Claude's JSON result is read by a reader private to nota-llm, so this
 target doesn't reach it; `crates/nota-llm/src/cli/props.rs` covers it.
 
-`make_seeds` writes four seeds into `in-reply/`, afresh on every run, each
-read back first by the reader its decider uses and required to give the
-answers written in it, so a seed the target would refuse fails there:
+`make_seeds` writes four seeds into `in-reply/`, afresh on every run. Each
+but `claude` is read back first by the reader its decider uses and must
+give the answers written in it, so a seed the target would refuse fails
+there:
 
 - `llama`, the real reply in nota-llm's tests
   (`crates/nota-llm/src/reply/llama_reply.json`, about invented candidates),
@@ -144,10 +146,12 @@ answers written in it, so a seed the target would refuse fails there:
   fuzzer into the code that reads them
 - `endpoint`, an OpenAI-compatible endpoint's reply, in a chunked response
 - `codex`, a CLI's bare answer
-- `claude`, Claude's JSON result around its structured answer
+- `claude`, Claude's JSON result around its structured answer. No reader
+  in the target takes it, as above; `make_seeds` checks it is JSON and that
+  the answer in it reads, and it gives the fuzzer a CLI's result to mutate
 
 ```sh
-cargo run --bin make_seeds
+cargo run --bin make_seeds llm_reply
 cargo afl build --release
 AFL_SKIP_CPUFREQ=1 AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 \
   cargo afl fuzz -i in-reply -o out-reply target/release/llm_reply
