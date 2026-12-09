@@ -153,7 +153,7 @@ impl Fixture {
             packs: vec![self.pack.clone()],
             precheck,
         };
-        CleanUp::new(Box::new(sources), SampleRate::SPEECH)
+        CleanUp::new(Box::new(sources), SampleRate::SPEECH, Loading::default())
     }
 
     /// The session's proposals.
@@ -1013,7 +1013,7 @@ fn a_missing_pack_fails_the_job() {
         packs: Vec::new(),
         precheck: Precheck::Off,
     };
-    let mut clean_up = CleanUp::new(Box::new(sources), SampleRate::SPEECH);
+    let mut clean_up = CleanUp::new(Box::new(sources), SampleRate::SPEECH, Loading::default());
     let end = run(&mut clean_up, &fixture);
     assert_eq!(
         end,
@@ -1077,6 +1077,27 @@ fn the_recording_is_as_long_as_its_longest_track() {
         Duration::from_secs(90)
     );
     assert_eq!(recorded(&[], SampleRate::SPEECH), Duration::ZERO);
+}
+
+/// Acceptance (#349): a run notes its local decider loading while its
+/// first question is asked, which is when the model loads, and not for the
+/// questions after it or once the run is over.
+#[test]
+fn a_run_notes_its_decider_loading_for_its_first_question() {
+    // Two chunks, so the run asks two questions.
+    let fixture = Fixture::new("loading", &[AMLODIPINE, AMLODIPINE], &["amlodipine"]);
+    let loading = Loading::default();
+    let fake = Fake::saying_yes([]).watching(&loading, SESSION);
+    let sources = FakeSources {
+        gives: Gives::Fake(fake.clone()),
+        packs: vec![fixture.pack.clone()],
+        precheck: Precheck::Off,
+    };
+    let mut clean_up = CleanUp::new(Box::new(sources), SampleRate::SPEECH, loading.clone());
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    let model = fake::fake_by().model;
+    assert_eq!(*fake.log.loading.lock().unwrap(), [Some(model), None]);
+    assert_eq!(loading.model(SESSION), None);
 }
 
 /// A decider stopped mid-question (a recording started while it
@@ -2233,7 +2254,10 @@ fn chose(
         choice,
         asked: Arc::clone(&asked),
     };
-    (CleanUp::new(Box::new(sources), SampleRate::SPEECH), asked)
+    (
+        CleanUp::new(Box::new(sources), SampleRate::SPEECH, Loading::default()),
+        asked,
+    )
 }
 
 /// Acceptance (#163): a session's run asks the decider its kept choice

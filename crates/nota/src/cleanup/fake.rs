@@ -12,7 +12,7 @@ use nota_core::decide::{
 };
 use nota_store::{DecidedBy, Pack};
 
-use super::{ChosenDecider, SessionChoice, Setup, Sources};
+use super::{ChosenDecider, Loading, SessionChoice, Setup, Sources};
 
 /// How the fake decider ends a question, in place of answering it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +38,8 @@ pub(crate) struct Log {
     pub(crate) dropped: AtomicUsize,
     /// Set by `then` after the given number of questions.
     pub(crate) flag: AtomicBool,
+    /// What the [`Loading`] it was told to watch said at each question.
+    pub(crate) loading: Mutex<Vec<Option<String>>>,
 }
 
 /// A decider that answers yes where its script says, and no otherwise.
@@ -56,6 +58,9 @@ pub(crate) struct Fake {
     down: Arc<AtomicBool>,
     /// After this many questions, `log.flag` is set.
     flag_after: Option<usize>,
+    /// Where to look, at each question, for a session's decider noted as
+    /// loading.
+    watching: Option<(Loading, SessionId)>,
     /// What it notes.
     pub(crate) log: Arc<Log>,
 }
@@ -82,6 +87,7 @@ impl Fake {
             trouble_in: Arc::new(BTreeMap::new()),
             down: Arc::new(AtomicBool::new(false)),
             flag_after: None,
+            watching: None,
             log: Arc::new(Log::default()),
         }
     }
@@ -123,6 +129,13 @@ impl Fake {
     /// questions.
     pub(crate) const fn flagging_after(mut self, n: usize) -> Self {
         self.flag_after = Some(n);
+        self
+    }
+
+    /// This decider, noting in its log at each question what `loading`
+    /// says of `session`'s decider.
+    pub(crate) fn watching(mut self, loading: &Loading, session: SessionId) -> Self {
+        self.watching = Some((loading.clone(), session));
         self
     }
 
@@ -187,6 +200,13 @@ impl Decider for Fake {
                 })
                 .collect(),
         );
+        if let Some((loading, session)) = &self.watching {
+            self.log
+                .loading
+                .lock()
+                .unwrap()
+                .push(loading.model(*session));
+        }
         if self.flag_after.is_some_and(|after| n + 1 >= after) {
             self.log.flag.store(true, Ordering::SeqCst);
         }
@@ -276,5 +296,9 @@ pub(crate) fn idle() -> super::CleanUp {
         packs: Vec::new(),
         precheck: super::Precheck::Off,
     };
-    super::CleanUp::new(Box::new(sources), nota_core::SampleRate::SPEECH)
+    super::CleanUp::new(
+        Box::new(sources),
+        nota_core::SampleRate::SPEECH,
+        Loading::default(),
+    )
 }
