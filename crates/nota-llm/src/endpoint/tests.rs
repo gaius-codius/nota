@@ -89,3 +89,17 @@ fn a_server_takes_connections_only_while_it_listens() {
     drop(listener);
     assert!(!endpoint.takes_connections(limit));
 }
+
+/// A server taken to be on this machine is reached only at a loopback
+/// address: an address that isn't one is passed over, though something
+/// listens there. (On Linux a connection to 0.0.0.0 reaches this machine,
+/// at an address that isn't loopback.)
+#[test]
+fn a_server_here_is_reached_only_at_a_loopback_address() {
+    let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let limit = Duration::from_secs(5);
+    assert!(connect_now("0.0.0.0", port, Place::Cloud, limit).is_ok());
+    assert!(connect_now("0.0.0.0", port, Place::Local, limit).is_err());
+    assert!(connect_now("127.0.0.1", port, Place::Local, limit).is_ok());
+}

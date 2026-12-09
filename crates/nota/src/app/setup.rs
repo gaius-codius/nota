@@ -40,7 +40,14 @@ use crate::terminal::Screen;
 pub(super) enum Done {
     /// `⏎`: record with this setup, which is what the choice was. The note
     /// says why the choice couldn't be kept for next time, if it couldn't.
-    Start(Setup, Box<Remembered>, Option<String>),
+    /// Last, the endpoint as the engines screen showed it, which a
+    /// recording that chose it keeps.
+    Start(
+        Setup,
+        Box<Remembered>,
+        Option<String>,
+        Option<engines::Shown>,
+    ),
     /// `esc`: back to Home. The note says why a new default couldn't be
     /// kept, if it couldn't.
     Back(Option<String>),
@@ -111,7 +118,8 @@ fn show_with<B: CaptureBackend + Send + 'static>(
         Arc::clone(page.clock),
     );
     let remembered = last_choice(page.library, &page.args.data);
-    let mut setup = screen_for(page, remembered.as_ref(), default_decider(&page.args.data));
+    let (mut setup, shown) =
+        screen_for(page, remembered.as_ref(), default_decider(&page.args.data));
     let mut default_note = None;
     let (ui, events) = mpsc::channel();
     page.quit.show_home(Some(ui.clone()));
@@ -143,6 +151,7 @@ fn show_with<B: CaptureBackend + Send + 'static>(
             &page.args.data,
             page.packs,
             default_note,
+            shown,
         )),
         Ok(SetupAction::Back) => Ok(Done::Back(default_note)),
         Ok(SetupAction::Quit) | Err(RunError::CommandsClosed(_)) => Ok(Done::Quit),
@@ -153,38 +162,45 @@ fn show_with<B: CaptureBackend + Send + 'static>(
 
 /// The screen as the page opens it: the title, the subjects with the
 /// last one chosen, the engines with `default` chosen, and the last
-/// settings if there are any.
+/// settings if there are any; and the endpoint as its engines show it.
 fn screen_for(
     page: &Page<'_>,
     remembered: Option<&Remembered>,
     default: Decider,
-) -> nota_tui::Setup {
+) -> (nota_tui::Setup, Option<engines::Shown>) {
     let subject = remembered.and_then(|last| last.subject.as_ref());
     let setup = nota_tui::Setup::new(&page.title, page.engines, page.theme)
         .with_subjects(subjects(page), chosen_subject(subject, page.packs));
-    let setup = with_engines(setup, page.transcriber, default);
-    match remembered {
+    let (setup, shown) = with_engines(setup, page.transcriber, default);
+    let setup = match remembered {
         Some(last) => setup.remembering(last.listen, last.system.clone(), last.microphone.clone()),
         None => setup,
-    }
+    };
+    (setup, shown)
 }
 
-/// `setup` with the engines screen's engines, `default` chosen; deciders
-/// are set up on unix only, so elsewhere it has none.
+/// `setup` with the engines screen's engines, `default` chosen, and the
+/// endpoint as they show it; deciders are set up on unix only, so
+/// elsewhere it has none.
 #[cfg(unix)]
 fn with_engines(
     setup: nota_tui::Setup,
     transcriber: Option<&str>,
     default: Decider,
-) -> nota_tui::Setup {
+) -> (nota_tui::Setup, Option<engines::Shown>) {
     let env = crate::settings::Environment::current();
-    setup.with_engines(engines::listed(transcriber, &env, default, default))
+    let (listed, shown) = engines::listed_showing(transcriber, &env, default, default);
+    (setup.with_engines(listed), shown)
 }
 
 /// `setup` as it is: there are no deciders to choose off unix.
 #[cfg(not(unix))]
-fn with_engines(setup: nota_tui::Setup, _: Option<&str>, _: Decider) -> nota_tui::Setup {
-    setup
+fn with_engines(
+    setup: nota_tui::Setup,
+    _: Option<&str>,
+    _: Decider,
+) -> (nota_tui::Setup, Option<engines::Shown>) {
+    (setup, None)
 }
 
 /// The installed packs as Subject offers them: `pharmacy 2026.11`, with
@@ -247,8 +263,15 @@ fn keep_default(setup: &mut nota_tui::Setup, data: &std::path::Path, note: &mut 
 }
 
 /// Keeps `choice` for `R`, with `packs` the subjects it chose among, and
-/// says what to record. `note` is what went wrong before, if anything.
-fn start(choice: &Choice, data: &std::path::Path, packs: &[Pack], note: Option<String>) -> Done {
+/// says what to record. `note` is what went wrong before, if anything;
+/// `shown` is the endpoint as the engines screen showed it.
+fn start(
+    choice: &Choice,
+    data: &std::path::Path,
+    packs: &[Pack],
+    note: Option<String>,
+    shown: Option<engines::Shown>,
+) -> Done {
     let subject = choice
         .subject
         .and_then(|at| packs.get(at))
@@ -267,7 +290,12 @@ fn start(choice: &Choice, data: &std::path::Path, packs: &[Pack], note: Option<S
         (Some(a), Some(b)) => Some(format!("{a}; {b}")),
         (a, b) => a.or(b),
     };
-    Done::Start(kept.setup(choice.title.clone()), Box::new(kept), note)
+    Done::Start(
+        kept.setup(choice.title.clone()),
+        Box::new(kept),
+        note,
+        shown,
+    )
 }
 
 /// The decider `R` would ask: the last chosen (`chosen`, if Setup chose

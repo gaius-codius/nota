@@ -93,9 +93,9 @@ use nota_store::{
     Pack, Proposal, RevisionNumber, SessionTerms, StoreError, Wait, WordSpan, Writer,
 };
 
-use crate::choice::{Decider as ChosenDecider, SessionChoice};
+use crate::choice::SessionChoice;
 use crate::hotword_pass::job_state;
-use crate::jobs::Running;
+use crate::jobs::{Asks, Running};
 
 pub(crate) mod cards;
 pub(crate) mod chunk;
@@ -235,13 +235,12 @@ impl CleanUp {
         matches!(self.sources.decider(&chosen), Setup::NotSetUp).then_some(Wait::Decider)
     }
 
-    /// The decider `session` chose, the local one if it kept no choice;
-    /// `None` if its choice can't be read. The job runner keeps its
-    /// retries' spacing per decider by it.
-    pub(crate) fn decider(&self, session: SessionId) -> Option<ChosenDecider> {
-        self.session_choice(session)
-            .ok()
-            .map(|choice| choice.decider)
+    /// The decider `session` chose, the local one if it kept no choice,
+    /// with the endpoint's address it kept; `None` if its choice can't be
+    /// read. The job runner keeps its retries' spacing per decider by it.
+    pub(crate) fn decider(&self, session: SessionId) -> Option<Asks> {
+        let choice = self.session_choice(session).ok()?;
+        Some(Asks::new(choice.decider, choice.endpoint))
     }
 
     /// What `session` chose: no packs and the local decider if it kept

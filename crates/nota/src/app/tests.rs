@@ -432,9 +432,9 @@ fn the_engines_are_named_when_there_are_any() {
     assert_eq!(engines(&args, Decider::Codex, None), "parakeet → codex ☁");
 }
 
-/// The endpoint is marked ☁ on Home unless the settings say it runs on
-/// this machine: one elsewhere, or one they can't say, sends `R`'s
-/// transcript off it.
+/// The endpoint is marked ☁ on Home unless Home showed it on this
+/// machine; one Home showed none of gives way to the local decider, as
+/// `R` keeps it.
 #[test]
 fn the_endpoint_is_marked_unless_it_is_on_this_machine() {
     let args = RecordArgs {
@@ -446,14 +446,21 @@ fn the_endpoint_is_marked_unless_it_is_on_this_machine() {
         fake_engine: false,
         choice: None,
     };
-    let local = Some(Place::Local);
-    assert_eq!(engines(&args, Decider::Endpoint, local), "parakeet");
-    let cloud = "parakeet → endpoint ☁";
-    assert_eq!(engines(&args, Decider::Endpoint, Some(Place::Cloud)), cloud);
-    assert_eq!(engines(&args, Decider::Endpoint, None), cloud);
+    let at = |place| engines::Shown {
+        address: "http://h:80".to_owned(),
+        place,
+    };
+    let (here, elsewhere) = (at(Place::Local), at(Place::Cloud));
+    assert_eq!(engines(&args, Decider::Endpoint, Some(&here)), "parakeet");
+    assert_eq!(
+        engines(&args, Decider::Endpoint, Some(&elsewhere)),
+        "parakeet → endpoint ☁"
+    );
+    // None shown: `R` keeps the local decider, so nothing is marked.
+    assert_eq!(engines(&args, Decider::Endpoint, None), "parakeet");
     // Where the endpoint runs says nothing about Claude.
     assert_eq!(
-        engines(&args, Decider::Claude, local),
+        engines(&args, Decider::Claude, Some(&here)),
         "parakeet → claude ☁"
     );
 }

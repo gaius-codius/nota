@@ -100,7 +100,7 @@ struct Fake {
     /// How long each run takes on `clock`.
     takes: Duration,
     /// The decider each session's clean-up asks; none for the rest.
-    deciders: BTreeMap<SessionId, Decider>,
+    deciders: BTreeMap<SessionId, Asks>,
 }
 
 impl Fake {
@@ -180,9 +180,9 @@ impl Worker for Fake {
         self.no_engine.then_some(Wait::Engine)
     }
 
-    fn decider(&self, job: &Job) -> Option<Decider> {
+    fn decider(&self, job: &Job) -> Option<Asks> {
         (job.kind == JobKind::CleanUp)
-            .then(|| self.deciders.get(&job.session).copied())
+            .then(|| self.deciders.get(&job.session).cloned())
             .flatten()
     }
 }
@@ -1149,7 +1149,10 @@ fn two_clean_ups(name: &str) -> (TestDir, Writer, Job, Job) {
 /// A worker whose `S1` clean-up asks Claude and `S2`'s the local decider.
 fn claude_and_local() -> Fake {
     Fake {
-        deciders: BTreeMap::from([(S1, Decider::Claude), (S2, Decider::Local)]),
+        deciders: BTreeMap::from([
+            (S1, Asks::new(Decider::Claude, None)),
+            (S2, Asks::new(Decider::Local, None)),
+        ]),
         ..Fake::default()
     }
 }
@@ -1164,7 +1167,7 @@ fn a_local_answer_leaves_a_claude_clean_up_backed_off() {
     let mut runner = loop_with_clock(&db, &claude_and_local(), &clock);
     for (job, decider) in [(&claude, Decider::Claude), (&local, Decider::Local)] {
         let mut retry = Retry::first(
-            Engine::new(JobKind::CleanUp, Some(decider)),
+            Engine::new(JobKind::CleanUp, Some(Asks::new(decider, None))),
             SessionTime::ZERO,
         );
         for _ in 0..3 {
@@ -1189,12 +1192,15 @@ fn an_answer_from_the_same_decider_resets_the_wait() {
     let (_dir, db, first, second) = two_clean_ups("decider-same-reset");
     let clock = Arc::new(nota_core::FakeClock::new(SessionTime::ZERO));
     let worker = Fake {
-        deciders: BTreeMap::from([(S1, Decider::Claude), (S2, Decider::Claude)]),
+        deciders: BTreeMap::from([
+            (S1, Asks::new(Decider::Claude, None)),
+            (S2, Asks::new(Decider::Claude, None)),
+        ]),
         ..Fake::default()
     };
     let mut runner = loop_with_clock(&db, &worker, &clock);
     let mut retry = Retry::first(
-        Engine::new(JobKind::CleanUp, Some(Decider::Claude)),
+        Engine::new(JobKind::CleanUp, Some(Asks::new(Decider::Claude, None))),
         SessionTime::ZERO,
     );
     for _ in 0..3 {
@@ -1217,7 +1223,7 @@ fn a_backed_off_decider_doesnt_hold_up_another_s_clean_up() {
     // one ended a second later, at the shortest spacing, so it's behind
     // Claude's in turn order.
     let mut backed_off = Retry::first(
-        Engine::new(JobKind::CleanUp, Some(Decider::Claude)),
+        Engine::new(JobKind::CleanUp, Some(Asks::new(Decider::Claude, None))),
         SessionTime::ZERO,
     );
     for _ in 0..3 {
@@ -1225,8 +1231,51 @@ fn a_backed_off_decider_doesnt_hold_up_another_s_clean_up() {
     }
     runner.retries.insert(claude.id, backed_off);
     let one = SessionTime::from_nanos(1_000_000_000);
-    let first = Retry::first(Engine::new(JobKind::CleanUp, Some(Decider::Local)), one);
+    let first = Retry::first(
+        Engine::new(JobKind::CleanUp, Some(Asks::new(Decider::Local, None))),
+        one,
+    );
     runner.retries.insert(local.id, first);
     let next = due_after(&runner, &clock, Duration::from_secs(6));
     assert_eq!((next.session, next.kind), (S2, JobKind::CleanUp));
+}
+
+/// Two sessions that chose the endpoint at different addresses wait on
+/// different servers: one answering leaves the other's wait as it was.
+#[test]
+fn endpoints_at_two_addresses_keep_their_own_waits() {
+    let (_dir, db, old, new) = two_clean_ups("endpoint-own-reset");
+    let clock = Arc::new(nota_core::FakeClock::new(SessionTime::ZERO));
+    let at = |url: &str| Asks::new(Decider::Endpoint, Some(url.to_owned()));
+    let worker = Fake {
+        deciders: BTreeMap::from([
+            (S1, at("http://localhost:8002/v1")),
+            (S2, at("http://gpu-box:80")),
+        ]),
+        ..Fake::default()
+    };
+    let mut runner = loop_with_clock(&db, &worker, &clock);
+    let engine = Engine::new(JobKind::CleanUp, Some(at("http://localhost:8002/v1")));
+    let mut retry = Retry::first(engine, SessionTime::ZERO);
+    for _ in 0..3 {
+        retry = retry.failed_again(SessionTime::ZERO);
+    }
+    runner.retries.insert(old.id, retry);
+    // The other address's server answers.
+    runner.note_retry(&new, &JobEnd::Done, true);
+    assert_eq!(runner.retries.get(&old.id).map(|r| r.again), Some(3));
+}
+
+/// An address kept with a decider other than the endpoint is dropped: it
+/// can't tell two Claude sessions apart.
+#[test]
+fn only_the_endpoint_is_told_apart_by_its_address() {
+    assert_eq!(
+        Asks::new(Decider::Claude, Some("http://a".to_owned())),
+        Asks::new(Decider::Claude, None)
+    );
+    assert_ne!(
+        Asks::new(Decider::Endpoint, Some("http://a".to_owned())),
+        Asks::new(Decider::Endpoint, Some("http://b".to_owned()))
+    );
 }

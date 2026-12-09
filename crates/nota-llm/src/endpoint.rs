@@ -172,7 +172,7 @@ impl Endpoint {
     /// offline. It's closed at once; nothing is sent.
     #[must_use]
     pub fn takes_connections(&self, limit: Duration) -> bool {
-        connect_now(self.bare_host(), self.port, limit).is_ok()
+        connect_now(self.bare_host(), self.port, self.place(), limit).is_ok()
     }
 
     /// The `Host` header's value: the host, and the port unless it's 80.
@@ -453,23 +453,32 @@ impl EndpointDecider {
 /// done there too; if nobody waits for it, the thread ends by itself once
 /// the lookup and each address's try (up to `limit` apiece) are done.
 fn connect(endpoint: &Endpoint, limit: Duration) -> Result<Receiver<io::Result<TcpStream>>, Asked> {
-    let (host, port) = (endpoint.bare_host().to_owned(), endpoint.port);
+    let (host, port, place) = (
+        endpoint.bare_host().to_owned(),
+        endpoint.port,
+        endpoint.place(),
+    );
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("nota-llm-connect".into())
         .spawn(move || {
             // Nobody may be waiting any more; that's fine.
-            let _ = tx.send(connect_now(&host, port, limit));
+            let _ = tx.send(connect_now(&host, port, place, limit));
         })
         .map_err(EndpointError::Spawn)?;
     Ok(rx)
 }
 
 /// A connection to the first address of `host` that takes one within
-/// `limit`.
-fn connect_now(host: &str, port: u16, limit: Duration) -> io::Result<TcpStream> {
+/// `limit`. A server at `place` [`Place::Local`] is reached only at a
+/// loopback address: a `localhost` the system resolves elsewhere must not
+/// get a transcript the screens said stays on this machine.
+fn connect_now(host: &str, port: u16, place: Place, limit: Duration) -> io::Result<TcpStream> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
-    for address in (host, port).to_socket_addrs()? {
+    let addresses = (host, port).to_socket_addrs()?;
+    let allowed =
+        |address: &std::net::SocketAddr| place == Place::Cloud || address.ip().is_loopback();
+    for address in addresses.filter(allowed) {
         match TcpStream::connect_timeout(&address, limit) {
             Ok(stream) => return Ok(stream),
             Err(e) => last = e,

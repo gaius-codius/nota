@@ -226,3 +226,81 @@ fn an_endpoint_that_is_not_listed_gives_way_to_the_local_decider() {
     assert_eq!((shown.chosen, shown.default), (3, 0));
     assert_eq!(at(shown.chosen), Decider::Endpoint);
 }
+
+/// A choice of the endpoint keeps the address the screen showed it at.
+#[test]
+fn a_choice_of_the_endpoint_keeps_the_address_shown() {
+    let choice = SessionChoice {
+        decider: Decider::Endpoint,
+        ..SessionChoice::default()
+    };
+    let shown = Shown {
+        address: "http://localhost:8002/v1".to_owned(),
+        place: Place::Local,
+    };
+    let (kept, note) = keep_shown(choice, Some(&shown));
+    assert_eq!(kept.endpoint.as_deref(), Some("http://localhost:8002/v1"));
+    assert_eq!((kept.decider, note), (Decider::Endpoint, None));
+}
+
+/// A choice of an endpoint the screen didn't show as usable keeps the
+/// local decider instead, and says so: never an endpoint with no address.
+#[test]
+fn a_choice_of_an_endpoint_not_shown_keeps_the_local_decider() {
+    let choice = SessionChoice {
+        decider: Decider::Endpoint,
+        ..SessionChoice::default()
+    };
+    let (kept, note) = keep_shown(choice, None);
+    assert_eq!((kept.decider, kept.endpoint), (Decider::Local, None));
+    assert_eq!(
+        note.as_deref(),
+        Some("the endpoint can't be used, so the local decider fixes this recording's terms")
+    );
+    assert_eq!(kept_decider(Decider::Endpoint, None), Decider::Local);
+}
+
+/// Another decider's choice is kept as it is, with no address.
+#[test]
+fn another_decider_s_choice_is_kept_as_it_is() {
+    let choice = SessionChoice {
+        decider: Decider::Claude,
+        ..SessionChoice::default()
+    };
+    let shown = Shown {
+        address: "http://h:80".to_owned(),
+        place: Place::Cloud,
+    };
+    let (kept, note) = keep_shown(choice.clone(), Some(&shown));
+    assert_eq!((kept, note), (choice, None));
+    assert_eq!(kept_decider(Decider::Claude, None), Decider::Claude);
+}
+
+/// The listing gives the endpoint as its row shows it: its address and
+/// place for one that can be used, none for one that can't.
+#[test]
+fn the_listing_gives_the_endpoint_as_shown() {
+    let settings =
+        Settings::new("endpoint-shown", "[endpoint]\nurl = 'http://gpu-box/v1/'\n").unwrap();
+    let named = Environment {
+        settings: Some(settings.0.join("settings.toml")),
+        ..env(None)
+    };
+    let (_, shown) = listed_showing(None, &named, Decider::Local, Decider::Local);
+    assert_eq!(
+        shown,
+        Some(Shown {
+            address: "http://gpu-box:80/v1".to_owned(),
+            place: Place::Cloud,
+        })
+    );
+    let unusable = Settings::new("endpoint-shown-unusable", "[endpoint]\nmodel = 'm'\n").unwrap();
+    let broken = Environment {
+        settings: Some(unusable.0.join("settings.toml")),
+        ..env(None)
+    };
+    assert_eq!(
+        listed_showing(None, &broken, Decider::Local, Decider::Local).1,
+        None
+    );
+}

@@ -1041,13 +1041,18 @@ impl Setup {
                 _ => engines.transcriber.name.as_str(),
             };
             match engines.decider() {
-                Some(d) if d.sends_to.is_some() => format!("{transcriber} → {} ☁", d.name),
-                Some(d) => format!("{transcriber} → {}", d.name),
-                None => transcriber.to_owned(),
+                Some(d) => (format!("{transcriber} → {}", d.name), d.sends_to.is_some()),
+                None => (transcriber.to_owned(), false),
             }
         });
-        let text = pipeline.unwrap_or_else(|| self.engines_text.clone());
-        let shown = truncate(vec![Span::raw(text)], room);
+        let (text, cloud) = pipeline.unwrap_or_else(|| (self.engines_text.clone(), false));
+        // A long name is cut before the ☁, never the ☁ itself.
+        let mark = if cloud { " ☁" } else { "" };
+        let mut shown = truncate(
+            vec![Span::raw(text)],
+            room.saturating_sub(display_width(mark)),
+        );
+        shown.push(Span::raw(mark));
         let mut spans = vec![
             Span::raw("   "),
             Span::styled("Engines", self.theme.text_secondary),

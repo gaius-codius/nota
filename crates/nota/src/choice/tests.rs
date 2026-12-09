@@ -42,7 +42,7 @@ fn any_choice() -> impl Strategy<Value = SessionChoice> {
         proptest::collection::vec(any_pack(), 0..4),
         proptest::sample::select(Decider::ALL.to_vec()),
         // Any text, spaces and line breaks included, as an address.
-        proptest::option::of(".{0,40}"),
+        proptest::option::of(any::<String>()),
     )
         .prop_map(|(mut packs, decider, endpoint)| {
             let mut seen = std::collections::BTreeSet::new();

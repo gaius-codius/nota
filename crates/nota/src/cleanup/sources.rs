@@ -173,10 +173,12 @@ pub(crate) fn endpoint_decider(
         }
         settings::EndpointSetting::Ready(config) => config,
     };
-    // Compared as parsed addresses, so a slash at the end, or the port
-    // written or left as 80, isn't a change.
-    let chosen = kept.and_then(|url| Endpoint::parse(url).ok());
-    if chosen.as_ref() != Some(&config.endpoint) {
+    // The kept address is the one a screen showed, as `Endpoint` writes
+    // it, so it's compared with the settings' written the same way: a
+    // slash at the end, or the port written or left as 80, isn't a
+    // change. It isn't parsed again: `:80` written in can take a URL at
+    // the parser's length limit past it.
+    if kept != Some(config.endpoint.to_string().as_str()) {
         return Setup::Unavailable(moved(kept, &config.endpoint));
     }
     let by = DecidedBy {

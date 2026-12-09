@@ -21,7 +21,6 @@ use std::path::Path;
 #[cfg(unix)]
 use std::time::Duration;
 
-#[cfg(unix)]
 use nota_core::decide::Place;
 #[cfg(unix)]
 use nota_llm::cli::Cli;
@@ -30,7 +29,7 @@ use nota_llm::endpoint::Endpoint;
 #[cfg(unix)]
 use nota_tui::{EngineOption, EngineStatus, Engines};
 
-use crate::choice::Decider;
+use crate::choice::{Decider, SessionChoice};
 #[cfg(unix)]
 use crate::cleanup::sources::cli_config;
 #[cfg(unix)]
@@ -54,29 +53,88 @@ const ENDPOINT: &str = "endpoint";
 #[cfg(unix)]
 const PROBE: Duration = Duration::from_millis(250);
 
-/// The engines for Setup: `transcriber` (its name, or `None` with no
-/// live text), each [`Decider`] as `env` leaves it, and `chosen` chosen,
-/// `default` the default. A decider that isn't listed (the endpoint, when
-/// the settings no longer name one) gives way to the local one, so the
-/// screen shows the decider a recording would keep.
-#[cfg(unix)]
+/// The endpoint as a screen showed it: the address a recording that
+/// chooses it keeps, and where it runs, for the ☁ mark.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shown {
+    /// Its address, as the settings named it when it was shown.
+    pub(crate) address: String,
+    /// Whether it's on this machine.
+    pub(crate) place: Place,
+}
+
+/// `choice` as a recording keeps it, after a screen showed the endpoint
+/// as `shown`: with the endpoint's address, if it chose the endpoint. One
+/// that chose an endpoint the screen didn't show as usable (the settings
+/// name none now, or one that can't be used) keeps the local decider
+/// instead, with a note saying so, so it never keeps an endpoint with no
+/// address that clean-up could match.
+pub(crate) fn keep_shown(
+    mut choice: SessionChoice,
+    shown: Option<&Shown>,
+) -> (SessionChoice, Option<String>) {
+    if choice.decider != Decider::Endpoint {
+        return (choice, None);
+    }
+    let Some(shown) = shown else {
+        choice.decider = Decider::Local;
+        let note = "the endpoint can't be used, so the local decider fixes this \
+                    recording's terms";
+        return (choice, Some(note.to_owned()));
+    };
+    choice.endpoint = Some(shown.address.clone());
+    (choice, None)
+}
+
+/// The decider a choice of `decider` keeps once the endpoint is shown as
+/// `shown`: the local one in place of an endpoint that isn't usable, as
+/// [`keep_shown`] does.
+pub(crate) fn kept_decider(decider: Decider, shown: Option<&Shown>) -> Decider {
+    if decider == Decider::Endpoint && shown.is_none() {
+        Decider::Local
+    } else {
+        decider
+    }
+}
+
+/// The engines alone, as `listed_showing` gives them.
+#[cfg(all(unix, test))]
 pub(super) fn listed(
     transcriber: Option<&str>,
     env: &Environment,
     chosen: Decider,
     default: Decider,
 ) -> Engines {
+    listed_showing(transcriber, env, chosen, default).0
+}
+
+/// The engines for Setup: `transcriber` (its name, or `None` with no
+/// live text), each [`Decider`] as `env` leaves it, and `chosen` chosen,
+/// `default` the default; and the endpoint as they show it, from the same
+/// read of the settings, which a recording that chooses it keeps. A
+/// decider that isn't listed (the endpoint, when the settings no longer
+/// name one) gives way to the local one, so the screen shows the decider a
+/// recording would keep.
+#[cfg(unix)]
+pub(super) fn listed_showing(
+    transcriber: Option<&str>,
+    env: &Environment,
+    chosen: Decider,
+    default: Decider,
+) -> (Engines, Option<Shown>) {
+    let endpoint = settings::endpoint(env);
     let deciders: Vec<EngineOption> = Decider::ALL
         .into_iter()
-        .filter_map(|d| decider_row(d, env))
+        .filter_map(|d| decider_row(d, env, &endpoint))
         .collect();
-    let shown = |decider| Some(place(decider)).filter(|&at| at < deciders.len());
-    Engines {
+    let listed = |decider| Some(place(decider)).filter(|&at| at < deciders.len());
+    let engines = Engines {
         transcriber: transcriber_row(transcriber),
-        chosen: shown(chosen).unwrap_or_default(),
-        default: shown(default).unwrap_or_default(),
+        chosen: listed(chosen).unwrap_or_default(),
+        default: listed(default).unwrap_or_default(),
         deciders,
-    }
+    };
+    (engines, shown(&endpoint))
 }
 
 /// Where `decider` is listed.
@@ -109,22 +167,26 @@ fn transcriber_row(name: Option<&str>) -> EngineOption {
     }
 }
 
-/// `decider`'s row, as `env` leaves it now; none for an endpoint the
-/// settings don't name.
+/// `decider`'s row, as `env` leaves it now, the endpoint as `endpoint`
+/// says; none for an endpoint the settings don't name.
 #[cfg(unix)]
-fn decider_row(decider: Decider, env: &Environment) -> Option<EngineOption> {
+fn decider_row(
+    decider: Decider,
+    env: &Environment,
+    endpoint: &EndpointSetting,
+) -> Option<EngineOption> {
     match decider {
         Decider::Local => Some(local_row(settings::local_decider(env))),
         Decider::Claude => Some(cli_row(Cli::Claude, "Claude", env)),
         Decider::Codex => Some(cli_row(Cli::Codex, "Codex", env)),
-        Decider::Endpoint => endpoint_row(settings::endpoint(env)),
+        Decider::Endpoint => endpoint_row(endpoint),
     }
 }
 
 /// The endpoint's row, named by its model, with its host and port: none
 /// if the settings name none, or can't be read to tell.
 #[cfg(unix)]
-fn endpoint_row(setting: EndpointSetting) -> Option<EngineOption> {
+fn endpoint_row(setting: &EndpointSetting) -> Option<EngineOption> {
     let config = match setting {
         EndpointSetting::None | EndpointSetting::Unreadable(_) => return None,
         EndpointSetting::Unusable(why) => {
@@ -139,7 +201,7 @@ fn endpoint_row(setting: EndpointSetting) -> Option<EngineOption> {
     };
     let (status, sends_to) = reach(&config.endpoint);
     Some(EngineOption {
-        name: config.model.unwrap_or_else(|| ENDPOINT.to_owned()),
+        name: config.model.clone().unwrap_or_else(|| ENDPOINT.to_owned()),
         runs_on: config.endpoint.authority(),
         status,
         sends_to,
@@ -158,22 +220,22 @@ fn reach(endpoint: &Endpoint) -> (EngineStatus, Option<String>) {
     }
 }
 
-/// Where the endpoint the settings in `env` name runs, if they name one
-/// that can be used: whether `R` sends its transcript off the machine.
+/// The endpoint the settings in `env` name, as a screen shows it now, if
+/// they name one that can be used.
 #[cfg(unix)]
-pub(super) fn endpoint_place(env: &Environment) -> Option<Place> {
-    match settings::endpoint(env) {
-        EndpointSetting::Ready(config) => Some(config.endpoint.place()),
-        _ => None,
-    }
+pub(super) fn endpoint_shown(env: &Environment) -> Option<Shown> {
+    shown(&settings::endpoint(env))
 }
 
-/// The address of the endpoint the settings in `env` name, if they name
-/// one that can be used: what a recording that chose it keeps.
+/// The endpoint `setting` describes, as a screen shows it, if it can be
+/// used.
 #[cfg(unix)]
-pub(super) fn endpoint_address(env: &Environment) -> Option<String> {
-    match settings::endpoint(env) {
-        EndpointSetting::Ready(config) => Some(config.endpoint.to_string()),
+fn shown(setting: &EndpointSetting) -> Option<Shown> {
+    match setting {
+        EndpointSetting::Ready(config) => Some(Shown {
+            address: config.endpoint.to_string(),
+            place: config.endpoint.place(),
+        }),
         _ => None,
     }
 }

@@ -393,3 +393,22 @@ fn an_unusable_endpoint_is_unavailable() {
         )))
     );
 }
+
+/// An address as long as the settings take still matches as kept, though
+/// writing in its port takes it past the parser's limit.
+#[test]
+fn a_long_kept_address_still_matches() {
+    let dir = TestDir::new("endpoint-long");
+    let url = format!(
+        "http://h/{}",
+        "a".repeat(nota_llm::endpoint::MAX_URL_LEN - "http://h/".len())
+    );
+    dir.file("settings.toml", &format!("[endpoint]\nurl = '{url}'\n"));
+    let installed = Installed::in_env(&dir.0, clock(), dir.env());
+    let kept = url.replacen("http://h/", "http://h:80/", 1);
+    assert!(kept.len() > nota_llm::endpoint::MAX_URL_LEN);
+    assert!(matches!(
+        installed.decider(&chose(Decider::Endpoint, Some(&kept))),
+        Setup::Ready(..)
+    ));
+}

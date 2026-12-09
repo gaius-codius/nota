@@ -312,3 +312,34 @@ fn setup_m3_endpoint_cloud() {
     let terminal = draw(&mut setup, 72, 20);
     insta::assert_snapshot!(terminal.backend());
 }
+
+/// A remote endpoint whose model name is long, as a settings file may
+/// name it.
+fn long_endpoint() -> EngineOption {
+    engine(
+        "hf.co/bartowski/Qwen2.5-32B-Instruct-GGUF:Q4_K_M",
+        "gpu-box.example:8080",
+        EngineStatus::Cloud,
+        Some("gpu-box.example"),
+    )
+}
+
+/// A long model name is cut on the engines screen, so the endpoint's row
+/// still says `☁ cloud`.
+#[test]
+fn setup_engines_long_endpoint_name() {
+    let mut setup = Setup::new("9 Oct, 14:05", "parakeet", Theme::default())
+        .with_engines(with_endpoint(0, long_endpoint()));
+    press(&mut setup, KeyCode::Char('m'));
+    let terminal = draw(&mut setup, 62, 20);
+    insta::assert_snapshot!(terminal.backend());
+}
+
+/// Setup's Engines line cuts a long model name before its `☁`, never the
+/// `☁` itself.
+#[test]
+fn setup_m3_long_endpoint_name() {
+    let mut setup = m3_setup(0).with_engines(with_endpoint(3, long_endpoint()));
+    let terminal = draw(&mut setup, 62, 20);
+    insta::assert_snapshot!(terminal.backend());
+}

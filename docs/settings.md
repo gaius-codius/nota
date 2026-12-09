@@ -174,10 +174,13 @@ there's no such row. Its status:
   included: choosing it sends the transcript and its terms to that host,
   and Setup says so. nota doesn't try to reach it until clean-up runs.
 
-A recording that chose the endpoint keeps its address. If the settings
-name another address by the time clean-up runs, clean-up doesn't send
-the transcript there: it waits, and Processing says why. Put the old
-address back, or record again with the new one chosen.
+A recording that chose the endpoint keeps the address the screen showed
+it at (Setup's engines screen, or Home for `R`). If the settings name
+another address by the time clean-up runs, clean-up doesn't send the
+transcript there: it waits, and Processing says why. Put the old address
+back to let it run. If you choose the endpoint while the settings name
+none that can be used, the recording uses the local decider instead, and
+nota says so when it closes.
 
 ### `url`
 
