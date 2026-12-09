@@ -100,11 +100,13 @@ pub(crate) mod cards;
 pub(crate) mod chunk;
 #[cfg(test)]
 pub(crate) mod fake;
+pub(crate) mod loading;
 mod repeats;
 pub(crate) mod sources;
 pub(crate) mod suspects;
 
 use chunk::{Answers, Applied, Before, Chunk, Context, Offer};
+use loading::{Announced, Loading};
 use suspects::{Failed, Suspects, probe};
 
 #[cfg(test)]
@@ -179,17 +181,20 @@ pub(crate) struct CleanUp {
     english: Option<Arc<English>>,
     /// The chunks whose question found the decider down, across runs.
     suspects: Suspects,
+    /// Where a run notes its local decider loading, for Processing.
+    loading: Loading,
 }
 
 impl CleanUp {
     /// Clean-up taking its decider and packs from `sources`, over text at
-    /// `rate`.
-    pub(crate) fn new(sources: Box<dyn Sources>, rate: SampleRate) -> Self {
+    /// `rate`, noting in `loading` while a run's local decider loads.
+    pub(crate) fn new(sources: Box<dyn Sources>, rate: SampleRate, loading: Loading) -> Self {
         Self {
             sources,
             rate,
             english: None,
             suspects: Suspects::default(),
+            loading,
         }
     }
 
@@ -261,6 +266,9 @@ impl CleanUp {
             Setup::Unavailable(why) => return JobEnd::EngineDown(why),
             Setup::Ready(decider, by) => (decider, by),
         };
+        // Its first question loads a local decider's model, which can take
+        // a while: Processing says so meanwhile.
+        let decider = Box::new(Announced::new(decider, &self.loading, session, &by.model));
         let english = match self.english() {
             Ok(english) => english,
             Err(why) => return JobEnd::Failed(why),

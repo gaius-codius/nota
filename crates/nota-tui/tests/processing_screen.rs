@@ -156,7 +156,18 @@ const COUNTS: FixCounts = FixCounts {
     fixed: 6,
     to_check: 1,
     not_boosted: 3,
+    decider: None,
+    packs: Vec::new(),
 };
+
+/// [`COUNTS`] with the decider and the session's pack named.
+fn named_counts() -> FixCounts {
+    FixCounts {
+        decider: Some("qwen 4b".into()),
+        packs: vec!["joinery".into()],
+        ..COUNTS
+    }
+}
 
 /// Clean-up running shows its fixes and cards so far under its step, and
 /// the terms not boosted under them.
@@ -167,7 +178,7 @@ fn processing_fixing_terms() {
     screen.set_jobs(vec![
         job("Recording saved", ProcessingState::Done),
         job("Final transcript", ProcessingState::Done),
-        fixing(ProcessingState::Running { progress: 40 }, COUNTS),
+        fixing(ProcessingState::Running { progress: 40 }, named_counts()),
     ]);
     insta::assert_snapshot!(draw(&mut screen, 62, 20));
 }
@@ -208,10 +219,8 @@ fn waiting_for_a_working_decider_says_so() {
         FixCounts::default(),
     )]);
     let output = draw(&mut screen, 100, 20);
-    assert!(
-        output.contains("○  Fixing terms · llama-server · qwen · 40%"),
-        "{output}"
-    );
+    assert!(output.contains("○  Fixing terms "), "{output}");
+    assert!(output.contains("▰▰▰▰▰▱▱▱▱▱▱▱ 40%"), "{output}");
     assert!(output.contains("     waiting for the decider"), "{output}");
     assert!(output.contains("◐ processing"), "{output}");
     assert!(!output.contains("last try"), "{output}");
@@ -762,13 +771,13 @@ fn recovered_refresh_clears_notice() {
     assert!(!draw(&mut screen, 62, 20).contains("database busy"));
 }
 
-/// The supplied session time moves the Summary spinner.
+/// The supplied session time moves a running step's spinner.
 #[test]
 fn spinner_uses_session_time() {
     let mut screen = screen();
-    // One quarter second advances the spinner by one phase.
+    // One quarter second advances the running step's spinner by one phase.
     screen.tick(nota_core::SessionTime::from_nanos(250_000_000));
-    assert!(draw(&mut screen, 62, 20).contains("Summary ◓"));
+    assert!(draw(&mut screen, 62, 20).contains("◓  Final transcript"));
 }
 
 /// A failure keeps the supplied explanation before it is drawn.
@@ -811,4 +820,256 @@ fn audio_check_drops_control_characters_when_drawn() {
     let output = draw(&mut screen, 100, 20);
     assert!(output.contains("saved audio can't be checked: abc"));
     assert!(!output.contains('\u{202e}'));
+}
+
+/// Clean-up whose local decider is loading says so in place of its
+/// counts, and keeps the terms not boosted.
+#[test]
+fn processing_starting_the_decider() {
+    let mut screen = screen();
+    // The run has started, but the decider hasn't answered its first
+    // question: its model is still loading.
+    screen.set_jobs(vec![
+        job("Recording saved", ProcessingState::Done),
+        job("Final transcript", ProcessingState::Done),
+        fixing(
+            ProcessingState::Starting {
+                progress: 0,
+                decider: "qwen 4b".into(),
+                last_try: None,
+            },
+            named_counts(),
+        ),
+    ]);
+    insta::assert_snapshot!(draw(&mut screen, 62, 20));
+}
+
+/// While its decider loads, clean-up's counts give way to the loading
+/// line.
+#[test]
+fn a_loading_decider_replaces_the_counts() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // Fixes from an earlier run are there, but the loading line wins.
+    screen.set_jobs(vec![fixing(
+        ProcessingState::Starting {
+            progress: 40,
+            decider: "qwen 4b".into(),
+            last_try: None,
+        },
+        named_counts(),
+    )]);
+    let output = draw(&mut screen, 62, 20);
+    assert!(output.contains("     starting qwen 4b …"), "{output}");
+    assert!(!output.contains("fixed"), "{output}");
+    assert!(output.contains("3 terms not boosted"), "{output}");
+}
+
+/// The Summary step and its tab read `later` while summaries aren't
+/// built.
+#[test]
+fn the_summary_step_and_tab_read_later() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // Every step done: nothing else on the page reads later.
+    screen.set_jobs(vec![job("Final transcript", ProcessingState::Done)]);
+    let output = draw(&mut screen, 62, 20);
+    assert!(output.contains("  Summary later   Transcript"), "{output}");
+    // The step's `later` sits against the panel's right edge.
+    let step = output.lines().find(|line| line.contains("○  Summary"));
+    assert!(
+        step.is_some_and(|line| line.ends_with("later  │\"")),
+        "{output}"
+    );
+}
+
+/// The counts line names the decider and every pack the session chose.
+#[test]
+fn the_counts_name_the_decider_and_packs() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // Two packs, so their order and separator show.
+    let counts = FixCounts {
+        packs: vec!["joinery".into(), "finishes".into()],
+        ..named_counts()
+    };
+    screen.set_jobs(vec![fixing(ProcessingState::Done, counts)]);
+    let output = draw(&mut screen, 100, 20);
+    assert!(
+        output.contains("     6 fixed · 1 to check · qwen 4b · joinery, finishes "),
+        "{output}"
+    );
+}
+
+/// Before a decider is known and with no packs, the counts line holds
+/// the counts alone.
+#[test]
+fn the_counts_leave_out_an_unknown_decider_and_no_packs() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // COUNTS names neither.
+    screen.set_jobs(vec![fixing(ProcessingState::Done, COUNTS)]);
+    let output = draw(&mut screen, 100, 20);
+    assert!(output.contains("     6 fixed · 1 to check   "), "{output}");
+}
+
+/// At the narrowest page, a decider's long model file name is cut so the
+/// session's pack stays on the counts line.
+#[test]
+fn a_long_decider_name_is_cut_before_the_packs() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // The model is named by its file, which can be long.
+    let counts = FixCounts {
+        decider: Some("Qwen3-4B-Instruct-2507-Q4_K_M.gguf".into()),
+        ..named_counts()
+    };
+    screen.set_jobs(vec![fixing(ProcessingState::Done, counts)]);
+    let output = draw(&mut screen, 60, 20);
+    assert!(
+        output.contains("     6 fixed · 1 to check · Qwen3-4B-Instru… · joinery"),
+        "{output}"
+    );
+}
+
+/// A decider's or pack's name can't reorder or break the counts line.
+#[test]
+fn the_counts_drop_control_characters_from_names() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // Both names come from files outside nota.
+    let counts = FixCounts {
+        decider: Some("qw\u{202e}en".into()),
+        packs: vec!["join\u{1b}ery".into()],
+        ..COUNTS
+    };
+    screen.set_jobs(vec![fixing(ProcessingState::Done, counts)]);
+    let output = draw(&mut screen, 100, 20);
+    assert!(output.contains("· qwen · joinery"), "{output}");
+    assert!(!output.contains('\u{202e}'), "{output}");
+}
+
+/// At the smallest page, with three steps' failure reasons filling the rows
+/// above it, clean-up's terms-not-boosted line and the Summary step stay
+/// in view: the reasons are cut short instead.
+#[test]
+fn the_terms_not_boosted_stay_in_view_at_the_minimum_size() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // Each reason alone wraps past three lines at this width.
+    let reason = "the engine stopped: ".repeat(12);
+    let mut clean_up = fixing(
+        ProcessingState::Retrying {
+            progress: 40,
+            reason: reason.clone(),
+        },
+        COUNTS,
+    );
+    // Clean-up went on without the hotword pass, which adds its note.
+    clean_up.note = Some("terms not heard again yet: added if that step ends".into());
+    screen.set_jobs(vec![
+        job("Recording saved", ProcessingState::Done),
+        // A third reason, so without the cut the line falls below the panel.
+        job(
+            "Final transcript",
+            ProcessingState::Retrying {
+                progress: 90,
+                reason: reason.clone(),
+            },
+        ),
+        job(
+            "Hearing terms again",
+            ProcessingState::Waiting {
+                reason: ProcessingWait::EngineDown(reason),
+                progress: 10,
+            },
+        ),
+        clean_up,
+    ]);
+    let output = draw(&mut screen, 60, 20);
+    assert!(output.contains("     3 terms not boosted"), "{output}");
+    assert!(output.contains("○  Summary"), "{output}");
+}
+
+/// A page with room for them keeps each reason's three lines.
+#[test]
+fn a_tall_page_keeps_three_reason_lines() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // The same steps as at the minimum size, with rows to spare.
+    let reason = "the engine stopped: ".repeat(12);
+    screen.set_jobs(vec![
+        job(
+            "Hearing terms again",
+            ProcessingState::Waiting {
+                reason: ProcessingWait::EngineDown(reason.clone()),
+                progress: 10,
+            },
+        ),
+        fixing(
+            ProcessingState::Retrying {
+                progress: 40,
+                reason,
+            },
+            COUNTS,
+        ),
+    ]);
+    let output = draw(&mut screen, 60, 40);
+    let reason_lines = output
+        .lines()
+        .filter(|line| line.contains("engine stopped"))
+        .count();
+    assert_eq!(reason_lines, 2 * 3, "{output}");
+}
+
+/// A retry whose decider is loading says it's starting, with why the
+/// last decider failed under it, in place of the counts.
+#[test]
+fn a_retry_while_its_decider_loads_says_both() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // The last run's decider failed; the next one is loading its model.
+    screen.set_jobs(vec![fixing(
+        ProcessingState::Starting {
+            progress: 40,
+            decider: "qwen 4b".into(),
+            last_try: Some("the decider is offline".into()),
+        },
+        named_counts(),
+    )]);
+    let output = draw(&mut screen, 62, 20);
+    assert!(output.contains("▰▰▰▰▰▱▱▱▱▱▱▱ 40% · retrying"), "{output}");
+    assert!(output.contains("     starting qwen 4b …"), "{output}");
+    assert!(
+        output.contains("     last try: the decider is offline"),
+        "{output}"
+    );
+    assert!(!output.contains("fixed"), "{output}");
+}
+
+/// At the narrowest page, a long pack name is cut after the decider, so
+/// the decider stays on the counts line.
+#[test]
+fn a_long_pack_name_leaves_the_decider_in_view() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // A pack name may run far past the row.
+    let counts = FixCounts {
+        packs: vec!["Clinical pharmacology and therapeutics".into()],
+        ..named_counts()
+    };
+    screen.set_jobs(vec![fixing(ProcessingState::Done, counts)]);
+    let output = draw(&mut screen, 60, 20);
+    assert!(
+        output.contains("     6 fixed · 1 to check · qwen 4b · Clinical pharma…"),
+        "{output}"
+    );
+}
+
+/// A decider wait names the decider once one is known, as the M3 design's
+/// `waiting for claude` does.
+#[test]
+fn a_decider_wait_names_a_known_decider() {
+    let mut screen = Processing::new("Test".into(), "engine".into(), Theme::no_color());
+    // The proposals so far name the decider that went down.
+    screen.set_jobs(vec![fixing(
+        ProcessingState::Waiting {
+            reason: ProcessingWait::DeciderDown("connection refused".into()),
+            progress: 40,
+        },
+        named_counts(),
+    )]);
+    let output = draw(&mut screen, 62, 20);
+    assert!(output.contains("     waiting for qwen 4b "), "{output}");
+    assert!(output.contains("last try: connection refused"), "{output}");
 }

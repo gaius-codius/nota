@@ -5,10 +5,11 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::Rect;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use crate::Theme;
-use crate::render::{Keep, MIN_HEIGHT, MIN_WIDTH, frame_row, too_small, truncate};
+use crate::render::{Keep, MIN_HEIGHT, MIN_WIDTH, frame_row, spans_width, too_small, truncate};
 use crate::text::{is_drawn, wrap};
 
 /// What a processing step is waiting for.
@@ -108,18 +109,22 @@ impl ProcessingState {
                 reason: ProcessingWait::EngineDown(reason) | ProcessingWait::DeciderDown(reason),
                 ..
             }
-            | Self::Retrying { reason, .. } => Some(reason),
+            | Self::Retrying { reason, .. }
+            | Self::Starting {
+                last_try: Some(reason),
+                ..
+            } => Some(reason),
             _ => None,
         }
     }
 
-    /// Whether the step is waiting for its decider, or trying it again:
-    /// its counts give way to the wait. Any other wait, such as a pause
-    /// for a recording, keeps them.
+    /// Whether the step is waiting for its decider, starting it, or trying
+    /// it again: its counts give way to the wait. Any other wait, such as
+    /// a pause for a recording, keeps them.
     const fn waits_for_decider(&self) -> bool {
         match self {
             Self::Waiting { reason, .. } => reason.is_decider(),
-            Self::Retrying { .. } => true,
+            Self::Retrying { .. } | Self::Starting { .. } => true,
             _ => false,
         }
     }
@@ -127,8 +132,16 @@ impl ProcessingState {
 
 /// The most lines an engine failure's reason takes under its step: the
 /// reason can hold the end of the engine's error output, and the steps
-/// must stay in view.
+/// must stay in view. A short page cuts them further ([`Processing::steps`]).
 const MAX_REASON_LINES: usize = 3;
+
+/// The columns of the clean-up step's progress bar, as in the M3 design.
+const BAR_WIDTH: usize = 12;
+
+/// The fewest columns the counts line keeps for the decider's name when
+/// the packs' names would take them all: enough for a short model name
+/// like `qwen 4b`.
+const MIN_DECIDER_COLUMNS: usize = 8;
 
 /// How far a reason under a step is indented: past the step's glyph.
 const REASON_INDENT: &str = "     ";
@@ -168,6 +181,17 @@ pub enum ProcessingState {
     Running {
         /// How far the step got, in percent, limited to 100 when drawn.
         progress: u8,
+    },
+    /// Work underway while its local decider loads its model, before
+    /// the first question is answered.
+    Starting {
+        /// How far the step got, in percent, limited to 100 when drawn.
+        progress: u8,
+        /// The decider loading, named under the step.
+        decider: String,
+        /// Why the last decider failed, if this is a retry: shown under
+        /// the loading line until the decider answers.
+        last_try: Option<String>,
     },
     /// Work underway while the speech engine is tried again: it failed
     /// on an earlier run, or is down now.
@@ -239,8 +263,9 @@ impl ProcessingView {
     }
 }
 
-/// What term clean-up has made of a session so far, shown under its step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// What term clean-up has made of a session so far, and who does it,
+/// shown under its step.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FixCounts {
     /// The fixes applied, this run's included.
     pub fixed: usize,
@@ -248,6 +273,11 @@ pub struct FixCounts {
     pub to_check: usize,
     /// The session's terms the hotword pass couldn't boost.
     pub not_boosted: usize,
+    /// The decider's model, once one is known; left off the line before.
+    pub decider: Option<String>,
+    /// The names of the session's packs, in its order; none leaves them
+    /// off the line.
+    pub packs: Vec<String>,
 }
 
 /// One step, named alongside the engine doing it.
@@ -263,6 +293,9 @@ pub struct ProcessingJob {
     /// term clean-up gave up on, or `None`.
     pub note: Option<String>,
     /// Term clean-up's counts so far, for its step; `None` for the rest.
+    /// A step with counts is drawn as the M3 design draws clean-up: its
+    /// progress bar on its row, and its decider on the counts line in
+    /// place of `engine`.
     pub counts: Option<FixCounts>,
 }
 
@@ -328,7 +361,8 @@ impl Processing {
         }
     }
 
-    /// Advances the Summary spinner using the supplied session clock time.
+    /// Advances the running steps' spinner using the supplied session
+    /// clock time.
     pub fn tick(&mut self, now: nota_core::SessionTime) {
         let phase = usize::try_from((now.as_nanos() / 250_000_000) % 4).unwrap_or(0);
         self.spinner = ['◐', '◓', '◑', '◒'][phase];
@@ -446,7 +480,8 @@ impl Processing {
         );
     }
 
-    /// The two views, with the current one highlighted.
+    /// The two views, with the current one highlighted. Summary reads
+    /// `later`, as on Review, until summaries are built.
     fn draw_tabs(&self, inside: Rect, buf: &mut Buffer) {
         let tab_style = |active| {
             if active {
@@ -459,10 +494,8 @@ impl Processing {
             inside.x + 2,
             inside.y + 3,
             &Line::from(vec![
-                Span::styled(
-                    format!("Summary {}", self.spinner),
-                    tab_style(self.view == ProcessingView::Summary),
-                ),
+                Span::styled("Summary", tab_style(self.view == ProcessingView::Summary)),
+                Span::styled(" later", self.theme.border),
                 Span::raw("   "),
                 Span::styled(
                     "Transcript",
@@ -500,7 +533,7 @@ impl Processing {
         let lines = if self.view == ProcessingView::Transcript {
             self.transcript_lines(panel.width)
         } else {
-            self.summary_lines(usize::from(panel.width))
+            self.summary_lines(usize::from(panel.width), self.page_rows)
         };
         for (y, line) in (panel.y..panel.bottom()).zip(lines) {
             buf.set_line(panel.x, y, &line, panel.width);
@@ -578,6 +611,7 @@ impl Processing {
             .rev()
             .find_map(|job| match job.state {
                 ProcessingState::Running { progress }
+                | ProcessingState::Starting { progress, .. }
                 | ProcessingState::Retrying { progress, .. }
                 | ProcessingState::Waiting { progress, .. }
                 | ProcessingState::Failed { progress, .. } => Some(progress.min(100)),
@@ -609,65 +643,112 @@ impl Processing {
         }
     }
 
-    /// The heading, steps and summary explanation.
-    fn summary_lines(&self, width: usize) -> Vec<Line<'static>> {
+    /// The heading, the steps and what the user can do meanwhile, within
+    /// `rows` where cutting reasons can make the steps fit; the closing
+    /// words only if they fit whole.
+    fn summary_lines(&self, width: usize, rows: usize) -> Vec<Line<'static>> {
         let mut lines = vec![
             Line::styled(self.status().heading(), self.theme.text_bright),
             Line::raw(""),
         ];
-        for job in &self.jobs {
-            lines.push(self.job_line(job, width));
-            lines.extend(self.decider_wait_line(&job.state, width));
-            lines.extend(self.reason_lines(&job.state, width));
-            if let Some(counts) = job.counts {
-                lines.extend(self.count_lines(counts, &job.state, width));
-            }
-            lines.extend(self.note_lines(job.note.as_deref(), width));
+        lines.extend(self.steps(width, rows.saturating_sub(lines.len())));
+        let closing: Vec<Line<'static>> = wrap(
+            "The transcript is ready to read now. You can also start another recording.",
+            width,
+        )
+        .into_iter()
+        .map(|text| Line::styled(text, self.theme.text_secondary))
+        .collect();
+        // On a short page the closing words give way first: the steps say
+        // where the session is, and the words only what to do meanwhile.
+        if lines.len() + 1 + closing.len() <= rows {
+            lines.push(Line::raw(""));
+            lines.extend(closing);
         }
-        lines.push(Line::raw(""));
-        lines.push(Line::styled(
-            "Summaries are not available yet.",
-            self.theme.text_hint,
-        ));
-        lines.extend(
-            wrap(
-                "The transcript is ready to read now. You can also start another recording.",
-                width,
-            )
-            .into_iter()
-            .map(|text| Line::styled(text, self.theme.text_secondary)),
-        );
         lines
     }
 
-    /// One step, its engine and its progress.
-    fn job_line(&self, job: &ProcessingJob, width: usize) -> Line<'static> {
-        let (glyph, style, state) = match &job.state {
+    /// Every step with what's under it, then the Summary step, in `room`
+    /// rows if cutting each failure reason and note to fewer lines, one
+    /// at the least, makes them fit. So at the smallest page two failure
+    /// reasons don't push clean-up's counts out of view.
+    fn steps(&self, width: usize, room: usize) -> Vec<Line<'static>> {
+        let mut most = MAX_REASON_LINES;
+        loop {
+            let lines = self.steps_cut_to(width, most);
+            if lines.len() <= room || most == 1 {
+                return lines;
+            }
+            most -= 1;
+        }
+    }
+
+    /// Every step with what's under it, each failure reason and note cut
+    /// to `most` lines, then the Summary step.
+    fn steps_cut_to(&self, width: usize, most: usize) -> Vec<Line<'static>> {
+        let mut lines = Vec::new();
+        for job in &self.jobs {
+            lines.push(self.job_line(job, width));
+            let decider = job.counts.as_ref().and_then(|c| c.decider.as_deref());
+            lines.extend(self.decider_line(&job.state, decider, width));
+            lines.extend(self.reason_lines(&job.state, width, most));
+            if let Some(counts) = &job.counts {
+                lines.extend(self.count_lines(counts, &job.state, width));
+            }
+            lines.extend(self.note_lines(job.note.as_deref(), width, most));
+        }
+        lines.push(spread(
+            vec![Span::styled("  ○  Summary", self.theme.text_hint)],
+            vec![Span::styled("later", self.theme.text_hint)],
+            width,
+        ));
+        lines
+    }
+
+    /// The glyph, its style and the words for a step in `state`.
+    fn look(&self, state: &ProcessingState) -> (char, Style, String) {
+        match state {
             ProcessingState::Waiting { reason, progress } if reason.is_decider() => (
-                "○",
+                '○',
                 self.theme.text_hint,
                 format!("{}%", progress.min(&100)),
             ),
             ProcessingState::Waiting { reason, .. } => (
-                "○",
+                '○',
                 self.theme.text_hint,
                 format!("waiting: {}", reason.label()),
             ),
-            ProcessingState::Running { progress } => {
-                ("◐", self.theme.gold, format!("{}%", progress.min(&100)))
-            }
+            ProcessingState::Running { progress } => (
+                self.spinner,
+                self.theme.gold,
+                format!("{}%", progress.min(&100)),
+            ),
+            ProcessingState::Starting { progress, .. } => (
+                self.spinner,
+                self.theme.gold,
+                format!("{}% · starting", progress.min(&100)),
+            ),
             ProcessingState::Retrying { progress, .. } => (
-                "◐",
+                self.spinner,
                 self.theme.gold,
                 format!("{}% · retrying", progress.min(&100)),
             ),
-            ProcessingState::Done => ("✓", self.theme.green, "done".to_owned()),
+            ProcessingState::Done => ('✓', self.theme.green, "done".to_owned()),
             ProcessingState::Failed { reason, .. } => (
-                "!",
+                '!',
                 self.theme.gold,
                 format!("failed: {}", drawn(reason.as_str())),
             ),
-        };
+        }
+    }
+
+    /// One step's row: its name, engine and state, or for a step with
+    /// counts its name with its progress bar on the right.
+    fn job_line(&self, job: &ProcessingJob, width: usize) -> Line<'static> {
+        if job.counts.is_some() {
+            return self.clean_up_line(job, width);
+        }
+        let (glyph, style, state) = self.look(&job.state);
         Line::from(truncate(
             vec![
                 Span::styled(format!("  {glyph}  "), style),
@@ -680,9 +761,56 @@ impl Processing {
         ))
     }
 
+    /// Clean-up's row, as the M3 design draws it: its name, and on the
+    /// right its progress bar while it runs or waits for its decider, or
+    /// its state in words otherwise.
+    fn clean_up_line(&self, job: &ProcessingJob, width: usize) -> Line<'static> {
+        let (glyph, style, words) = self.look(&job.state);
+        let right = match &job.state {
+            ProcessingState::Running { progress }
+            | ProcessingState::Starting {
+                progress,
+                last_try: None,
+                ..
+            } => self.bar(*progress, ""),
+            ProcessingState::Waiting { reason, progress } if reason.is_decider() => {
+                self.bar(*progress, "")
+            }
+            ProcessingState::Starting { progress, .. }
+            | ProcessingState::Retrying { progress, .. } => self.bar(*progress, " · retrying"),
+            _ => vec![Span::styled(words, self.theme.text)],
+        };
+        spread(
+            vec![
+                Span::styled(format!("  {glyph}  "), style),
+                Span::styled(drawn(&job.name), self.theme.text),
+            ],
+            right,
+            width,
+        )
+    }
+
+    /// A bar filled to `progress` percent, the percentage, then `then`.
+    fn bar(&self, progress: u8, then: &str) -> Vec<Span<'static>> {
+        let progress = progress.min(100);
+        // Rounded, so a step under halfway to its next cell still shows
+        // the cells it has filled.
+        let filled = (BAR_WIDTH * usize::from(progress) + 50) / 100;
+        vec![
+            Span::styled("▰".repeat(filled), self.theme.accent),
+            Span::styled("▱".repeat(BAR_WIDTH - filled), self.theme.text_hint),
+            Span::styled(format!(" {progress}%{then}"), self.theme.text),
+        ]
+    }
+
     /// Why the engine failed, on an earlier try or now, under the step,
-    /// wrapped and cut to [`MAX_REASON_LINES`]; none for any other state.
-    fn reason_lines(&self, state: &ProcessingState, width: usize) -> Vec<Line<'static>> {
+    /// wrapped and cut to `most` lines; none for any other state.
+    fn reason_lines(
+        &self,
+        state: &ProcessingState,
+        width: usize,
+        most: usize,
+    ) -> Vec<Line<'static>> {
         let Some(reason) = state.engine_failure() else {
             return Vec::new();
         };
@@ -691,41 +819,55 @@ impl Processing {
             width.saturating_sub(REASON_INDENT.len()),
         )
         .into_iter()
-        .take(MAX_REASON_LINES)
+        .take(most)
         .map(|text| Line::styled(format!("{REASON_INDENT}{text}"), self.theme.text_hint))
         .collect()
     }
 
-    /// What a step waiting for its decider waits for, under the step in
+    /// What a step waiting for its decider waits for, naming `decider`
+    /// once it's known, or the decider it is starting, under the step in
     /// place of its counts, so the row keeps to the page's width; none for
     /// any other state.
-    fn decider_wait_line(&self, state: &ProcessingState, width: usize) -> Option<Line<'static>> {
-        let ProcessingState::Waiting { reason, .. } = state else {
-            return None;
+    fn decider_line(
+        &self,
+        state: &ProcessingState,
+        decider: Option<&str>,
+        width: usize,
+    ) -> Option<Line<'static>> {
+        let (text, style) = match (state, decider) {
+            (
+                ProcessingState::Waiting {
+                    reason: ProcessingWait::WorkingDecider | ProcessingWait::DeciderDown(_),
+                    ..
+                },
+                Some(decider),
+            ) => (format!("waiting for {}", drawn(decider)), self.theme.gold),
+            (ProcessingState::Waiting { reason, .. }, _) if reason.is_decider() => {
+                (reason.label(), self.theme.gold)
+            }
+            (ProcessingState::Starting { decider, .. }, _) => (
+                format!("starting {} …", drawn(decider)),
+                self.theme.text_secondary,
+            ),
+            _ => return None,
         };
-        reason.is_decider().then(|| {
-            Line::from(truncate(
-                vec![Span::styled(
-                    format!("{REASON_INDENT}{}", reason.label()),
-                    self.theme.gold,
-                )],
-                width,
-            ))
-        })
+        Some(Line::from(truncate(
+            vec![Span::styled(format!("{REASON_INDENT}{text}"), style)],
+            width,
+        )))
     }
 
-    /// Clean-up's `counts` under its step: the fixes and cards so far,
-    /// unless the step in `state` waits for its decider (that wait takes
-    /// their line), and the
-    /// terms not boosted, if there are any.
+    /// Clean-up's `counts` under its step: the fixes and cards so far with
+    /// who does them, unless the step in `state` waits for or starts its
+    /// decider (that takes their line), and the terms not boosted, if
+    /// there are any.
     fn count_lines(
         &self,
-        counts: FixCounts,
+        counts: &FixCounts,
         state: &ProcessingState,
         width: usize,
     ) -> Vec<Line<'static>> {
-        let so_far = (!state.waits_for_decider())
-            .then(|| format!("{} fixed · {} to check", counts.fixed, counts.to_check));
+        let so_far = (!state.waits_for_decider()).then(|| self.so_far_line(counts, width));
         let not_boosted = match counts.not_boosted {
             0 => None,
             1 => Some("1 term not boosted".to_owned()),
@@ -733,8 +875,7 @@ impl Processing {
         };
         so_far
             .into_iter()
-            .chain(not_boosted)
-            .map(|text| {
+            .chain(not_boosted.map(|text| {
                 Line::from(truncate(
                     vec![Span::styled(
                         format!("{REASON_INDENT}{text}"),
@@ -742,22 +883,79 @@ impl Processing {
                     )],
                     width,
                 ))
-            })
+            }))
             .collect()
     }
 
-    /// A step's note under it, wrapped and cut to [`MAX_REASON_LINES`]
-    /// like a reason; none without a note.
-    fn note_lines(&self, note: Option<&str>, width: usize) -> Vec<Line<'static>> {
+    /// The fixes and cards so far, then the decider and the session's
+    /// packs, when known: `6 fixed · 1 to check · qwen 4b · pharmacy`. A
+    /// decider's name too long for the row is cut before the packs are.
+    fn so_far_line(&self, counts: &FixCounts, width: usize) -> Line<'static> {
+        let hint = self.theme.text_hint;
+        let to_check = if counts.to_check > 0 {
+            self.theme.gold
+        } else {
+            self.theme.text_secondary
+        };
+        let mut spans = vec![
+            Span::styled(
+                format!("{REASON_INDENT}{} fixed", counts.fixed),
+                self.theme.text_secondary,
+            ),
+            Span::styled(" · ", hint),
+            Span::styled(format!("{} to check", counts.to_check), to_check),
+        ];
+        let packs = (!counts.packs.is_empty()).then(|| {
+            let names: Vec<String> = counts.packs.iter().map(|name| drawn(name)).collect();
+            vec![
+                Span::styled(" · ", hint),
+                Span::styled(names.join(", "), hint),
+            ]
+        });
+        let packs_width = packs.as_deref().map_or(0, spans_width);
+        if let Some(decider) = &counts.decider {
+            let decider = vec![Span::styled(drawn(decider), hint)];
+            let separator = Span::styled(" · ", hint);
+            let before = spans_width(&spans) + spans_width(std::slice::from_ref(&separator));
+            // The decider gets what the packs leave, but at least a few
+            // columns: a long pack name is cut after it instead.
+            let room = width
+                .saturating_sub(before + packs_width)
+                .max(MIN_DECIDER_COLUMNS.min(spans_width(&decider)))
+                .min(width.saturating_sub(before));
+            if room > 0 {
+                spans.push(separator);
+                spans.extend(truncate(decider, room));
+            }
+        }
+        spans.extend(packs.into_iter().flatten());
+        Line::from(truncate(spans, width))
+    }
+
+    /// A step's note under it, wrapped and cut to `most` lines like a
+    /// reason; none without a note.
+    fn note_lines(&self, note: Option<&str>, width: usize, most: usize) -> Vec<Line<'static>> {
         let Some(note) = note else {
             return Vec::new();
         };
         wrap(&drawn(note), width.saturating_sub(REASON_INDENT.len()))
             .into_iter()
-            .take(MAX_REASON_LINES)
+            .take(most)
             .map(|text| Line::styled(format!("{REASON_INDENT}{text}"), self.theme.text_hint))
             .collect()
     }
+}
+
+/// `left` and `right` on one row of `width`, `right` against its right
+/// edge, cut at the end if they don't both fit.
+fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    let gap = width
+        .saturating_sub(spans_width(&left) + spans_width(&right))
+        .max(1);
+    let mut spans = left;
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.extend(right);
+    Line::from(truncate(spans, width))
 }
 
 /// `text` without characters that would reorder or break a row.

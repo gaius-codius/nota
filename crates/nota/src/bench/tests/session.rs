@@ -89,7 +89,11 @@ impl Library {
             packs: vec![self.pack.clone()],
             precheck: Precheck::Off,
         };
-        let mut clean_up = CleanUp::new(Box::new(sources), SampleRate::SPEECH);
+        let mut clean_up = CleanUp::new(
+            Box::new(sources),
+            SampleRate::SPEECH,
+            crate::cleanup::loading::Loading::default(),
+        );
         let running = Running {
             stop: &|| false,
             progress: &|_| {},
