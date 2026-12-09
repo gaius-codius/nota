@@ -1,10 +1,12 @@
 //! The end of a clean-up run: which yeses the gate refused become "to
 //! check" cards, and the change each applied fix makes.
 //!
-//! **The cap.** A session shows at most one card per [`CARD_EVERY`] of
-//! recording, rounded up, so any recording with a signal can show one.
-//! Cards already shown count against it, so a run on a session that has
-//! them adds only what's left.
+//! **The cap.** A session shows at most one card per started
+//! [`CARD_EVERY`] (600 s) of its final text, so any recording with a
+//! signal can show one. The final text's length is its longest span on
+//! one track, from the start of its first line to the end of its last
+//! (#313), not the length of the recording. Cards already shown count
+//! against it, so a run on a session that has them adds only what's left.
 //!
 //! **Yeses on changed words.** A refused yes whose words overlap a word
 //! an applied fix changed, in the same chunk (the fix's widened words),
@@ -71,11 +73,12 @@ use super::chunk::{self, Applied, Before, Chunk};
 #[cfg(test)]
 mod tests;
 
-/// How much recording earns a session one card: ten minutes.
+/// How much final text earns a session one card: ten minutes, measured
+/// as the longest span of it on one track.
 pub(crate) const CARD_EVERY: Duration = Duration::from_secs(600); // check-bound
 
-/// The most cards a recording `recorded` long shows: one per
-/// [`CARD_EVERY`], rounded up.
+/// The most cards a session whose final text spans `recorded` shows: one
+/// per [`CARD_EVERY`], rounded up.
 pub(crate) fn card_cap(recorded: Duration) -> usize {
     let every = CARD_EVERY.as_nanos();
     let cards = recorded.as_nanos().div_ceil(every);

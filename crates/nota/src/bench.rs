@@ -8,7 +8,7 @@
 //! its packs, as a clean-up run reads them) or in a fixture's chunks
 //! ([`fixture`]). Every candidate is asked about, including those a
 //! clean-up run already decided: the bench compares deciders, not runs.
-//! Each engine's answers go through C3 (when `--precheck` turns it on) and
+//! Each engine's answers go through C3 (unless `--precheck off`) and
 //! the gate as clean-up's do ([`crate::cleanup::settle_chunk`]), but
 //! nothing is ranked into cards: a yes the gate refused is reported as
 //! refused, which in a run would be ranked for a card.

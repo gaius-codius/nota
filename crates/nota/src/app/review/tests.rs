@@ -855,6 +855,14 @@ fn each_proposal_stands_where_its_outcome_and_the_text_put_it() {
         ),
         (at(Outcome::ToRank, None, false), TermOutcome::Placing),
         (at(Outcome::Rejected, accepted, true), TermOutcome::Accepted),
+        // Accepted from Terms, then undone: the review stays accepted,
+        // but the text no longer shows it.
+        (at(Outcome::Rejected, accepted, false), TermOutcome::Undone),
+        (at(Outcome::OverCap, accepted, false), TermOutcome::Undone),
+        (
+            at(Outcome::Superseded, accepted, false),
+            TermOutcome::Undone,
+        ),
         (
             at(Outcome::OverCap, rejected, false),
             TermOutcome::KeptAsHeard,

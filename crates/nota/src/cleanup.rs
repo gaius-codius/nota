@@ -135,12 +135,12 @@ pub(crate) enum Setup {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Precheck {
     /// Every new candidate is asked about: what `[clean_up]
-    /// similarity_precheck = false` asks for, and the bench's default
-    /// (`--precheck`).
-    #[default]
+    /// similarity_precheck = false` and the bench's `--precheck off` ask
+    /// for.
     Off,
     /// A candidate C1 scores below the gate's minimum, with nothing else
-    /// marking its span, isn't.
+    /// marking its span, isn't: clean-up's default, and the bench's.
+    #[default]
     On,
 }
 

@@ -636,6 +636,7 @@ fn terms(proposals: &[Proposal], chunks: &BTreeMap<ChunkKey, Placed<'_>>) -> Vec
 /// revision shows it `in_text`.
 pub(super) const fn outcome(proposal: &Proposal, in_text: bool) -> TermOutcome {
     let rejected = matches!(proposal.review, Some(Reviewed::Rejected));
+    let accepted = matches!(proposal.review, Some(Reviewed::Accepted));
     match proposal.outcome {
         Outcome::Card if proposal.review.is_none() => TermOutcome::ToCheck,
         Outcome::Card if in_text => TermOutcome::Accepted,
@@ -645,6 +646,11 @@ pub(super) const fn outcome(proposal: &Proposal, in_text: bool) -> TermOutcome {
         Outcome::Applied(None) | Outcome::ToRank => TermOutcome::Placing,
         Outcome::Rejected | Outcome::OverCap | Outcome::Superseded if in_text => {
             TermOutcome::Accepted
+        }
+        // Accepted from Terms, then undone: the review stays accepted,
+        // and the decider's outcome would read as if nobody had acted.
+        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded if accepted => {
+            TermOutcome::Undone
         }
         Outcome::Rejected | Outcome::OverCap | Outcome::Superseded if rejected => {
             TermOutcome::KeptAsHeard

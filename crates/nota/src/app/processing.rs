@@ -285,9 +285,9 @@ impl Data<'_> {
 /// What the clean-up step shows from the session's proposals.
 struct CleanUpView {
     /// The decider named on the step: the one the newest proposal was
-    /// decided by, so a decider changed between runs shows from its first
-    /// proposal, or just "decider" before there are any (or if they can't
-    /// be read).
+    /// decided by, marked ☁ if it's in the cloud, so a decider changed
+    /// between runs shows from its first proposal, or just "decider"
+    /// before there are any (or if they can't be read).
     decider: String,
     /// How many chunks clean-up gave up on, in words, if any.
     note: Option<String>,
@@ -311,7 +311,14 @@ impl CleanUpView {
             || "decider".to_owned(),
             |p| {
                 let by = &p.proposed.decided_by;
-                format!("{} · {}", by.name, by.model)
+                // Marked as Setup and Home mark it, so a decider that
+                // sends the transcript away is never named unmarked.
+                let cloud = if by.place == nota_core::decide::Place::Cloud {
+                    " ☁"
+                } else {
+                    ""
+                };
+                format!("{} · {}{cloud}", by.name, by.model)
             },
         );
         // A chunk's candidates are given up on together, so count chunks,
@@ -781,6 +788,36 @@ mod tests {
         assert_eq!(clean_up(&fixture).engine, "llama-server · qwen.gguf");
         // A decision the decider made leaves no note.
         assert_eq!(clean_up(&fixture).note, None);
+    }
+
+    /// A decider in the cloud is marked ☁ on the clean-up step, as Setup
+    /// and Home mark it, so the step never names it unmarked.
+    #[test]
+    fn a_cloud_decider_is_marked_on_the_clean_up_step() {
+        let fixture = Fixture::new("a_cloud_decider_is_marked_on_the_clean_up_step");
+        fixture.finish();
+        let mut proposal = proposal_at(0, 0, nota_store::Decided::No { yes: None });
+        proposal.proposed.decided_by = nota_store::DecidedBy {
+            name: "claude".into(),
+            model: "sonnet".into(),
+            place: nota_core::decide::Place::Cloud,
+        };
+        // The proposal's word, which the store wants there first.
+        let range = SampleRange::new(SampleIndex::ZERO, SampleIndex::new(100)).unwrap();
+        let mut line = text(TrackId::new(0), SampleIndex::ZERO, "dose");
+        line.words = vec![nota_store::FinalWord {
+            text: "dose".into(),
+            range,
+            log_prob: None,
+        }];
+        let db = fixture.library.db();
+        db.with(|db| {
+            db.add_final_text(fixture.id, TrackId::new(0), SampleIndex::new(100), &[line])
+        })
+        .unwrap();
+        db.with(|db| db.add_proposals(fixture.id, &[proposal]))
+            .unwrap();
+        assert_eq!(fixture.read().jobs[3].engine, "claude · sonnet ☁");
     }
 
     /// A proposal on the word at `position` of the chunk at `start`,

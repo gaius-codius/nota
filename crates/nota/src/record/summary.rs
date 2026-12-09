@@ -280,20 +280,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 /// Names the files a publish or salvage run couldn't use or clean up, each
 /// once.
 pub(crate) fn held_notes(held: &nota_recorder::segment::Published) -> Vec<String> {
-    let mut notes = Vec::new();
-    for (path, kind) in held.blocked() {
-        // A temp file salvage couldn't remove, for the same reason, is
-        // also what blocks its segment: one file, one note, saying both.
-        let cause = if held.temps_kept().contains(&(path.clone(), *kind)) {
-            format!("couldn't remove the temporary file ({})", file_cause(*kind))
-        } else {
-            file_cause(*kind)
-        };
-        notes.push(format!(
-            "{}: {cause}; its audio is still to publish",
-            file_name(path)
-        ));
-    }
+    let mut notes = blocked_notes(held.blocked(), held.temps_kept());
     notes.extend(cleanup_notes(held));
     notes.extend(finding_notes(held));
     notes.extend(kept_temp_notes(held));
@@ -311,9 +298,51 @@ pub(crate) fn held_notes(held: &nota_recorder::segment::Published) -> Vec<String
 /// Names the segment temp files salvage couldn't remove that block no
 /// segment: [`held_notes`] names one that does with its segment's note.
 pub(crate) fn kept_temp_notes(held: &nota_recorder::segment::Published) -> Vec<String> {
-    held.temps_kept()
+    unblocking_temp_notes(held.temps_kept(), held.blocked())
+}
+
+/// Names each file in `blocked` whose segment couldn't be published,
+/// saying so if it's also one of `temps_kept`, which salvage couldn't
+/// remove.
+fn blocked_notes(
+    blocked: &[(PathBuf, io::ErrorKind)],
+    temps_kept: &[(PathBuf, io::ErrorKind)],
+) -> Vec<String> {
+    blocked
         .iter()
-        .filter(|&kept| !held.blocked().contains(kept))
+        .map(|(path, kind)| {
+            // A temp file salvage couldn't remove is also what blocks its
+            // segment: one file, one note, saying both. It's matched by
+            // path, as the two tries can fail for different reasons.
+            let kept = temps_kept.iter().find(|(kept, _)| kept == path);
+            let cause = match kept {
+                Some((_, first)) if first == kind => {
+                    format!("couldn't remove the temporary file ({})", file_cause(*kind))
+                }
+                Some((_, first)) => format!(
+                    "couldn't remove the temporary file ({}, then {})",
+                    file_cause(*first),
+                    file_cause(*kind)
+                ),
+                None => file_cause(*kind),
+            };
+            format!(
+                "{}: {cause}; its audio is still to publish",
+                file_name(path)
+            )
+        })
+        .collect()
+}
+
+/// Names each file in `temps_kept` that isn't in `blocked`, by path:
+/// [`blocked_notes`] names the rest.
+fn unblocking_temp_notes(
+    temps_kept: &[(PathBuf, io::ErrorKind)],
+    blocked: &[(PathBuf, io::ErrorKind)],
+) -> Vec<String> {
+    temps_kept
+        .iter()
+        .filter(|(kept, _)| !blocked.iter().any(|(path, _)| path == kept))
         .map(|(path, kind)| {
             format!(
                 "{}: couldn't remove the temporary file ({})",
@@ -920,6 +949,25 @@ pub(super) mod tests {
             assert_eq!(outcome.notes, expected, "{beside:?}");
             assert_eq!(outcome.complete, !held_back, "{beside:?}");
         }
+    }
+
+    /// A temp file salvage couldn't remove that also blocks its segment is
+    /// named once, by path, even when the two failures differ in kind:
+    /// in the blocked segment's note, with both causes.
+    #[test]
+    fn a_kept_temp_that_blocks_its_segment_is_named_once_whatever_the_causes() {
+        let temp = PathBuf::from("/audio/seg-t1-000000000000.flac.tmp");
+        let kept = [(temp.clone(), io::ErrorKind::PermissionDenied)];
+        let blocked = [(temp, io::ErrorKind::Other)];
+        let mut notes = blocked_notes(&blocked, &kept);
+        notes.extend(unblocking_temp_notes(&kept, &blocked));
+        assert_eq!(
+            notes,
+            [
+                "seg-t1-000000000000.flac.tmp: couldn't remove the temporary file \
+                 (permission denied, then other error); its audio is still to publish"
+            ]
+        );
     }
 
     /// Counts say "1 journal" and "2 journals".
