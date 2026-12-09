@@ -9,7 +9,7 @@ use nota_store::{
 
 use super::fake::{self, Fake, FakeSources, Gives, Trouble};
 use super::*;
-use crate::choice::ChosenPack;
+use crate::choice::{ChosenPack, Decider as ChosenDecider};
 use crate::pack::{GlossaryAbout, glossary};
 
 /// A fresh directory under the system temp dir, removed when dropped.
@@ -2142,7 +2142,7 @@ fn another_decider_counts_failures_from_nothing() {
 struct Renamed(FakeSources);
 
 impl Sources for Renamed {
-    fn decider(&self, chosen: ChosenDecider) -> Setup {
+    fn decider(&self, chosen: &SessionChoice) -> Setup {
         match self.0.decider(chosen) {
             Setup::Ready(decider, mut by) => {
                 by.model = "another.gguf".to_owned();
@@ -2219,8 +2219,8 @@ struct Chose {
 }
 
 impl Sources for Chose {
-    fn decider(&self, chosen: ChosenDecider) -> Setup {
-        self.asked.lock().unwrap().push(chosen);
+    fn decider(&self, chosen: &SessionChoice) -> Setup {
+        self.asked.lock().unwrap().push(chosen.decider);
         self.inner.decider(chosen)
     }
 
@@ -2269,6 +2269,7 @@ fn a_run_asks_the_chosen_decider_and_records_the_chosen_pack() {
     let choice = SessionChoice {
         packs: vec![ChosenPack::of(&fixture.pack)],
         decider: ChosenDecider::Claude,
+        endpoint: None,
     };
     let fake = Fake::saying_yes([("amylo diping", "amlodipine")]);
     let (mut clean_up, asked) = chose(&fixture, fake, Ok(Some(choice)));
@@ -2297,6 +2298,7 @@ fn the_hotword_list_records_the_chosen_pack() {
     let choice = SessionChoice {
         packs: vec![ChosenPack::of(&fixture.pack)],
         decider: ChosenDecider::Local,
+        endpoint: None,
     };
     let (clean_up, _) = chose(&fixture, Fake::saying_yes([]), Ok(Some(choice)));
     let hotwords = clean_up.hotwords(&fixture.db, SESSION).unwrap();
@@ -2317,6 +2319,31 @@ fn a_session_with_no_kept_choice_asks_the_local_decider() {
     assert_eq!(fixture.shown(), [AMLODIPINE]);
 }
 
+/// Clean-up names the decider a session's run asks, with the endpoint's
+/// kept address, so the job runner spaces its retries per decider (#354):
+/// the local one when no choice was kept, none when it can't be read.
+#[test]
+fn clean_up_names_the_decider_each_session_asks() {
+    let fixture = Fixture::unrecorded("named", &[AMLODIPINE], &["amlodipine"]);
+    let endpoint = "http://127.0.0.1:8080/v1".to_owned();
+    let kept = SessionChoice {
+        packs: Vec::new(),
+        decider: ChosenDecider::Endpoint,
+        endpoint: Some(endpoint.clone()),
+    };
+    let named = |choice| {
+        chose(&fixture, Fake::saying_yes([]), choice)
+            .0
+            .decider(SESSION)
+    };
+    assert_eq!(
+        named(Ok(Some(kept))),
+        Some(Asks::new(ChosenDecider::Endpoint, Some(endpoint)))
+    );
+    assert_eq!(named(Ok(None)), Some(Asks::new(ChosenDecider::Local, None)));
+    assert_eq!(named(Err("unreadable".to_owned())), None);
+}
+
 /// A chosen pack that's no longer installed fails the run with its name
 /// and version, rather than fix the session with no terms.
 #[test]
@@ -2335,6 +2362,7 @@ fn a_chosen_pack_that_isnt_installed_fails_the_run() {
     let choice = SessionChoice {
         packs: vec![ChosenPack::of(&other)],
         decider: ChosenDecider::Local,
+        endpoint: None,
     };
     let (mut clean_up, _) = chose(&fixture, Fake::saying_yes([]), Ok(Some(choice)));
     assert_eq!(
@@ -2358,5 +2386,110 @@ fn a_choice_that_cant_be_read_fails_the_run() {
     assert_eq!(
         run(&mut clean_up, &fixture),
         JobEnd::Failed("choice.txt can't be read".to_owned())
+    );
+}
+
+/// A stand-in for an OpenAI-compatible server on this machine, answering
+/// every question with `content`; and each request it was sent.
+#[cfg(unix)]
+fn endpoint_server(content: &'static str) -> (u16, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            // The request's head, then the body its length gives.
+            let mut read = Vec::new();
+            let mut buf = [0_u8; 4_096];
+            let request = loop {
+                let n = stream.read(&mut buf).unwrap();
+                read.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&read).into_owned();
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let length: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Content-Length: "))
+                    .map_or(0, |l| l.parse().unwrap());
+                if body.len() >= length || n == 0 {
+                    break text;
+                }
+            };
+            let _ = tx.send(request);
+            let reply = format!(
+                r#"{{"choices":[{{"finish_reason":"stop","message":{{"content":{}}}}}]}}"#,
+                serde_json::to_string(content).unwrap()
+            );
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}",
+                reply.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (port, rx)
+}
+
+/// Acceptance (#351): a session that chose the endpoint has its clean-up
+/// ask the server the settings name, and each proposal records it as the
+/// decider, by its address and model.
+#[cfg(unix)]
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test scaffolding outside the recorder's write path"
+)]
+fn a_session_that_chose_the_endpoint_asks_it_and_records_it() {
+    let fixture = Fixture::new("endpoint", &[AMLODIPINE], &["amlodipine"]);
+    let (port, requests) = endpoint_server(r#"{"decisions":[{"id":1,"apply":true}]}"#);
+    let data = &fixture.dir.0;
+    let url = format!("http://127.0.0.1:{port}/v1");
+    std::fs::write(
+        data.join("settings.toml"),
+        format!("[endpoint]\nurl = '{url}'\nmodel = 'qwen3'\n"),
+    )
+    .unwrap();
+    let packs = data.join(sources::PACKS);
+    std::fs::create_dir_all(&packs).unwrap();
+    fixture.pack.write(&packs.join("terms.pack")).unwrap();
+    let session = crate::library::session_dir(data, SESSION);
+    std::fs::create_dir_all(&session).unwrap();
+    let choice = SessionChoice {
+        packs: Vec::new(),
+        decider: ChosenDecider::Endpoint,
+        endpoint: Some(url.clone()),
+    };
+    crate::choice::write(&nota_recorder::fs::StdFs, &session, &choice).unwrap();
+    let env = crate::settings::Environment {
+        settings: Some(data.join("settings.toml")),
+        home: Some(data.clone()),
+        runtime_dir: Some(data.join("run")),
+        path: None,
+        exe: Ok(PathBuf::from("/usr/bin/nota")),
+    };
+    let clock: Arc<dyn nota_core::Clock> =
+        Arc::new(nota_core::FakeClock::new(nota_core::SessionTime::ZERO));
+    let installed = sources::Installed::in_env(data, clock, env);
+    let mut clean_up = CleanUp::new(Box::new(installed), SampleRate::SPEECH, Loading::default());
+
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    // The server was asked, for the model the settings name.
+    let request = requests.try_recv().unwrap();
+    assert!(request.contains(r#""model":"qwen3""#), "{request}");
+    assert_eq!(fixture.shown(), ["start amlodipine daily"]);
+    let proposals = fixture.proposals();
+    let [p] = &proposals[..] else {
+        panic!("{proposals:?}")
+    };
+    assert_eq!(
+        p.proposed.decided_by,
+        DecidedBy {
+            name: url,
+            model: "qwen3".to_owned(),
+            place: nota_core::decide::Place::Local,
+        }
     );
 }

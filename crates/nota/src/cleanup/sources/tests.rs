@@ -83,6 +83,16 @@ fn clock() -> Arc<dyn Clock> {
     Arc::new(FakeClock::new(SessionTime::ZERO))
 }
 
+/// A session's choice of `decider`, kept with the endpoint's address
+/// `endpoint`, and no packs.
+fn chose(decider: Decider, endpoint: Option<&str>) -> SessionChoice {
+    SessionChoice {
+        packs: Vec::new(),
+        decider,
+        endpoint: endpoint.map(str::to_owned),
+    }
+}
+
 /// What a setup is, without its decider.
 fn shown(setup: Setup) -> Result<DecidedBy, Option<String>> {
     match setup {
@@ -239,6 +249,7 @@ fn a_session_s_choice_is_read_from_its_directory() {
     let kept = SessionChoice {
         packs: vec![choice::ChosenPack::of(&pack("pharmacy"))],
         decider: Decider::Codex,
+        endpoint: None,
     };
     choice::write(&StdFs, &at, &kept).unwrap();
     assert_eq!(installed.chosen(session), Ok(Some(kept)));
@@ -259,15 +270,18 @@ fn a_cli_decider_is_recorded_as_cloud() {
         place: Place::Cloud,
     };
     assert_eq!(
-        shown(installed.decider(Decider::Claude)),
+        shown(installed.decider(&chose(Decider::Claude, None))),
         Ok(cloud("claude -p"))
     );
     assert_eq!(
-        shown(installed.decider(Decider::Codex)),
+        shown(installed.decider(&chose(Decider::Codex, None))),
         Ok(cloud("codex exec"))
     );
     // The local one is still the settings' own: none here.
-    assert_eq!(shown(installed.decider(Decider::Local)), Err(None));
+    assert_eq!(
+        shown(installed.decider(&chose(Decider::Local, None))),
+        Err(None)
+    );
     let mut env = dir.cli_env();
     env.runtime_dir = None;
     assert_eq!(
@@ -296,4 +310,105 @@ fn the_cli_run_is_the_one_setup_found_on_path() {
         settings::program_on_path(Path::new("claude"), &dir.cli_env()).ok(),
         Some(config.program)
     );
+}
+
+/// The endpoint is recorded by its address and model, on this machine or
+/// in the cloud as its host says, and isn't set up while the settings
+/// name none.
+#[test]
+fn an_endpoint_is_recorded_by_its_address_and_model() {
+    let dir = TestDir::new("endpoint");
+    let installed = Installed::in_env(&dir.0, clock(), dir.env());
+    let local = "http://localhost:8002/v1";
+    assert_eq!(
+        shown(installed.decider(&chose(Decider::Endpoint, Some(local)))),
+        Err(None)
+    );
+    dir.file(
+        "settings.toml",
+        "[endpoint]\nurl = 'http://localhost:8002/v1/'\nmodel = 'gpt-oss-20b'\n",
+    );
+    // A slash at the end is the same address.
+    assert_eq!(
+        shown(installed.decider(&chose(Decider::Endpoint, Some(local)))),
+        Ok(DecidedBy {
+            name: local.to_owned(),
+            model: "gpt-oss-20b".to_owned(),
+            place: Place::Local,
+        })
+    );
+    dir.file("settings.toml", "[endpoint]\nurl = 'http://gpu-box:8080'\n");
+    assert_eq!(
+        shown(installed.decider(&chose(Decider::Endpoint, Some("http://gpu-box:8080")))),
+        Ok(DecidedBy {
+            name: "http://gpu-box:8080".to_owned(),
+            model: "default".to_owned(),
+            place: Place::Cloud,
+        })
+    );
+}
+
+/// A session that chose the endpoint at one address isn't sent to another
+/// the settings name later, nor to one when they named none as it
+/// started: the decider can't be used, and says why.
+#[test]
+fn an_endpoint_at_another_address_is_not_asked() {
+    let dir = TestDir::new("endpoint-moved");
+    dir.file(
+        "settings.toml",
+        "[endpoint]\nurl = 'http://gpu-box:8080/v1'\n",
+    );
+    let installed = Installed::in_env(&dir.0, clock(), dir.env());
+    let kept = "http://localhost:8002/v1";
+    assert_eq!(
+        shown(installed.decider(&chose(Decider::Endpoint, Some(kept)))),
+        Err(Some(
+            "this recording chose the endpoint at http://localhost:8002/v1, and the settings \
+             now name http://gpu-box:8080/v1: its transcript isn't sent to another server"
+                .to_owned()
+        ))
+    );
+    assert_eq!(
+        shown(installed.decider(&chose(Decider::Endpoint, None))),
+        Err(Some(
+            "this recording chose the endpoint when the settings named none: its transcript \
+             isn't sent to http://gpu-box:8080/v1"
+                .to_owned()
+        ))
+    );
+}
+
+/// An endpoint table that can't be used makes the decider unavailable,
+/// with the settings' reason.
+#[test]
+fn an_unusable_endpoint_is_unavailable() {
+    let dir = TestDir::new("endpoint-unusable");
+    dir.file("settings.toml", "[endpoint]\nmodel = 'm'\n");
+    let installed = Installed::in_env(&dir.0, clock(), dir.env());
+    assert_eq!(
+        shown(installed.decider(&chose(Decider::Endpoint, Some("http://a")))),
+        Err(Some(format!(
+            "the endpoint can't be used: the settings {} aren't usable: endpoint.url is missing",
+            dir.0.join("settings.toml").display()
+        )))
+    );
+}
+
+/// An address as long as the settings take still matches as kept, though
+/// writing in its port takes it past the parser's limit.
+#[test]
+fn a_long_kept_address_still_matches() {
+    let dir = TestDir::new("endpoint-long");
+    let url = format!(
+        "http://h/{}",
+        "a".repeat(nota_llm::endpoint::MAX_URL_LEN - "http://h/".len())
+    );
+    dir.file("settings.toml", &format!("[endpoint]\nurl = '{url}'\n"));
+    let installed = Installed::in_env(&dir.0, clock(), dir.env());
+    let kept = url.replacen("http://h/", "http://h:80/", 1);
+    assert!(kept.len() > nota_llm::endpoint::MAX_URL_LEN);
+    assert!(matches!(
+        installed.decider(&chose(Decider::Endpoint, Some(&kept))),
+        Setup::Ready(..)
+    ));
 }

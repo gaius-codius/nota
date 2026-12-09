@@ -35,6 +35,11 @@ use crate::theme::Theme;
 /// Columns an engine's name takes in its row, its padding included.
 const NAME_WIDTH: usize = 15;
 
+/// The most columns an engine's name may take: a longer one (an
+/// endpoint's model, as the settings name it) is cut, so its row keeps
+/// room for where it runs and its status, `☁ cloud` above all.
+const MAX_NAME: usize = 24;
+
 /// What an engine's status is, as the screen shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineStatus {
@@ -287,7 +292,13 @@ fn row(option: &EngineOption, state: Row, width: usize, theme: &Theme) -> Line<'
     } else {
         theme.text
     };
-    let name = format!("{radio} {:<pad$}", option.name, pad = NAME_WIDTH);
+    let cut: String = truncate(vec![Span::raw(option.name.as_str())], MAX_NAME)
+        .iter()
+        .map(|s| s.content.as_ref())
+        .collect();
+    // A name as wide as its column or wider keeps one space after it.
+    let pad = NAME_WIDTH.max(display_width(&cut) + 1);
+    let name = format!("{radio} {cut:<pad$}");
     // A long reason is cut before it pushes past the frame.
     let status_room = width.saturating_sub(3 + display_width(&name) + 2);
     let status = truncate(status_spans(&option.status, theme), status_room);

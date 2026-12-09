@@ -43,6 +43,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
+use nota_core::decide::Place;
 use nota_core::recorder::{Command, Setup};
 use nota_core::{Clock, SessionId, SessionTime, SystemClock, WallTime, wall_now};
 use nota_recorder::segment::Published;
@@ -115,7 +116,8 @@ fn run_app(args: &RecordArgs, said: &mut Vec<String>) -> Result<(), BoxError> {
     let clock: Arc<dyn Clock> =
         Arc::new(SystemClock::start().map_err(|_| "the system clock can't be read")?);
     let theme = Theme::load();
-    let engines = engines(args, setup::last_decider(&args.data, None));
+    let shown = endpoint_now();
+    let engines = engines(args, setup::last_decider(&args.data, None), shown.as_ref());
     let processing_engine = processing_engine(args);
     // Set while this nota records: no job runs then.
     let here = Arc::new(AtomicBool::new(false));
@@ -151,6 +153,7 @@ fn run_app(args: &RecordArgs, said: &mut Vec<String>) -> Result<(), BoxError> {
         quit: &quit,
         notice: None,
         chosen: None,
+        shown,
     }
     .run(args, said, &jobs)
 }
@@ -187,6 +190,9 @@ struct Pages<'a> {
     /// What Setup chose for the last recording started from it in this run,
     /// which `R` repeats even if it couldn't be kept in the data directory.
     chosen: Option<remembered::Remembered>,
+    /// The endpoint as Home last showed it: what `R` keeps if it repeats
+    /// a choice of the endpoint.
+    shown: Option<engines::Shown>,
 }
 
 impl Pages<'_> {
@@ -212,9 +218,10 @@ impl Pages<'_> {
                 }
                 Next::Record => self.last_setup(args, said),
                 Next::Setup => match self.setup(args, &mut current, said)? {
-                    setup::Done::Start(setup, chosen, note) => {
+                    setup::Done::Start(setup, chosen, note, shown) => {
                         said.extend(note.map(|note| format!("nota: {note}")));
-                        let choice = chosen.choice();
+                        let (choice, fell) = engines::keep_shown(chosen.choice(), shown.as_ref());
+                        said.extend(fell.map(|note| format!("nota: {note}")));
                         self.chosen = Some(*chosen);
                         self.show_decider(args);
                         (setup, choice)
@@ -249,7 +256,9 @@ impl Pages<'_> {
     /// left it.
     fn show_decider(&mut self, args: &RecordArgs) {
         let decider = setup::last_decider(&args.data, self.chosen.as_ref());
-        self.home.set_engines(&engines(args, decider));
+        self.shown = endpoint_now();
+        self.home
+            .set_engines(&engines(args, decider, self.shown.as_ref()));
     }
 
     /// What `R` records with: the last settings, or a first recording's
@@ -260,6 +269,10 @@ impl Pages<'_> {
         let packs = installed_packs(args, &self.listing.clock, said);
         let (choice, note) = setup::last_session_choice(&args.data, self.chosen.as_ref(), &packs);
         said.extend(note.map(|note| format!("nota: {note}")));
+        // The endpoint Home showed, not the settings now: what `R` was
+        // marked with is what the recording keeps.
+        let (choice, fell) = engines::keep_shown(choice, self.shown.as_ref());
+        said.extend(fell.map(|note| format!("nota: {note}")));
         (setup, choice)
     }
 
@@ -769,17 +782,36 @@ fn installed_packs(args: &RecordArgs, clock: &Arc<dyn Clock>, said: &mut Vec<Str
 
 /// The engines named on Home's bottom border: the transcriber, and the
 /// decider `R` would ask when it sends the transcript off the machine
-/// (`parakeet → claude ☁`), so `R` never sends it unmarked.
-fn engines(args: &RecordArgs, decider: Decider) -> String {
+/// (`parakeet → claude ☁`), so `R` never sends it unmarked. The endpoint,
+/// as Home shows it (`shown`), is marked unless it's on this machine; one
+/// that isn't shown gives way to the local decider, as `R` keeps it.
+fn engines(args: &RecordArgs, decider: Decider, shown: Option<&engines::Shown>) -> String {
     let transcriber = if args.models.is_some() {
         "parakeet"
     } else {
         "no live text"
     };
-    match decider {
+    let here = shown.is_some_and(|shown| shown.place == Place::Local);
+    match engines::kept_decider(decider, shown) {
         Decider::Local => transcriber.to_owned(),
-        Decider::Claude | Decider::Codex => format!("{transcriber} → {} ☁", decider.as_str()),
+        Decider::Endpoint if here => transcriber.to_owned(),
+        decider @ (Decider::Claude | Decider::Codex | Decider::Endpoint) => {
+            format!("{transcriber} → {} ☁", decider.as_str())
+        }
     }
+}
+
+/// The endpoint the user's settings name now, as Home shows it, if they
+/// name one that can be used.
+#[cfg(unix)]
+fn endpoint_now() -> Option<engines::Shown> {
+    engines::endpoint_shown(&crate::settings::Environment::current())
+}
+
+/// No endpoint is set up off unix.
+#[cfg(not(unix))]
+const fn endpoint_now() -> Option<engines::Shown> {
+    None
 }
 
 /// Home's list of the sessions, and when it was last read, so it can be

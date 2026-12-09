@@ -27,15 +27,17 @@
 //! **Engine retries take turns and slow down.** A job whose engine
 //! couldn't start or stopped working is tried again [`IDLE`] after its run
 //! ended, then twice as long after each further failure, up to
-//! [`RETRY_CAP`]. Once an engine answers, every waiting job of the same
-//! kind goes back to the shortest spacing: the speech engine for final
-//! passes, the decider for clean-up. One engine working says nothing
-//! about the other. Jobs not waiting on an engine retry
-//! go first, in queue order; then the retries take turns, the one whose
-//! last run ended longest ago first, and none runs before an older one of
-//! its kind that isn't due yet. So each waiting session is tried before
-//! any is tried again, however long the runs take and however far each
-//! has backed off.
+//! [`RETRY_CAP`]. Once an engine answers, every waiting job on the same
+//! engine ([`Engine`]) goes back to the shortest spacing: the speech
+//! engine for final passes, and for clean-up the decider its session
+//! chose (the endpoint at the address it kept), so the local decider
+//! answering says nothing about Claude's usage limit. One engine working says nothing about another. Jobs not
+//! waiting on an engine retry go first, in queue order; then the retries
+//! take turns, the one whose last run ended longest ago first, and none
+//! runs before an older one on its engine that isn't due yet. So each
+//! session waiting on an engine is tried before any is tried again, however
+//! long the runs take and however far each has backed off, and one
+//! engine's long spacing never holds up another's retries.
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -49,6 +51,8 @@ use std::time::Duration;
 use nota_core::{Clock, SessionTime};
 use nota_recorder::fs::{Fs, StdFs};
 use nota_store::{Job, JobEnd, JobId, JobKind, JobState, Progress, StoreError, Wait, Writer};
+
+use crate::choice::Decider;
 
 /// A job that nota has died while running this many times fails.
 pub(crate) const MAX_ATTEMPTS: u32 = 3;
@@ -66,11 +70,50 @@ const RETRY_CAP: Duration = Duration::from_secs(300);
 /// stopped, and one waiting for another nota's runner tries its lock.
 const HELD: Duration = Duration::from_secs(1);
 
-/// When a job whose engine failed may be tried again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Retry {
-    /// The job's kind, which says whose engine it waits on.
+/// The decider a clean-up job asks, as the job runner tells deciders
+/// apart: the endpoint by the address its session kept too, since two
+/// sessions may have chosen it at different addresses.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Asks {
+    /// The decider its session chose.
+    decider: Decider,
+    /// The endpoint's address its session kept, for the endpoint.
+    endpoint: Option<String>,
+}
+
+impl Asks {
+    /// `decider`, at the endpoint address `endpoint` if it's the
+    /// endpoint; any address given for another decider is dropped.
+    pub(crate) fn new(decider: Decider, endpoint: Option<String>) -> Self {
+        let endpoint = endpoint.filter(|_| decider == Decider::Endpoint);
+        Self { decider, endpoint }
+    }
+}
+
+/// Whose engine a job waits on: its kind's, and for clean-up the decider
+/// its session chose. Retries on one engine share a spacing reset and take
+/// turns among themselves.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Engine {
+    /// The job's kind: each kind's speech engine is its own.
     kind: JobKind,
+    /// The decider a clean-up job asks; `None` for other kinds, and for a
+    /// clean-up whose session's choice can't be read.
+    decider: Option<Asks>,
+}
+
+impl Engine {
+    /// The engine a job of `kind` that asks `decider` waits on.
+    pub(crate) const fn new(kind: JobKind, decider: Option<Asks>) -> Self {
+        Self { kind, decider }
+    }
+}
+
+/// When a job whose engine failed may be tried again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Retry {
+    /// The engine the job waits on.
+    engine: Engine,
     /// When its last run ended.
     ended: SessionTime,
     /// The failures since its engine last answered, past the first: each
@@ -79,11 +122,11 @@ struct Retry {
 }
 
 impl Retry {
-    /// A `kind` job's first failure, or its first since its engine
-    /// answered, ended `now`: it waits [`IDLE`].
-    fn first(kind: JobKind, now: SessionTime) -> Self {
+    /// The first failure of a job on `engine`, or its first since that
+    /// engine answered, ended `now`: it waits [`IDLE`].
+    fn first(engine: Engine, now: SessionTime) -> Self {
         Self {
-            kind,
+            engine,
             ended: now,
             again: 0,
         }
@@ -93,20 +136,20 @@ impl Retry {
     /// as last time, up to [`RETRY_CAP`].
     fn failed_again(self, now: SessionTime) -> Self {
         Self {
-            kind: self.kind,
+            engine: self.engine,
             ended: now,
             again: self.again.saturating_add(1),
         }
     }
 
     /// How long after its run ended it waits.
-    fn spacing(self) -> Duration {
+    fn spacing(&self) -> Duration {
         IDLE.saturating_mul(2_u32.saturating_pow(self.again))
             .min(RETRY_CAP)
     }
 
     /// Whether it may be tried at `now`.
-    fn due(self, now: SessionTime) -> bool {
+    fn due(&self, now: SessionTime) -> bool {
         now.checked_duration_since(self.ended).unwrap_or_default() >= self.spacing()
     }
 
@@ -145,8 +188,8 @@ pub(crate) struct Running<'a> {
     pub(crate) progress: &'a dyn Fn(Progress),
     /// Notes that its engine has answered (the speech engine for a final
     /// pass, the decider for clean-up), so the reason an earlier run's
-    /// engine failed no longer shows, and the jobs of its kind waiting on
-    /// that engine are tried again soon.
+    /// engine failed no longer shows, and the jobs waiting on that engine
+    /// ([`Engine`]) are tried again soon.
     pub(crate) answered: &'a dyn Fn(),
     /// Notes why its engine is down now (`Some`), for the Processing
     /// screen to show while the run goes on, or that it's back (`None`),
@@ -166,6 +209,10 @@ pub(crate) trait Worker: Send + 'static {
     /// journals to be published; clean-up waits for its session's final
     /// pass, and for a decider to be set up.
     fn lacks(&self, job: &Job) -> Option<Wait>;
+
+    /// The decider `job` asks: for a clean-up job, the one its session
+    /// chose; `None` for other jobs, or if the choice can't be read.
+    fn decider(&self, job: &Job) -> Option<Asks>;
 }
 
 /// Whether a recording is going: nothing runs while one is.
@@ -372,7 +419,7 @@ impl<W: Worker, C: Capture, R: Room> Loop<W, C, R> {
 
     /// The first job that can run now: those not waiting on an engine
     /// retry in queue order, then the retries, the one that last ran
-    /// longest ago first, as long as no older one of its kind is still
+    /// longest ago first, as long as no older one on its engine is still
     /// waiting out its spacing. A waiting job that lacks what it needs is marked as waiting
     /// for it, so the Processing screen can say why.
     fn next(&self) -> Result<Option<Job>, StoreError> {
@@ -382,16 +429,16 @@ impl<W: Worker, C: Capture, R: Room> Loop<W, C, R> {
         // Taking the oldest retry first means a session tried a while ago
         // isn't passed over by one whose runs keep ending sooner.
         jobs.sort_by_key(|job| self.retries.get(&job.id).map(|retry| retry.ended));
-        // Each kind's retries take turns among themselves: one engine's
-        // long spacing doesn't hold up the other's retries.
-        let mut turns: BTreeMap<JobKind, Turn> = BTreeMap::new();
+        // Each engine's retries take turns among themselves: one engine's
+        // long spacing doesn't hold up another's retries.
+        let mut turns: BTreeMap<Engine, Turn> = BTreeMap::new();
         for job in jobs {
             let waits = match &job.state {
                 JobState::Waiting(waits) => *waits,
                 JobState::EngineDown(_) => Some(Wait::Engine),
                 _ => continue,
             };
-            if !self.has_turn(job.id, turns.entry(job.kind).or_insert(Turn::Open)) {
+            if !self.has_turn(job.id, &mut turns) {
                 continue;
             }
             // A job waiting for space keeps waiting for it until there's
@@ -415,12 +462,13 @@ impl<W: Worker, C: Capture, R: Room> Loop<W, C, R> {
     }
 
     /// Whether job `id` may run now as far as engine retries go, given the
-    /// retries of its kind before it in turn order; a retry not due yet
-    /// closes `turn` to every retry of its kind after it.
-    fn has_turn(&self, id: JobId, turn: &mut Turn) -> bool {
+    /// retries on its engine before it in turn order; a retry not due yet
+    /// closes its engine's turn in `turns` to every retry on it after it.
+    fn has_turn(&self, id: JobId, turns: &mut BTreeMap<Engine, Turn>) -> bool {
         let Some(retry) = self.retries.get(&id) else {
             return true;
         };
+        let turn = turns.entry(retry.engine.clone()).or_insert(Turn::Open);
         // Without this, a session that backed off less (queued later, say)
         // would be retried again and again while an older one waits.
         if *turn == Turn::Closed || !retry.due(self.clock.now()) {
@@ -450,17 +498,18 @@ impl<W: Worker, C: Capture, R: Room> Loop<W, C, R> {
     }
 
     /// Notes when `job`, whose run ended with `end`, may be tried again,
-    /// and resets the spacing of every retry of its kind if its engine
+    /// and resets the spacing of every retry on its engine if that engine
     /// `answered`.
     fn note_retry(&mut self, job: &Job, end: &JobEnd, answered: bool) {
         let id = job.id;
-        // A kind's engine is the same for every session: one that answers
-        // for this job is worth trying again soon for the others too. The
-        // other kind's engine may still be down.
+        let engine = Engine::new(job.kind, self.worker.decider(job));
+        // An engine that answers for this job is worth trying again soon
+        // for the other jobs on it too. Another engine, another kind's or
+        // another decider, may still be down.
         if answered {
             self.retries
                 .values_mut()
-                .filter(|retry| retry.kind == job.kind)
+                .filter(|retry| retry.engine == engine)
                 .for_each(Retry::reset);
         }
         match end {
@@ -477,8 +526,8 @@ impl<W: Worker, C: Capture, R: Room> Loop<W, C, R> {
         let retry = match self.retries.get(&id) {
             // An engine that answered in this run and then went down
             // starts the spacing again.
-            Some(retry) if !answered => retry.failed_again(now),
-            _ => Retry::first(job.kind, now),
+            Some(retry) if !answered => retry.clone().failed_again(now),
+            _ => Retry::first(engine, now),
         };
         self.retries.insert(id, retry);
     }

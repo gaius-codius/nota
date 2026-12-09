@@ -32,7 +32,7 @@ use nota_store::{
 
 use crate::cleanup::CleanUp;
 use crate::hotword_pass::{self, BoostSource, HotwordEngine};
-use crate::jobs::{Running, Worker};
+use crate::jobs::{Asks, Running, Worker};
 use crate::library::Library;
 use crate::record::RATE;
 
@@ -129,6 +129,13 @@ impl Worker for Jobs {
             }
             JobKind::HotwordPass => hotword_pass::lacks(&self.hotword_pass(), job.session),
             JobKind::CleanUp => self.clean_up.lacks(self.library.db(), job.session),
+        }
+    }
+
+    fn decider(&self, job: &Job) -> Option<Asks> {
+        match job.kind {
+            JobKind::CleanUp => self.clean_up.decider(job.session),
+            JobKind::FinalPass | JobKind::HotwordPass => None,
         }
     }
 }

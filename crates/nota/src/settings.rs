@@ -23,6 +23,10 @@
 //!
 //! [clean_up]
 //! similarity_precheck = false  # without it, on
+//!
+//! [endpoint]
+//! url = "http://localhost:8002/v1"  # an OpenAI-compatible server
+//! model = "gpt-oss-20b"             # without it, the server's own
 //! ```
 //!
 //! [`local_decider`] reads them into what the clean-up job and the engines
@@ -35,6 +39,8 @@
 //! nota is open is seen at the next job. [`hotword_boost`] reads the
 //! hotword pass's boost the same way, at each run. [`precheck`] reads the
 //! clean-up table the same way, and is on unless the file turns it off.
+//! [`endpoint`] reads the endpoint's table on its own, so a mistake in it
+//! leaves the local decider as it was and shows on the endpoint's row.
 //!
 //! The file is the user's own text, so it's parsed at the edge: a key
 //! nota doesn't know, a path that isn't absolute (or `~/…`), or a device
@@ -49,6 +55,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use nota_llm::endpoint::{Endpoint, EndpointConfig};
 use nota_llm::server::{Device, GpuName, Launcher, ServerConfig};
 
 use crate::cleanup::Precheck;
@@ -83,6 +90,12 @@ const PRECHECK: &str = "similarity_precheck";
 
 /// The keys the clean-up table may hold.
 const CLEAN_UP_KEYS: [&str; 1] = [PRECHECK];
+
+/// The table that holds the OpenAI-compatible endpoint's settings.
+const ENDPOINT_TABLE: &str = "endpoint";
+
+/// The keys the endpoint's table may hold.
+const ENDPOINT_KEYS: [&str; 2] = ["url", "model"];
 
 /// What nota is given to read its settings: the settings file and the
 /// parts of its environment that the settings lean on. Passed in, so tests
@@ -288,10 +301,8 @@ fn read(path: &Path) -> Result<Option<String>, Unavailable> {
 /// know.
 fn tables(text: &str) -> Result<toml::Table, String> {
     let file: toml::Table = text.parse().map_err(|e| format!("not TOML: {e}"))?;
-    if let Some(key) = file
-        .keys()
-        .find(|k| *k != TABLE && *k != HOTWORD_TABLE && *k != CLEAN_UP)
-    {
+    let known = [TABLE, HOTWORD_TABLE, CLEAN_UP, ENDPOINT_TABLE];
+    if let Some(key) = file.keys().find(|k| !known.contains(&k.as_str())) {
         return Err(format!("nota has no setting {key}"));
     }
     Ok(file)
@@ -355,12 +366,17 @@ fn precheck_of(table: &toml::Table) -> Result<Precheck, String> {
     }
 }
 
-/// The text of `key` in `table`, if it's there.
+/// The text of `key` in the local decider's `table`, if it's there.
 fn text_of<'t>(table: &'t toml::Table, key: &str) -> Result<Option<&'t str>, String> {
+    text_in(TABLE, table, key)
+}
+
+/// The text of `key` in `table`, the table `name`, if it's there.
+fn text_in<'t>(name: &str, table: &'t toml::Table, key: &str) -> Result<Option<&'t str>, String> {
     match table.get(key) {
         None => Ok(None),
         Some(toml::Value::String(s)) => Ok(Some(s.as_str())),
-        Some(_) => Err(format!("{TABLE}.{key} isn't text")),
+        Some(_) => Err(format!("{name}.{key} isn't text")),
     }
 }
 
@@ -517,4 +533,59 @@ fn parse_boost(text: &str) -> Result<Boost, String> {
             Boost::MAX
         )
     })
+}
+
+/// The OpenAI-compatible endpoint, as the settings leave it.
+#[derive(Debug)]
+pub(crate) enum EndpointSetting {
+    /// The settings name none: no settings file, or no `[endpoint]`
+    /// table in it. The engines screen lists no endpoint.
+    None,
+    /// The file can't be read, or isn't TOML nota knows, so whether it
+    /// names one can't be told. The local decider's row says why.
+    Unreadable(Unavailable),
+    /// The `[endpoint]` table names one that can't be used, and why.
+    Unusable(Unavailable),
+    /// One that can be asked, as its table describes it.
+    Ready(EndpointConfig),
+}
+
+/// The endpoint the settings in `env` name, reading the file now.
+pub(crate) fn endpoint(env: &Environment) -> EndpointSetting {
+    let Some(file) = &env.settings else {
+        // No home directory, so no file to name one.
+        return EndpointSetting::None;
+    };
+    let text = match read(file) {
+        Ok(Some(text)) => text,
+        Ok(None) => return EndpointSetting::None,
+        Err(why) => return EndpointSetting::Unreadable(why),
+    };
+    let file_tables = match tables(&text) {
+        Ok(file_tables) => file_tables,
+        Err(why) => return EndpointSetting::Unreadable(Unavailable::Invalid(file.clone(), why)),
+    };
+    let found = table(&file_tables, ENDPOINT_TABLE, &ENDPOINT_KEYS)
+        .and_then(|found| found.map(endpoint_of).transpose());
+    match found {
+        Ok(None) => EndpointSetting::None,
+        Ok(Some(config)) => EndpointSetting::Ready(config),
+        Err(why) => EndpointSetting::Unusable(Unavailable::Invalid(file.clone(), why)),
+    }
+}
+
+/// The endpoint the `[endpoint]` `table` describes: its `url` is needed,
+/// and its `model` is the server's own without one.
+fn endpoint_of(table: &toml::Table) -> Result<EndpointConfig, String> {
+    let url = text_in(ENDPOINT_TABLE, table, "url")?
+        .ok_or_else(|| format!("{ENDPOINT_TABLE}.url is missing"))?;
+    let endpoint =
+        Endpoint::parse(url).map_err(|e| format!("{ENDPOINT_TABLE}.url can't be used: {e}"))?;
+    let model = match text_in(ENDPOINT_TABLE, table, "model")? {
+        Some("") => return Err(format!("{ENDPOINT_TABLE}.model is empty")),
+        model => model.map(str::to_owned),
+    };
+    let mut config = EndpointConfig::new(endpoint);
+    config.model = model;
+    Ok(config)
 }

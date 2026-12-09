@@ -1,0 +1,24 @@
+---
+source: crates/nota-tui/tests/setup_screen.rs
+expression: terminal.backend()
+---
+"╭─ ≈ nota · engines ─────────────────────────────── default ─╮"
+"│                                                            │"
+"│ Transcribe                                                 │"
+"│   ● parakeet v3    local · cpu                     ✓ ready │"
+"│                                                            │"
+"│ Fix terms                                                  │"
+"│ ▸ ● qwen 3.5 4b    local · vulkan0                 ✓ ready │"
+"│   ○ claude         your CLI login                  ☁ cloud │"
+"│   ○ codex          your CLI login                  ☁ cloud │"
+"│   ○ hf.co/bartowski/Qwen2.5… gpu-box.example:8080  ☁ cloud │"
+"│                                                            │"
+"│   Summaries come in a later version.                       │"
+"│                                                            │"
+"│                                                            │"
+"│                                                            │"
+"│                                                            │"
+"│                                                            │"
+"│                                                            │"
+"│                                                            │"
+"╰─ space choose  d default  esc done ─── ✓ stays on machine ─╯"

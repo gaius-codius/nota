@@ -93,9 +93,9 @@ use nota_store::{
     Pack, Proposal, RevisionNumber, SessionTerms, StoreError, Wait, WordSpan, Writer,
 };
 
-use crate::choice::{Decider as ChosenDecider, SessionChoice};
+use crate::choice::SessionChoice;
 use crate::hotword_pass::job_state;
-use crate::jobs::Running;
+use crate::jobs::{Asks, Running};
 
 pub(crate) mod cards;
 pub(crate) mod chunk;
@@ -146,8 +146,9 @@ pub(crate) enum Precheck {
 
 /// Where a run finds its decider and the installed packs.
 pub(crate) trait Sources: Send {
-    /// The decider `chosen`, as the settings leave it now.
-    fn decider(&self, chosen: ChosenDecider) -> Setup;
+    /// The decider a session's `chosen` choice names, as the settings
+    /// leave it now.
+    fn decider(&self, chosen: &SessionChoice) -> Setup;
 
     /// What `session` was set up with, if it kept a choice: none for a
     /// session from before Setup chose, which uses no packs and the local
@@ -230,21 +231,26 @@ impl CleanUp {
             return Some(Wait::HotwordText);
         }
         // A choice that can't be read is reported by the run.
-        let decider = self.session_decider(session).ok()?;
-        matches!(self.sources.decider(decider), Setup::NotSetUp).then_some(Wait::Decider)
+        let chosen = self.session_choice(session).ok()?;
+        matches!(self.sources.decider(&chosen), Setup::NotSetUp).then_some(Wait::Decider)
     }
 
-    /// The decider `session` chose: the local one if it kept no choice.
+    /// The decider `session` chose, the local one if it kept no choice,
+    /// with the endpoint's address it kept; `None` if its choice can't be
+    /// read. The job runner keeps its retries' spacing per decider by it.
+    pub(crate) fn decider(&self, session: SessionId) -> Option<Asks> {
+        let choice = self.session_choice(session).ok()?;
+        Some(Asks::new(choice.decider, choice.endpoint))
+    }
+
+    /// What `session` chose: no packs and the local decider if it kept
+    /// no choice.
     ///
     /// # Errors
     ///
     /// The reason, if its choice can't be read.
-    fn session_decider(&self, session: SessionId) -> Result<ChosenDecider, String> {
-        Ok(self
-            .sources
-            .chosen(session)?
-            .map(|choice| choice.decider)
-            .unwrap_or_default())
+    fn session_choice(&self, session: SessionId) -> Result<SessionChoice, String> {
+        Ok(self.sources.chosen(session)?.unwrap_or_default())
     }
 
     /// Records in the library the packs `session` chose, found among
@@ -325,11 +331,11 @@ impl CleanUp {
             Ok(Some(_)) => return JobEnd::Waiting(Some(Wait::HotwordText)),
             Err(e) => return stored(&e),
         };
-        let chosen = match self.session_decider(session) {
+        let chosen = match self.session_choice(session) {
             Ok(chosen) => chosen,
             Err(why) => return JobEnd::Failed(why),
         };
-        let (decider, by) = match self.sources.decider(chosen) {
+        let (decider, by) = match self.sources.decider(&chosen) {
             Setup::NotSetUp => return JobEnd::Waiting(Some(Wait::Decider)),
             Setup::Unavailable(why) => return JobEnd::EngineDown(why),
             Setup::Ready(decider, by) => (decider, by),

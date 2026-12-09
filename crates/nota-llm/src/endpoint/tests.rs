@@ -63,3 +63,43 @@ fn the_request_names_the_host_and_the_api_path() {
     assert_eq!(endpoint.chat_path(), "/chat/completions");
     assert_eq!(endpoint.to_string(), "http://[::1]:80");
 }
+
+/// The engines screen names a server by its host and port, the port
+/// given even when it's HTTP's own, and the host as written.
+#[test]
+fn a_server_is_named_by_its_host_and_port() {
+    let endpoint = Endpoint::parse("http://localhost:8002/v1").unwrap();
+    assert_eq!(endpoint.authority(), "localhost:8002");
+    assert_eq!(endpoint.host(), "localhost");
+    let endpoint = Endpoint::parse("http://[::1]/v1").unwrap();
+    assert_eq!(endpoint.authority(), "[::1]:80");
+    assert_eq!(endpoint.host(), "[::1]");
+}
+
+/// A server listening takes a connection; once its port is closed, it
+/// doesn't.
+#[test]
+fn a_server_takes_connections_only_while_it_listens() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let endpoint = Endpoint::parse(&format!("http://localhost:{port}/v1")).unwrap();
+    let limit = Duration::from_secs(5);
+    assert!(endpoint.takes_connections(limit));
+    // Nothing listens on the port once the listener is dropped.
+    drop(listener);
+    assert!(!endpoint.takes_connections(limit));
+}
+
+/// A server taken to be on this machine is reached only at a loopback
+/// address: an address that isn't one is passed over, though something
+/// listens there. (On Linux a connection to 0.0.0.0 reaches this machine,
+/// at an address that isn't loopback.)
+#[test]
+fn a_server_here_is_reached_only_at_a_loopback_address() {
+    let listener = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let limit = Duration::from_secs(5);
+    assert!(connect_now("0.0.0.0", port, Place::Cloud, limit).is_ok());
+    assert!(connect_now("0.0.0.0", port, Place::Local, limit).is_err());
+    assert!(connect_now("127.0.0.1", port, Place::Local, limit).is_ok());
+}

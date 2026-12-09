@@ -340,7 +340,7 @@ fn starting_keeps_the_choice_and_says_when_it_could_not() {
     let mut setup = screen();
     setup.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
     let choice = setup.chosen();
-    let Done::Start(started, _, note) = start(&choice, &tmp.0, &[], None) else {
+    let Done::Start(started, _, note, _) = start(&choice, &tmp.0, &[], None, None) else {
         panic!("Setup didn't start");
     };
     assert_eq!(note, None);
@@ -357,7 +357,8 @@ fn starting_keeps_the_choice_and_says_when_it_could_not() {
         nota_tui::Listen::Microphone
     );
     // A data directory that isn't there can't keep anything.
-    let Done::Start(started, _, note) = start(&choice, &tmp.0.join("gone"), &[], None) else {
+    let Done::Start(started, _, note, _) = start(&choice, &tmp.0.join("gone"), &[], None, None)
+    else {
         panic!("Setup didn't start");
     };
     assert_eq!(started.mic, Some(Input::Default));
@@ -530,6 +531,7 @@ fn r_repeats_the_last_pack_and_decider_while_the_pack_is_installed() {
         SessionChoice {
             packs: vec![ChosenPack::of(&pack("pharmacy"))],
             decider: Decider::Claude,
+            endpoint: None,
         }
     );
     assert_eq!(note, None);
@@ -539,6 +541,7 @@ fn r_repeats_the_last_pack_and_decider_while_the_pack_is_installed() {
         SessionChoice {
             packs: Vec::new(),
             decider: Decider::Claude,
+            endpoint: None,
         }
     );
     assert_eq!(
@@ -558,6 +561,7 @@ fn r_with_nothing_kept_uses_the_default_decider() {
         SessionChoice {
             packs: Vec::new(),
             decider: Decider::Codex,
+            endpoint: None,
         }
     );
     assert_eq!(note, None);
@@ -586,7 +590,7 @@ fn starting_keeps_the_chosen_pack_and_decider() {
         decider: Some(engines::place(Decider::Codex)),
         ..screen().chosen()
     };
-    let Done::Start(_, kept, note) = start(&choice, &tmp.0, &packs, None) else {
+    let Done::Start(_, kept, note, _) = start(&choice, &tmp.0, &packs, None, None) else {
         panic!("Setup didn't start");
     };
     assert_eq!(note, None);
@@ -595,6 +599,7 @@ fn starting_keeps_the_chosen_pack_and_decider() {
         SessionChoice {
             packs: vec![ChosenPack::of(&packs[0])],
             decider: Decider::Codex,
+            endpoint: None,
         }
     );
     assert_eq!(remembered::read(&StdFs, &tmp.0).unwrap(), Some(*kept));

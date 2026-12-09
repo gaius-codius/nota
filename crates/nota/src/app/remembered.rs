@@ -105,6 +105,8 @@ impl Remembered {
         SessionChoice {
             packs,
             decider: self.decider,
+            // The app fills in the endpoint's address as it starts.
+            endpoint: None,
         }
     }
 

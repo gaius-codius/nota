@@ -153,6 +153,28 @@ impl Endpoint {
         if loopback { Place::Local } else { Place::Cloud }
     }
 
+    /// The host as written: a name, or an address (an IPv6 one in
+    /// brackets). Who the transcript goes to, for a server elsewhere.
+    #[must_use]
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    /// The host and its port, `localhost:8002`: where the server is, as
+    /// the engines screen says it.
+    #[must_use]
+    pub fn authority(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+
+    /// Whether the server takes a connection within `limit`, at any of
+    /// its host's addresses: the engines screen's test of whether it's
+    /// offline. It's closed at once; nothing is sent.
+    #[must_use]
+    pub fn takes_connections(&self, limit: Duration) -> bool {
+        connect_now(self.bare_host(), self.port, self.place(), limit).is_ok()
+    }
+
     /// The `Host` header's value: the host, and the port unless it's 80.
     fn host_header(&self) -> String {
         if self.port == 80 {
@@ -431,23 +453,32 @@ impl EndpointDecider {
 /// done there too; if nobody waits for it, the thread ends by itself once
 /// the lookup and each address's try (up to `limit` apiece) are done.
 fn connect(endpoint: &Endpoint, limit: Duration) -> Result<Receiver<io::Result<TcpStream>>, Asked> {
-    let (host, port) = (endpoint.bare_host().to_owned(), endpoint.port);
+    let (host, port, place) = (
+        endpoint.bare_host().to_owned(),
+        endpoint.port,
+        endpoint.place(),
+    );
     let (tx, rx) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("nota-llm-connect".into())
         .spawn(move || {
             // Nobody may be waiting any more; that's fine.
-            let _ = tx.send(connect_now(&host, port, limit));
+            let _ = tx.send(connect_now(&host, port, place, limit));
         })
         .map_err(EndpointError::Spawn)?;
     Ok(rx)
 }
 
 /// A connection to the first address of `host` that takes one within
-/// `limit`.
-fn connect_now(host: &str, port: u16, limit: Duration) -> io::Result<TcpStream> {
+/// `limit`. A server at `place` [`Place::Local`] is reached only at a
+/// loopback address: a `localhost` the system resolves elsewhere must not
+/// get a transcript the screens said stays on this machine.
+fn connect_now(host: &str, port: u16, place: Place, limit: Duration) -> io::Result<TcpStream> {
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
-    for address in (host, port).to_socket_addrs()? {
+    let addresses = (host, port).to_socket_addrs()?;
+    let allowed =
+        |address: &std::net::SocketAddr| place == Place::Cloud || address.ip().is_loopback();
+    for address in addresses.filter(allowed) {
         match TcpStream::connect_timeout(&address, limit) {
             Ok(stream) => return Ok(stream),
             Err(e) => last = e,
