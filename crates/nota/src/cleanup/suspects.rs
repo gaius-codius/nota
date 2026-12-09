@@ -20,8 +20,10 @@
 //! probe too, so an outage costs no chunk its answer.
 //!
 //! **Kept in memory.** The suspects live as long as the runner's clean-up,
-//! so closing nota starts every count again, and so does setting up
-//! another decider: its failures say nothing of the last one's. A run
+//! so closing nota starts every count again, and so does another decider
+//! for the session: its failures say nothing of the last one's. Each
+//! session's counts are for its own decider, so sessions that chose
+//! different deciders, cleaned up in turn, keep each other's counts. A run
 //! stopped by a recording counts nothing and keeps the counts. A chunk
 //! whose proposals are stored, or a session whose clean-up ends, is
 //! forgotten.
@@ -63,22 +65,24 @@ pub(crate) enum Failed {
     GiveUp,
 }
 
-/// The suspect chunks of every session, and the decider they failed with.
+/// The suspect chunks of every session, and the decider each session's
+/// failed with.
 #[derive(Debug, Default)]
 pub(crate) struct Suspects {
     /// Each suspect's counted failures, by session and chunk.
     by_chunk: BTreeMap<(SessionId, ChunkKey), u32>,
-    /// The decider the counts are for.
-    decider: Option<DecidedBy>,
+    /// The decider each session's counts are for.
+    deciders: BTreeMap<SessionId, DecidedBy>,
 }
 
 impl Suspects {
-    /// Notes the decider a run asks: one other than the counts are for
-    /// starts every count again.
-    pub(crate) fn asking(&mut self, decider: &DecidedBy) {
-        if self.decider.as_ref() != Some(decider) {
-            self.by_chunk.clear();
-            self.decider = Some(decider.clone());
+    /// Notes the decider a run of `session` asks: one other than the
+    /// session's counts are for starts its counts again, and leaves other
+    /// sessions' alone.
+    pub(crate) fn asking(&mut self, session: SessionId, decider: &DecidedBy) {
+        if self.deciders.get(&session) != Some(decider) {
+            self.by_chunk.retain(|(s, _), _| *s != session);
+            self.deciders.insert(session, decider.clone());
         }
     }
 
@@ -110,6 +114,7 @@ impl Suspects {
     /// Forgets every chunk of `session`: its clean-up has ended.
     pub(crate) fn forget(&mut self, session: SessionId) {
         self.by_chunk.retain(|(s, _), _| *s != session);
+        self.deciders.remove(&session);
     }
 }
 
@@ -171,14 +176,31 @@ mod tests {
     #[test]
     fn another_decider_starts_the_counts_again() {
         let mut suspects = Suspects::default();
-        suspects.asking(&decider("a.gguf"));
+        suspects.asking(S1, &decider("a.gguf"));
         suspects.failed(S1, chunk(0));
         suspects.failed(S1, chunk(0));
-        suspects.asking(&decider("a.gguf"));
+        suspects.asking(S1, &decider("a.gguf"));
         assert!(suspects.has(S1, chunk(0)));
-        suspects.asking(&decider("b.gguf"));
+        suspects.asking(S1, &decider("b.gguf"));
         assert!(!suspects.has(S1, chunk(0)));
         assert_eq!(suspects.failed(S1, chunk(0)), Failed::TryAgain);
+    }
+
+    /// Two sessions with their own deciders, cleaned up in turn, keep
+    /// each other's counts, so each chunk still reaches its give-up.
+    #[test]
+    fn sessions_with_their_own_deciders_keep_each_other_s_counts() {
+        let mut suspects = Suspects::default();
+        let s2 = SessionId::new(2);
+        let mut ends = Vec::new();
+        for _ in 0..GIVE_UP {
+            suspects.asking(S1, &decider("a.gguf"));
+            ends.push(suspects.failed(S1, chunk(0)));
+            suspects.asking(s2, &decider("b.gguf"));
+            ends.push(suspects.failed(s2, chunk(0)));
+        }
+        assert_eq!(ends.last(), Some(&Failed::GiveUp));
+        assert_eq!(ends[ends.len() - 2], Failed::GiveUp);
     }
 
     /// A session whose clean-up ended keeps no suspects, and another

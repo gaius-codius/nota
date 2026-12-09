@@ -44,6 +44,30 @@ impl TestDir {
     }
 }
 
+impl TestDir {
+    /// [`Self::env`] with `claude` and `codex` programs in the folder's
+    /// `bin`, on a `PATH` that starts with the relative folder `.`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test scaffolding outside the recorder's write path"
+    )]
+    fn cli_env(&self) -> Environment {
+        let bin = self.0.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for name in ["claude", "codex"] {
+            let program = bin.join(name);
+            std::fs::write(&program, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&program, Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut path = std::ffi::OsString::from(".:");
+        path.push(&bin);
+        Environment {
+            path: Some(path),
+            ..self.env()
+        }
+    }
+}
+
 impl Drop for TestDir {
     #[expect(
         clippy::disallowed_methods,
@@ -196,4 +220,80 @@ fn the_app_takes_the_pre_check_from_the_settings() {
     off.file("settings.toml", "[clean_up]\nsimilarity_precheck = false\n");
     let app = Installed::in_env(&off.0, clock(), off.env());
     assert_eq!(app.precheck(), Precheck::Off);
+}
+
+/// A session's kept choice is read from its own directory in the data
+/// directory: none before one is kept, and what was kept after.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test scaffolding outside the recorder's write path"
+)]
+fn a_session_s_choice_is_read_from_its_directory() {
+    let dir = TestDir::new("chosen");
+    let installed = Installed::in_env(&dir.0, clock(), dir.env());
+    let session = SessionId::new(3);
+    assert_eq!(installed.chosen(session), Ok(None));
+    let at = session_dir(&dir.0, session);
+    std::fs::create_dir_all(&at).unwrap();
+    let kept = SessionChoice {
+        packs: vec![choice::ChosenPack::of(&pack("pharmacy"))],
+        decider: Decider::Codex,
+    };
+    choice::write(&StdFs, &at, &kept).unwrap();
+    assert_eq!(installed.chosen(session), Ok(Some(kept)));
+    // Another session's directory holds no choice.
+    assert_eq!(installed.chosen(SessionId::new(4)), Ok(None));
+}
+
+/// Claude and Codex are recorded by their command and as cloud, whatever
+/// the local settings say; each needs a runtime folder to run in, and its
+/// program on `PATH`.
+#[test]
+fn a_cli_decider_is_recorded_as_cloud() {
+    let dir = TestDir::new("cli");
+    let installed = Installed::in_env(&dir.0, clock(), dir.cli_env());
+    let cloud = |name: &str| DecidedBy {
+        name: name.to_owned(),
+        model: "default".to_owned(),
+        place: Place::Cloud,
+    };
+    assert_eq!(
+        shown(installed.decider(Decider::Claude)),
+        Ok(cloud("claude -p"))
+    );
+    assert_eq!(
+        shown(installed.decider(Decider::Codex)),
+        Ok(cloud("codex exec"))
+    );
+    // The local one is still the settings' own: none here.
+    assert_eq!(shown(installed.decider(Decider::Local)), Err(None));
+    let mut env = dir.cli_env();
+    env.runtime_dir = None;
+    assert_eq!(
+        shown(cli_decider(Cli::Claude, &env, &clock())),
+        Err(Some(
+            "no folder to run claude in: set XDG_RUNTIME_DIR".to_owned()
+        ))
+    );
+    assert_eq!(
+        shown(cli_decider(Cli::Codex, &dir.env(), &clock())),
+        Err(Some(
+            "codex can't be used: codex isn't in any PATH folder".to_owned()
+        ))
+    );
+}
+
+/// The CLI run is the one found in an absolute `PATH` folder, by its full
+/// path: a relative folder, which would be nota's runtime folder once it
+/// runs there, is passed over, as Setup's engines screen passes it over.
+#[test]
+fn the_cli_run_is_the_one_setup_found_on_path() {
+    let dir = TestDir::new("cli-path");
+    let config = cli_config(Cli::Claude, &dir.cli_env()).unwrap();
+    assert_eq!(config.program, dir.0.join("bin/claude"));
+    assert_eq!(
+        settings::program_on_path(Path::new("claude"), &dir.cli_env()).ok(),
+        Some(config.program)
+    );
 }

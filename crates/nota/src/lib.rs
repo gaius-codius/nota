@@ -38,6 +38,7 @@ use nota_engine::sherpa::{BoostSetup, ModelPaths};
 
 mod app;
 mod bench;
+mod choice;
 mod cleanup;
 #[cfg(feature = "fake-capture")]
 mod fake_engine;
@@ -389,6 +390,8 @@ fn parse_record(args: &[OsString]) -> Result<RecordArgs, String> {
         tone,
         latency_log,
         fake_engine,
+        // `nota record` has no Setup: no packs, and the local decider.
+        choice: None,
     })
 }
 

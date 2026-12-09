@@ -12,7 +12,7 @@ use nota_core::decide::{
 };
 use nota_store::{DecidedBy, Pack};
 
-use super::{Loading, Setup, Sources};
+use super::{ChosenDecider, Loading, SessionChoice, Setup, Sources};
 
 /// How the fake decider ends a question, in place of answering it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,12 +266,18 @@ pub(crate) fn fake_by() -> DecidedBy {
 }
 
 impl Sources for FakeSources {
-    fn decider(&self) -> Setup {
+    /// The same decider whichever is chosen.
+    fn decider(&self, _chosen: ChosenDecider) -> Setup {
         match &self.gives {
             Gives::NotSetUp => Setup::NotSetUp,
             Gives::Unavailable(why) => Setup::Unavailable((*why).to_owned()),
             Gives::Fake(fake) => Setup::Ready(Box::new(fake.clone()), fake_by()),
         }
+    }
+
+    /// No session kept a choice: each test records its packs itself.
+    fn chosen(&self, _session: SessionId) -> Result<Option<SessionChoice>, String> {
+        Ok(None)
     }
 
     fn packs(&self) -> Result<Vec<Pack>, String> {

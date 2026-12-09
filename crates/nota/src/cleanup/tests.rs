@@ -3,11 +3,13 @@ use std::sync::atomic::Ordering;
 
 use nota_core::{SampleRange, WallTime};
 use nota_store::{
-    Decided, FinalText, FinalWord, HeardBy, JobId, NewSession, Outcome, Refusal, Reviewed, Verdict,
+    Decided, FinalText, FinalWord, HeardBy, JobId, NewSession, Outcome, RecordedPack, Refusal,
+    Reviewed, Verdict,
 };
 
 use super::fake::{self, Fake, FakeSources, Gives, Trouble};
 use super::*;
+use crate::choice::ChosenPack;
 use crate::pack::{GlossaryAbout, glossary};
 
 /// A fresh directory under the system temp dir, removed when dropped.
@@ -34,6 +36,15 @@ impl Drop for TestDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+/// Whether a fixture's session has its pack recorded in the library.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Packs {
+    /// Recorded, as a session's packs were before Setup chose them.
+    Recorded,
+    /// Not yet: its kept choice names it.
+    Unrecorded,
 }
 
 const SESSION: SessionId = SessionId::new(1);
@@ -66,6 +77,23 @@ impl Fixture {
         terms: &[&str],
         log_prob: &dyn Fn(&str) -> Option<LogProb>,
     ) -> Self {
+        Self::built(name, chunks, terms, log_prob, Packs::Recorded)
+    }
+
+    /// The fixture, with the session's pack left for its kept choice to
+    /// record: the library knows no packs for it yet.
+    fn unrecorded(name: &str, chunks: &[&str], terms: &[&str]) -> Self {
+        Self::built(name, chunks, terms, &|_| None, Packs::Unrecorded)
+    }
+
+    /// The fixture, its pack recorded or not as `packs` says.
+    fn built(
+        name: &str,
+        chunks: &[&str],
+        terms: &[&str],
+        log_prob: &dyn Fn(&str) -> Option<LogProb>,
+        packs: Packs,
+    ) -> Self {
         let dir = TestDir::new(name);
         let db = Writer::new(&dir.0.join("library.db"));
         let pack = glossary(
@@ -80,7 +108,9 @@ impl Fixture {
         .unwrap();
         db.with(|db| {
             db.create_session(&NewSession::bare(SESSION))?;
-            db.record_session_packs(SESSION, &[pack.pack_ref()])?;
+            if packs == Packs::Recorded {
+                db.record_session_packs(SESSION, &[pack.pack_ref()])?;
+            }
             db.finish_recording(SESSION, None)?;
             for (i, text) in (0_u64..).zip(chunks) {
                 let line = final_text_heard(i * CHUNK, text, log_prob);
@@ -2112,14 +2142,18 @@ fn another_decider_counts_failures_from_nothing() {
 struct Renamed(FakeSources);
 
 impl Sources for Renamed {
-    fn decider(&self) -> Setup {
-        match self.0.decider() {
+    fn decider(&self, chosen: ChosenDecider) -> Setup {
+        match self.0.decider(chosen) {
             Setup::Ready(decider, mut by) => {
                 by.model = "another.gguf".to_owned();
                 Setup::Ready(decider, by)
             }
             other => other,
         }
+    }
+
+    fn chosen(&self, session: SessionId) -> Result<Option<SessionChoice>, String> {
+        self.0.chosen(session)
     }
 
     fn packs(&self) -> Result<Vec<Pack>, String> {
@@ -2171,4 +2205,158 @@ fn terms_that_cant_be_hotwords_are_refused() {
     );
     assert_eq!(found.refused, ["TMP/SMX", "one too many"]);
     assert_eq!(found.terms(), MAX_HOTWORDS + 2);
+}
+
+/// Sources that kept `choice` for the session, and note each decider
+/// asked for.
+struct Chose {
+    /// Everything else.
+    inner: FakeSources,
+    /// What the session kept, or why it can't be read.
+    choice: Result<Option<SessionChoice>, String>,
+    /// The deciders asked for, in order.
+    asked: Arc<std::sync::Mutex<Vec<ChosenDecider>>>,
+}
+
+impl Sources for Chose {
+    fn decider(&self, chosen: ChosenDecider) -> Setup {
+        self.asked.lock().unwrap().push(chosen);
+        self.inner.decider(chosen)
+    }
+
+    fn chosen(&self, _session: SessionId) -> Result<Option<SessionChoice>, String> {
+        self.choice.clone()
+    }
+
+    fn packs(&self) -> Result<Vec<Pack>, String> {
+        self.inner.packs()
+    }
+
+    fn precheck(&self) -> Precheck {
+        self.inner.precheck()
+    }
+}
+
+/// Clean-up over `fixture` with `fake` as every decider, the session
+/// having kept `choice`; and the deciders it asks for.
+fn chose(
+    fixture: &Fixture,
+    fake: Fake,
+    choice: Result<Option<SessionChoice>, String>,
+) -> (CleanUp, Arc<std::sync::Mutex<Vec<ChosenDecider>>>) {
+    let asked = Arc::default();
+    let sources = Chose {
+        inner: FakeSources {
+            gives: Gives::Fake(fake),
+            packs: vec![fixture.pack.clone()],
+            precheck: Precheck::Off,
+        },
+        choice,
+        asked: Arc::clone(&asked),
+    };
+    (
+        CleanUp::new(Box::new(sources), SampleRate::SPEECH, Loading::default()),
+        asked,
+    )
+}
+
+/// Acceptance (#163): a session's run asks the decider its kept choice
+/// names, and the library records the pack it chose, with its version,
+/// before the terms are read, so the pack's term is fixed.
+#[test]
+fn a_run_asks_the_chosen_decider_and_records_the_chosen_pack() {
+    let fixture = Fixture::unrecorded("chosen", &[AMLODIPINE], &["amlodipine"]);
+    let choice = SessionChoice {
+        packs: vec![ChosenPack::of(&fixture.pack)],
+        decider: ChosenDecider::Claude,
+    };
+    let fake = Fake::saying_yes([("amylo diping", "amlodipine")]);
+    let (mut clean_up, asked) = chose(&fixture, fake, Ok(Some(choice)));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    assert_eq!(*asked.lock().unwrap(), [ChosenDecider::Claude]);
+    let recorded = fixture.db.with(|db| db.session_packs(SESSION)).unwrap();
+    assert_eq!(
+        recorded,
+        [RecordedPack {
+            name: "terms".to_owned(),
+            version: "1".to_owned(),
+            digest: Some(fixture.pack.pack_ref().digest()),
+        }]
+    );
+    // Without the pack recorded there'd be no term to offer.
+    assert_eq!(fixture.shown(), ["start amlodipine daily"]);
+    // A second run finds them recorded and goes on.
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+}
+
+/// The hotword list, read before clean-up runs, records the chosen packs
+/// too: the hotword pass boosts the session's terms first.
+#[test]
+fn the_hotword_list_records_the_chosen_pack() {
+    let fixture = Fixture::unrecorded("hotword-chosen", &[AMLODIPINE], &["amlodipine"]);
+    let choice = SessionChoice {
+        packs: vec![ChosenPack::of(&fixture.pack)],
+        decider: ChosenDecider::Local,
+    };
+    let (clean_up, _) = chose(&fixture, Fake::saying_yes([]), Ok(Some(choice)));
+    let hotwords = clean_up.hotwords(&fixture.db, SESSION).unwrap();
+    let terms: Vec<&str> = hotwords.list.iter().map(Hotword::as_str).collect();
+    assert_eq!(terms, ["amlodipine"]);
+}
+
+/// A session that kept no choice asks the local decider and records no
+/// packs, as every session did before Setup chose them.
+#[test]
+fn a_session_with_no_kept_choice_asks_the_local_decider() {
+    let fixture = Fixture::unrecorded("unchosen", &[AMLODIPINE], &["amlodipine"]);
+    let fake = Fake::saying_yes([("amylo diping", "amlodipine")]);
+    let (mut clean_up, asked) = chose(&fixture, fake, Ok(None));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    assert_eq!(*asked.lock().unwrap(), [ChosenDecider::Local]);
+    assert_eq!(fixture.db.with(|db| db.session_packs(SESSION)).unwrap(), []);
+    assert_eq!(fixture.shown(), [AMLODIPINE]);
+}
+
+/// A chosen pack that's no longer installed fails the run with its name
+/// and version, rather than fix the session with no terms.
+#[test]
+fn a_chosen_pack_that_isnt_installed_fails_the_run() {
+    let fixture = Fixture::unrecorded("gone", &[AMLODIPINE], &["amlodipine"]);
+    let other = glossary(
+        "bisoprolol",
+        &GlossaryAbout {
+            name: "cardiology".to_owned(),
+            version: "2".to_owned(),
+            language: "en".to_owned(),
+            author: "a tester".to_owned(),
+        },
+    )
+    .unwrap();
+    let choice = SessionChoice {
+        packs: vec![ChosenPack::of(&other)],
+        decider: ChosenDecider::Local,
+    };
+    let (mut clean_up, _) = chose(&fixture, Fake::saying_yes([]), Ok(Some(choice)));
+    assert_eq!(
+        run(&mut clean_up, &fixture),
+        JobEnd::Failed("the session's pack cardiology 2 isn't installed".to_owned())
+    );
+    assert_eq!(fixture.db.with(|db| db.session_packs(SESSION)).unwrap(), []);
+}
+
+/// A kept choice that can't be read fails the run with the reason, and
+/// the queue's look doesn't hold the job waiting for a decider meanwhile.
+#[test]
+fn a_choice_that_cant_be_read_fails_the_run() {
+    let fixture = Fixture::unrecorded("unreadable", &[AMLODIPINE], &["amlodipine"]);
+    let (mut clean_up, _) = chose(
+        &fixture,
+        Fake::saying_yes([]),
+        Err("choice.txt can't be read".to_owned()),
+    );
+    assert_eq!(clean_up.lacks(&fixture.db, SESSION), None);
+    assert_eq!(
+        run(&mut clean_up, &fixture),
+        JobEnd::Failed("choice.txt can't be read".to_owned())
+    );
 }

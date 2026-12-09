@@ -144,6 +144,7 @@ use summary::show;
 pub(crate) use summary::tests::cleanup_report;
 pub(crate) use summary::{Outcome, held_notes, kept_temp_notes};
 
+use crate::choice::SessionChoice;
 use crate::final_pass::Engine;
 use crate::hotword_pass::HotwordEngine;
 use crate::inhibit::Logind;
@@ -181,6 +182,10 @@ pub(crate) struct RecordArgs {
     /// Run the final pass with nota's stand-in engine, `nota engine fake`
     /// (`--fake-engine yes`, tests only).
     pub(crate) fake_engine: bool,
+    /// The packs and decider Setup chose, kept in the session's directory
+    /// once its streams have started; `None` keeps none, and the session
+    /// uses no packs and the local decider.
+    pub(crate) choice: Option<SessionChoice>,
 }
 
 /// The engine the final pass and the hotword pass run: the stand-in if
@@ -453,6 +458,7 @@ mod tests {
                 tone: false,
                 latency_log: None,
                 fake_engine: false,
+                choice: None,
             };
             let err = record(&args).unwrap_err();
             assert!(err.to_string().contains("start command"), "{err}");

@@ -6,9 +6,11 @@
 //!   with their status, `r` to set up a recording and `R` to record with the
 //!   last settings. [`run_home`]
 //!   runs it until it asks for something ([`Action`]).
-//! - [`Setup`] (the `SetupM2` mockup): the title, what to listen to with a
-//!   live level meter for each source, the engines, and the space left.
-//!   [`run_setup`] runs it until it asks for something ([`SetupAction`]).
+//! - [`Setup`] (the `SetupM3` mockup): the title, the subject (a term pack
+//!   or none), what to listen to with a live level meter for each source,
+//!   the engines with their own screen (`SetupEnginesM3`, [`Engines`]), and
+//!   the space left. [`run_setup`] runs it until it asks for something
+//!   ([`SetupAction`]).
 //! - [`Recording`] (the `Main` mockup): the frame with `● REC` and the
 //!   elapsed time, the timeline band (marks and notes above a level
 //!   waveform of the whole session), the live transcript, and the keys `m`
@@ -70,5 +72,8 @@ pub use run::{
     Ended, Event, InputThread, RunError, run, run_home, run_processing, run_review, run_setup,
 };
 pub use screen::{Recording, Unfinished};
-pub use setup::{Choice, Device, Devices, Listen, Setup, SetupAction, Source};
+pub use setup::{
+    Choice, Device, Devices, EngineOption, EngineStatus, Engines, Listen, Setup, SetupAction,
+    Source, Subject,
+};
 pub use theme::{Theme, ThemeError};
