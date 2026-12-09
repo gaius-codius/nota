@@ -1006,13 +1006,14 @@ impl Store {
     /// # Errors
     ///
     /// [`StoreError::NoSession`] if the session isn't in the library,
-    /// [`StoreError::NoRevision`] if there's a change and the session has
-    /// no revision yet, [`StoreError::NoWords`] if the change names words
-    /// its chunk doesn't have, [`StoreError::NoProposal`] if a review names
-    /// a proposal that isn't the session's, [`StoreError::NoText`] if a
-    /// pair's span or term has no letters or digits, and
-    /// [`StoreError::Sqlite`] for any SQLite failure. Nothing is written
-    /// then.
+    /// [`StoreError::CleanUpRunning`] if its clean-up is running or trying
+    /// again, [`StoreError::NoRevision`] if there's a change and the
+    /// session has no revision yet, [`StoreError::NoWords`] if the change
+    /// names words its chunk doesn't have, [`StoreError::NoProposal`] if a
+    /// review names a proposal that isn't the session's,
+    /// [`StoreError::NoText`] if a pair's span or term has no letters or
+    /// digits, and [`StoreError::Sqlite`] for any SQLite failure. Nothing
+    /// is written then.
     pub fn correct(
         &mut self,
         session: SessionId,
@@ -1028,6 +1029,12 @@ impl Store {
         // it.
         if !crate::segments::session_exists(&tx, key)? {
             return Err(StoreError::NoSession(session));
+        }
+        // Read here, not trusted from the caller's earlier read: a runner
+        // could take the clean-up since, and it read the proposals before
+        // this correction, so its fixes would be written over it.
+        if crate::jobs::clean_up_running(&tx, key)? {
+            return Err(StoreError::CleanUpRunning(session));
         }
         let revision = match &correction.change {
             Some(change) => {

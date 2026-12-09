@@ -293,6 +293,19 @@ pub(crate) fn queue(conn: &Connection, key: i64, waits: Option<Wait>) -> Result<
     Ok(())
 }
 
+/// Whether session `key`'s clean-up runs now, inside the caller's
+/// transaction: [`JobState::Running`] or [`JobState::Retrying`], which
+/// are both stored as `running`.
+pub(crate) fn clean_up_running(conn: &Connection, key: i64) -> Result<bool, StoreError> {
+    let running = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM job \
+         WHERE session_id = ?1 AND kind = ?2 AND state = 'running')",
+        params![key, JobKind::CleanUp.as_str()],
+        |row| row.get(0),
+    )?;
+    Ok(running)
+}
+
 /// If job `id` is a hotword pass, sends its session's clean-up back to
 /// waiting if it's done, its progress back to nothing: it went on without
 /// the pass, and runs again to add its candidates. A clean-up not yet done reads the pass's text when

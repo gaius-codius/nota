@@ -465,6 +465,56 @@ fn the_endpoint_is_marked_unless_it_is_on_this_machine() {
     );
 }
 
+/// `R` asks the decider Home showed, not one another nota kept since:
+/// a re-read choice of Claude, with Home showing the local decider, keeps
+/// its subject and asks the local decider.
+#[test]
+fn r_asks_the_decider_home_showed() {
+    let pharmacy = crate::pack::glossary(
+        "amlodipine",
+        &crate::pack::GlossaryAbout {
+            name: "pharmacy".to_owned(),
+            version: "1".to_owned(),
+            language: "en".to_owned(),
+            author: "a tester".to_owned(),
+        },
+    )
+    .unwrap();
+    let packs = vec![crate::choice::ChosenPack::of(&pharmacy)];
+    let reread = SessionChoice {
+        packs: packs.clone(),
+        decider: Decider::Claude,
+        endpoint: None,
+    };
+    assert_eq!(
+        repeat_choice(reread, Decider::Local),
+        SessionChoice {
+            packs,
+            decider: Decider::Local,
+            endpoint: None,
+        }
+    );
+}
+
+/// A re-read choice of the endpoint, with Home showing Claude, asks Claude
+/// and keeps no endpoint address, which only the endpoint uses.
+#[test]
+fn r_drops_the_endpoint_home_did_not_show() {
+    let reread = SessionChoice {
+        packs: Vec::new(),
+        decider: Decider::Endpoint,
+        endpoint: Some("http://h:80".to_owned()),
+    };
+    assert_eq!(
+        repeat_choice(reread, Decider::Claude),
+        SessionChoice {
+            packs: Vec::new(),
+            decider: Decider::Claude,
+            endpoint: None,
+        }
+    );
+}
+
 #[test]
 fn dates_read_today_then_day_and_month_then_month_and_year() {
     let dates = dates();

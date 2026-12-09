@@ -64,8 +64,14 @@ impl std::error::Error for Unsaved {
 }
 
 impl From<StoreError> for Unsaved {
+    /// `e`, with a clean-up the library found running when it came to
+    /// write said as Review's own check says it, so the user sees one
+    /// message for both.
     fn from(e: StoreError) -> Self {
-        Self::Store(e)
+        match e {
+            StoreError::CleanUpRunning(_) => Self::CleanUpRunning,
+            e => Self::Store(e),
+        }
     }
 }
 

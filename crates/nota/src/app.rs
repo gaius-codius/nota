@@ -117,7 +117,8 @@ fn run_app(args: &RecordArgs, said: &mut Vec<String>) -> Result<(), BoxError> {
         Arc::new(SystemClock::start().map_err(|_| "the system clock can't be read")?);
     let theme = Theme::load();
     let shown = endpoint_now();
-    let engines = engines(args, setup::last_decider(&args.data, None), shown.as_ref());
+    let drawn = setup::last_decider(&args.data, None);
+    let engines = engines(args, drawn, shown.as_ref());
     let processing_engine = processing_engine(args);
     // Set while this nota records: no job runs then.
     let here = Arc::new(AtomicBool::new(false));
@@ -154,8 +155,26 @@ fn run_app(args: &RecordArgs, said: &mut Vec<String>) -> Result<(), BoxError> {
         notice: None,
         chosen: None,
         shown,
+        drawn,
     }
     .run(args, said, &jobs)
+}
+
+/// What `R` keeps in the session: the subject read again as `reread`
+/// has it, with the decider Home showed (`drawn`) in place of the one
+/// read. Another nota on the library can change the kept choice after
+/// Home drew it, and `R` mustn't send a recording's clean-up to a decider
+/// Home never named, a ☁ one least of all. A re-read endpoint address is
+/// dropped when Home drew another decider.
+fn repeat_choice(reread: SessionChoice, drawn: Decider) -> SessionChoice {
+    // An endpoint's address is set from what Home showed, by
+    // `engines::keep_shown`, after this.
+    let endpoint = reread.endpoint.filter(|_| drawn == Decider::Endpoint);
+    SessionChoice {
+        decider: drawn,
+        endpoint,
+        ..reread
+    }
 }
 
 /// The final pass engine, kept as a state until the page draws its label.
@@ -193,6 +212,9 @@ struct Pages<'a> {
     /// The endpoint as Home last showed it: what `R` keeps if it repeats
     /// a choice of the endpoint.
     shown: Option<engines::Shown>,
+    /// The decider Home last drew, which `R` asks even if another nota on
+    /// the library has kept another choice since.
+    drawn: Decider,
 }
 
 impl Pages<'_> {
@@ -255,20 +277,24 @@ impl Pages<'_> {
     /// Names on Home's border the decider `R` would ask, as Setup last
     /// left it.
     fn show_decider(&mut self, args: &RecordArgs) {
-        let decider = setup::last_decider(&args.data, self.chosen.as_ref());
+        self.drawn = setup::last_decider(&args.data, self.chosen.as_ref());
         self.shown = endpoint_now();
         self.home
-            .set_engines(&engines(args, decider, self.shown.as_ref()));
+            .set_engines(&engines(args, self.drawn, self.shown.as_ref()));
     }
 
     /// What `R` records with: the last settings, or a first recording's
-    /// default sources; and the last subject and decider, as far as the
-    /// installed packs still have it, with a note in `said` if not.
+    /// default sources; the last subject, as far as the installed packs
+    /// still have it, with a note in `said` if not; and the decider Home
+    /// drew.
     fn last_setup(&self, args: &RecordArgs, said: &mut Vec<String>) -> (Setup, SessionChoice) {
         let setup = setup::last_setup_for(self.listing.library, &args.data, self.chosen.as_ref());
         let packs = installed_packs(args, &self.listing.clock, said);
         let (choice, note) = setup::last_session_choice(&args.data, self.chosen.as_ref(), &packs);
         said.extend(note.map(|note| format!("nota: {note}")));
+        // The decider Home named, not the one kept now: another nota on
+        // the library may have kept a ☁ one since Home drew.
+        let choice = repeat_choice(choice, self.drawn);
         // The endpoint Home showed, not the settings now: what `R` was
         // marked with is what the recording keeps.
         let (choice, fell) = engines::keep_shown(choice, self.shown.as_ref());

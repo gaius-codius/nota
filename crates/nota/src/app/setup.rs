@@ -307,10 +307,11 @@ pub(super) fn last_decider(data: &std::path::Path, chosen: Option<&Remembered>) 
         .map_or_else(|| default_decider(data), |kept| kept.decider)
 }
 
-/// What `R` keeps in the session: the last subject and decider (`chosen`,
-/// if Setup chose in this run, else what it kept), or no pack and the
-/// default decider if none was kept. A pack that's no longer among
-/// `installed` gives way to none, and the note says so.
+/// The last subject and decider (`chosen`, if Setup chose in this run,
+/// else what it kept), or no pack and the default decider if none was
+/// kept: what `R` keeps in the session, with the decider Home drew in
+/// place of this one. A pack that's no longer among `installed` gives way
+/// to none, and the note says so.
 pub(super) fn last_session_choice(
     data: &std::path::Path,
     chosen: Option<&Remembered>,
