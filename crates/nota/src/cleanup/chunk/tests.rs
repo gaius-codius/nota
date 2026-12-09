@@ -130,6 +130,35 @@ fn a_placed_fix_changes_whole_words() {
     assert_eq!(settled[0].proposed.offered, span(1, 2));
 }
 
+/// A lookup window joins its words with one space, but the text it was
+/// found in may have punctuation between them: a yes on a term split
+/// by a comma is still found at its span and applied.
+#[test]
+fn a_yes_on_words_split_by_punctuation_is_applied() {
+    let c = chunk("start amylo, diping daily", &[]);
+    let start = c.text().find("amylo").unwrap();
+    let bytes = start..start + "amylo, diping".len();
+    let offers = [Offer {
+        window: "amylo diping".to_owned(),
+        words: c.words(&bytes).unwrap(),
+        span: bytes,
+        term: "amlodipine".to_owned(),
+        replacement: "amlodipine".to_owned(),
+        inside: "amlodipine".to_owned(),
+        found: Found::Alias,
+        origin: Origin::Learned,
+    }];
+    let settled = settle(
+        &c,
+        &offers,
+        &offers,
+        &Answers::Given(vec![yes()]),
+        &Before::NONE,
+        &context(),
+    );
+    assert_eq!(summary(&settled), [(span(1, 2), "amlodipine", "applied")]);
+}
+
 /// Two fixes the gate places in one word become one change, which both
 /// proposals name.
 #[test]

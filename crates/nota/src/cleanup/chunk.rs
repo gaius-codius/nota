@@ -458,7 +458,14 @@ fn gate_yeses(
     let proposals: Vec<Proposal> = yes
         .iter()
         .map(|&i| Proposal {
-            heard: asked[i].window.clone(),
+            // The chunk's own text at the span, which the gate matches
+            // character by character: a lookup window joins its words
+            // with one space, so "amylo, diping" is offered as "amylo
+            // diping" and would never be found at its span.
+            heard: chunk
+                .text()
+                .get(asked[i].span.clone())
+                .map_or_else(|| asked[i].window.clone(), str::to_owned),
             replacement: asked[i].replacement.clone(),
             // Where it was offered: a yes on one occurrence of words that
             // occur twice never changes the other. For the hotword diff,
