@@ -3,7 +3,9 @@
 `fuzz/` is a separate Cargo workspace (it is excluded from the root one), so
 `cargo nextest` doesn't run it. It is for occasional long runs with AFL++
 through `cargo-afl`. CI builds the targets with `cargo afl build --locked`,
-so they keep compiling, and runs clippy on them, but doesn't fuzz. Its
+so they keep compiling, and runs clippy on them, but doesn't fuzz on a PR.
+The weekly fuzz workflow (`.github/workflows/fuzz.yml`) gives every target
+five minutes of fuzzing on the seeds `make_seeds` writes. Its
 `Cargo.toml` copies the root workspace's lint table, which a separate
 workspace can't inherit; keep the two the same. The pre-push hook runs the
 same clippy. CI sets
@@ -49,7 +51,7 @@ A violated assertion panics, which AFL saves as a crash.
 ```sh
 cargo install cargo-afl
 cd fuzz
-cargo run --bin make_seeds        # writes seed journals to in/, frames to in-protocol/
+cargo run --bin make_seeds        # journals to in/, frames to in-protocol/, replies to in-reply/
 cargo afl build --release
 AFL_SKIP_CPUFREQ=1 AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 \
   cargo afl fuzz -i in -o out target/release/journal_reader
@@ -64,8 +66,11 @@ The first `cargo afl build` builds the AFL++ runtime if it is missing
 
 ## When it finds a crash
 
-Turn the crashing input into a unit test in `crates/nota-recorder/src/journal/`
-that passes the bytes to `read_journal`, then fix the reader. Seeds are
+Turn the crashing input into a unit test beside the code it reached, then
+fix that code: for `journal_reader`, in `crates/nota-recorder/src/journal/`,
+passing the bytes to `read_journal`; for `engine_protocol`, in
+`crates/nota-core/src/protocol/`; for `llm_reply`, in
+`crates/nota-llm/src/reply/` or `crates/nota-llm/src/http/`. Seeds are
 synthetic. Never commit an input that contains recorded audio; write the
 minimal bytes into the test by hand instead.
 
@@ -114,25 +119,35 @@ The property tests in
 
 ## llm_reply
 
-Reads arbitrary bytes as llama-server's HTTP response
-(`nota_llm::http::read_response`), then its body, and the bytes alone, as
-the reply to a question about one to five candidates
-(`nota_llm::reply::parse`), and asserts on what they accept:
+Reads arbitrary bytes three ways: as llama-server's HTTP response
+(`nota_llm::http::read_response`), then its body, as a reply to a question
+about one to five candidates (`nota_llm::reply::parse`); the bytes alone as
+such a reply; and the bytes as text, trimmed, as a CLI's bare answer
+(`nota_llm::reply::parse_answer`, which reads what `codex exec` prints). It
+asserts on what they accept:
 
 - a response's status is from 100 to 599, and its body is within
   `MAX_REPLY_LEN`
-- a reply gives exactly one decision per candidate
-- every probability of a yes is from 0 to 1
+- a reply or an answer gives exactly one decision per candidate
+- every probability of a yes is from 0 to 1, and a bare answer gives none
 
-Seeds are any responses: a short one with a reply in it, and the real
-reply in nota-llm's tests, whose token probabilities lead the fuzzer into
-the code that reads them:
+Claude's JSON result is read by a reader private to nota-llm, so this
+target doesn't reach it; `crates/nota-llm/src/cli/props.rs` covers it.
+
+`make_seeds` writes four seeds into `in-reply/`, afresh on every run, each
+read back first by the reader its decider uses and required to give the
+answers written in it, so a seed the target would refuse fails there:
+
+- `llama`, the real reply in nota-llm's tests
+  (`crates/nota-llm/src/reply/llama_reply.json`, about invented candidates),
+  in a response that gives its length; its token probabilities lead the
+  fuzzer into the code that reads them
+- `endpoint`, an OpenAI-compatible endpoint's reply, in a chunked response
+- `codex`, a CLI's bare answer
+- `claude`, Claude's JSON result around its structured answer
 
 ```sh
-mkdir -p in-reply
-printf 'HTTP/1.1 200 OK\r\nContent-Length: 106\r\n\r\n{"choices":[{"finish_reason":"stop","message":{"content":"{\\"decisions\\":[{\\"id\\":1,\\"apply\\":true}]}"}}]}' > in-reply/one
-real=../crates/nota-llm/src/reply/llama_reply.json
-{ printf 'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' "$(wc -c < "$real")"; cat "$real"; } > in-reply/real
+cargo run --bin make_seeds
 cargo afl build --release
 AFL_SKIP_CPUFREQ=1 AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 \
   cargo afl fuzz -i in-reply -o out-reply target/release/llm_reply

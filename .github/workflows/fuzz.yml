@@ -1,8 +1,9 @@
 # A short AFL++ run of each fuzz target, weekly. Per-PR CI only builds the
 # targets (ci.yml); this gives them a few minutes of real fuzzing so a
-# regression in the reader or the protocol parser turns up without anyone
-# running them by hand. Not a required check. A crash fails the run and is
-# uploaded as an artifact; see fuzz/README.md for turning it into a test.
+# regression in the journal reader, the protocol parser or the decider's
+# reply readers turns up without anyone running them by hand. Not a
+# required check. A crash fails the run and is uploaded as an artifact; see
+# fuzz/README.md for turning it into a test.
 name: Fuzz
 
 on:
@@ -30,7 +31,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [journal_reader, engine_protocol]
+        target: [journal_reader, engine_protocol, llm_reply]
     env:
       # Seconds of fuzzing per target.
       FUZZ_SECONDS: "300"
@@ -47,9 +48,10 @@ jobs:
       - run: cargo install cargo-afl --version 0.18.2 --locked --force
       - name: Build the targets and their seeds
         working-directory: fuzz
-        # make_seeds writes both targets' seeds: the journals in in/, and the
+        # make_seeds writes every target's seeds: the journals in in/, the
         # engine-protocol frames in in-protocol/, through the protocol's own
-        # encoder, so they keep up with its version.
+        # encoder, so they keep up with its version, and the decider's
+        # replies in in-reply/, each read back by the decider's reader.
         run: |
           cargo run --locked --bin make_seeds
           cargo afl build --locked --release
@@ -60,9 +62,15 @@ jobs:
           AFL_SKIP_CPUFREQ: "1"
           AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES: "1"
           AFL_NO_UI: "1"
+        # Each target fuzzes its own seeds; a target missing here fails
+        # instead of fuzzing another's.
         run: |
-          seeds=in
-          if [ "$TARGET" = engine_protocol ]; then seeds=in-protocol; fi
+          case "$TARGET" in
+            journal_reader) seeds=in ;;
+            engine_protocol) seeds=in-protocol ;;
+            llm_reply) seeds=in-reply ;;
+            *) echo "No seeds for $TARGET" >&2; exit 1 ;;
+          esac
           cargo afl fuzz -V "$FUZZ_SECONDS" -i "$seeds" -o "out-$TARGET" "target/release/$TARGET"
       - name: Fail on crashes
         working-directory: fuzz

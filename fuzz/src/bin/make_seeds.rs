@@ -1,25 +1,31 @@
 //! Writes the synthetic seeds for the fuzz targets: journals for
-//! `journal_reader` into `fuzz/in/`, and engine-protocol frames for
-//! `engine_protocol` into `fuzz/in-protocol/`. Run from the `fuzz/`
-//! directory. Existing seed journals are left alone; the protocol seeds are
+//! `journal_reader` into `fuzz/in/`, engine-protocol frames for
+//! `engine_protocol` into `fuzz/in-protocol/`, and decider replies for
+//! `llm_reply` into `fuzz/in-reply/`. Run from the `fuzz/` directory.
+//! Existing seed journals are left alone; the protocol and reply seeds are
 //! written afresh each run, so they always carry the current protocol
-//! version.
+//! version and the readers' current shapes.
 //!
 //! The writer names each journal after its id, so each seed is written in
 //! `seeds.tmp/`, then copied into `in/` under the seed's name. The protocol
-//! seeds are encoded with `nota_core::protocol::encode`. All file
+//! seeds are encoded with `nota_core::protocol::encode`. Each protocol and
+//! reply seed is read back by the reader its target fuzzes before it is
+//! written, so a seed the target would refuse fails here. All file
 //! operations go through the recorder's filesystem layer.
 
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use nota_core::decide::{Answer, Decision};
 use nota_core::messages::{FromEngine, HeardWord, Hotword, ProtocolVersion, ToEngine, Transcript};
 use nota_core::protocol::{Frame, FrameReader, WireMessage, encode};
 use nota_core::{
     Clock, Drift, EpochAnchor, EpochId, LogProb, SampleIndex, SampleRange, SampleRate, SessionTime,
     SystemClock, TrackId,
 };
+use nota_llm::http::read_response;
+use nota_llm::reply::{parse, parse_answer};
 use nota_recorder::fs::{Fs, FsFile, StdFile, StdFs};
 use nota_recorder::journal::format::{HEADER_LEN, MAX_FRAME_SAMPLES};
 use nota_recorder::journal::{JournalHeader, JournalId, JournalWriter};
@@ -82,6 +88,7 @@ fn main() -> Result<()> {
     // The protocol seeds first: they don't depend on in/, so a stale
     // journal seed there can't stop them being written.
     protocol_seeds(&here.join("in-protocol"))?;
+    reply_seeds(&here.join("in-reply"))?;
     let (dir, scratch) = (&here.join("in"), &here.join("seeds.tmp"));
     ensure_dir(dir)?;
     ensure_dir(scratch)?;
@@ -200,15 +207,136 @@ fn frame_seed<M: WireMessage + PartialEq>(dir: &Path, name: &str, frame: &Frame<
     if read.as_ref() != Some(frame) || !input.is_empty() {
         return Err(format!("the {name} seed doesn't read back as its frame").into());
     }
+    replace_seed(dir, name, &bytes)
+}
+
+/// Writes `bytes` to `name` in `dir`, in place of anything there.
+fn replace_seed(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
     let target = dir.join(name);
     match StdFs.remove(&target) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
         _ => {}
     }
     let mut out = StdFs.create(&target)?;
-    out.write_all(&bytes)?;
+    out.write_all(bytes)?;
     out.sync()?;
     StdFs.sync_dir(dir)?;
+    Ok(())
+}
+
+/// The real reply llama-server gave to a question about two candidates,
+/// with its token probabilities: yes to the first, no to the second.
+const LLAMA_REPLY: &[u8] = include_bytes!("../../../crates/nota-llm/src/reply/llama_reply.json");
+
+/// An OpenAI-compatible endpoint's reply to a question about three
+/// candidates, in the shape such servers give: no to the first, yes to the
+/// others, and no token probabilities.
+const ENDPOINT_REPLY: &str = r#"{"id":"chatcmpl-seed","object":"chat.completion","created":1765324800,"model":"local-model","choices":[{"index":0,"message":{"role":"assistant","content":"{\"decisions\":[{\"id\":1,\"apply\":false},{\"id\":2,\"apply\":true},{\"id\":3,\"apply\":true}]}","refusal":null},"logprobs":null,"finish_reason":"stop"}],"usage":{"prompt_tokens":412,"completion_tokens":31,"total_tokens":443},"system_fingerprint":"fp_seed"}"#;
+
+/// A CLI's bare answer to a question about four candidates, as `codex
+/// exec` prints it, with its newline.
+const CODEX_ANSWER: &str = "{\"decisions\":[{\"id\":1,\"apply\":true},{\"id\":2,\"apply\":true},{\"id\":3,\"apply\":false},{\"id\":4,\"apply\":true}]}\n";
+
+/// The answer inside the Claude seed: yes to its one candidate.
+const CLAUDE_ANSWER: &str = r#"{"decisions":[{"id":1,"apply":true}]}"#;
+
+/// Writes the `llm_reply` seeds in `dir`, each a shape the decider reads:
+/// - `llama`, llama-server's real reply in an HTTP response with a length
+/// - `endpoint`, an OpenAI-compatible endpoint's reply, chunked
+/// - `codex`, a CLI's bare answer
+/// - `claude`, Claude's JSON result around its structured answer
+///
+/// Each is read back first as its decider reads it, and must give the
+/// answers written in it, so a seed the target would refuse fails here.
+fn reply_seeds(dir: &Path) -> Result<()> {
+    ensure_dir(dir)?;
+    let (yes, no) = (Answer::Yes, Answer::No);
+
+    let llama = with_length(LLAMA_REPLY);
+    expect_completion("llama", &llama, &[yes, no], true)?;
+    replace_seed(dir, "llama", &llama)?;
+
+    let endpoint = chunked(ENDPOINT_REPLY.as_bytes());
+    expect_completion("endpoint", &endpoint, &[no, yes, yes], false)?;
+    replace_seed(dir, "endpoint", &endpoint)?;
+
+    expect_answer("codex", CODEX_ANSWER, &[yes, yes, no, yes])?;
+    replace_seed(dir, "codex", CODEX_ANSWER.as_bytes())?;
+
+    // Nothing in the target reads Claude's wrapper (nota-llm keeps that
+    // reader to itself), so the answer inside it is the part checked.
+    expect_answer("claude", CLAUDE_ANSWER, &[yes])?;
+    let result = format!(
+        r#"{{"type":"result","subtype":"success","is_error":false,"duration_ms":2310,"num_turns":2,"result":"{}","session_id":"00000000-0000-4000-8000-000000000000","structured_output":{CLAUDE_ANSWER}}}"#,
+        CLAUDE_ANSWER.replace('"', "\\\""),
+    );
+    replace_seed(dir, "claude", result.as_bytes())
+}
+
+/// `body` in an HTTP 200 response that gives its length.
+fn with_length(body: &[u8]) -> Vec<u8> {
+    let mut bytes = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    bytes.extend_from_slice(body);
+    bytes
+}
+
+/// `body` in a chunked HTTP 200 response, in chunks of at most 128 bytes.
+fn chunked(body: &[u8]) -> Vec<u8> {
+    let mut bytes =
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+    for chunk in body.chunks(128) {
+        bytes.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        bytes.extend_from_slice(chunk);
+        bytes.extend_from_slice(b"\r\n");
+    }
+    bytes.extend_from_slice(b"0\r\n\r\n");
+    bytes
+}
+
+/// Fails unless `response`, the seed `name`, reads as an HTTP response
+/// whose body is a chat completion giving `want`, with a probability for
+/// every answer if `probabilities`, or for none.
+fn expect_completion(
+    name: &str,
+    response: &[u8],
+    want: &[Answer],
+    probabilities: bool,
+) -> Result<()> {
+    let read = read_response(&mut &response[..])
+        .map_err(|e| format!("the {name} seed isn't a response: {e}"))?;
+    let decisions = parse(&read.body, want.len())
+        .map_err(|e| format!("the {name} seed's reply isn't read: {e}"))?;
+    expect_decisions(name, &decisions, want, probabilities)
+}
+
+/// Fails unless `text`, the seed `name`, trimmed, reads as a CLI's bare
+/// answer giving `want`.
+fn expect_answer(name: &str, text: &str, want: &[Answer]) -> Result<()> {
+    let decisions = parse_answer(text.trim(), want.len())
+        .map_err(|e| format!("the {name} seed's answer isn't read: {e}"))?;
+    expect_decisions(name, &decisions, want, false)
+}
+
+/// Fails unless `decisions` give `want`, with a probability on each if
+/// `probabilities`, or on none.
+fn expect_decisions(
+    name: &str,
+    decisions: &[Decision],
+    want: &[Answer],
+    probabilities: bool,
+) -> Result<()> {
+    let answers: Vec<Answer> = decisions.iter().map(|d| d.answer).collect();
+    if answers != want {
+        return Err(format!("the {name} seed reads as {answers:?}, not {want:?}").into());
+    }
+    if !decisions.iter().all(|d| d.yes.is_some() == probabilities) {
+        return Err(format!("the {name} seed's probabilities aren't as written").into());
+    }
     Ok(())
 }
 
