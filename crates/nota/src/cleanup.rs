@@ -6,11 +6,13 @@
 //! candidate), **gate** (C2 checks every yes), and store every candidate
 //! as a proposal with its outcome ([`chunk`]). A chunk's proposals are
 //! committed together. Each chunk is gated between the chunks before and
-//! after it, with the fixes applied in them so far, this run's included
-//! ([`chunk`]). At the end, the yeses the gate refused are ranked as "to
+//! after it, with the changes in place in them so far, this run's included
+//! ([`chunk`]). The text the gate reads is the newest revision's, Review's
+//! changes included, with the fixes not yet written to one ([`in_place`]).
+//! At the end, the yeses the gate refused are ranked as "to
 //! check" cards up to the cap, leaving out those on words an applied fix
-//! changed or whose reading would read words twice with the applied fixes
-//! in place, a card shown before that the user hasn't reviewed is superseded
+//! changed or whose reading would read words twice in that text, a card
+//! shown before that the user hasn't reviewed is superseded
 //! for the same reasons, freeing its place, and the applied fixes become
 //! one new revision, together in one transaction ([`cards`]).
 //!
@@ -89,8 +91,8 @@ use nota_core::decide::{Candidate, DecideError, Decider, Question, QuestionError
 use nota_core::messages::{Hotword, MAX_HOTWORDS};
 use nota_core::{LogProb, SampleIndex, SampleRate, SessionId, TrackId};
 use nota_store::{
-    ChunkKey, DecidedBy, FinalLine, Job, JobEnd, JobKind, JobState, NewProposal, Origin, Outcome,
-    Pack, Proposal, RevisionNumber, SessionTerms, StoreError, Wait, WordSpan, Writer,
+    Change, ChunkKey, DecidedBy, FinalLine, Job, JobEnd, JobKind, JobState, NewProposal, Origin,
+    Outcome, Pack, Proposal, SessionTerms, StoreError, Wait, WordSpan, Writer,
 };
 
 use crate::choice::SessionChoice;
@@ -544,7 +546,9 @@ impl Screen {
 
 /// What a run reads before it starts.
 pub(crate) struct Read {
-    /// Revision 0, in session order.
+    /// The newest revision, in session order: revision 0's words, which
+    /// the lookup and the gate read, with the changes the text shows now,
+    /// Review's among them (#360).
     pub(crate) lines: Vec<FinalLine>,
     /// The session's vocabulary.
     pub(crate) terms: SessionTerms,
@@ -554,19 +558,19 @@ pub(crate) struct Read {
     pub(crate) boosted: BTreeMap<ChunkKey, String>,
 }
 
-/// Reads `session`'s final text, vocabulary (from `installed` packs) and
-/// proposals, and if `boosted` the hotword pass's texts. A session with no
-/// final text has no lines.
+/// Reads `session`'s text as its newest revision shows it, vocabulary
+/// (from `installed` packs) and proposals, and if `boosted` the hotword
+/// pass's texts. A session with no final text has no revision, and no
+/// lines.
 pub(crate) fn read(
     db: &nota_store::Store,
     session: SessionId,
     installed: &[Pack],
     boosted: bool,
 ) -> Result<Read, StoreError> {
-    let lines = match db.revision(session, RevisionNumber::FINAL) {
-        Ok(lines) => lines,
-        Err(StoreError::NoRevision(..)) => Vec::new(),
-        Err(e) => return Err(e),
+    let lines = match db.revisions(session)?.last() {
+        Some(&newest) => db.revision(session, newest)?,
+        None => Vec::new(),
     };
     let texts = if boosted {
         db.hotword_texts(session)?
@@ -790,21 +794,21 @@ struct Held {
 }
 
 impl Held {
-    /// What `proposals` hold. Every applied fix counts as in place, written
-    /// to a revision yet or not (a run stopped before placing): the next
-    /// run's end writes it.
-    fn new(proposals: &[Proposal]) -> Self {
-        let mut held = Self::default();
+    /// What `proposals` hold, with the changes `in_place` (see
+    /// [`in_place`]) as the ones applied. Every reviewed proposal and
+    /// every applied fix holds its words, whatever the text shows on them
+    /// now.
+    fn new(proposals: &[Proposal], in_place: &[Change]) -> Self {
+        let mut held = Self {
+            applied: Applied::new(in_place),
+            ..Self::default()
+        };
         for p in proposals {
             let at = &p.proposed;
             held.proposed
                 .insert((at.chunk, at.offered, at.heard.clone(), at.term.clone()));
-            let applied = matches!(p.outcome, Outcome::Applied(_));
-            if p.reviewed() || applied {
+            if p.reviewed() || matches!(p.outcome, Outcome::Applied(_)) {
                 held.blocked.entry(at.chunk).or_default().push(at.words);
-            }
-            if applied {
-                held.applied.add(at.chunk, at.words, &at.replacement);
             }
         }
         held
@@ -851,6 +855,75 @@ impl Held {
         !self.proposed.contains(&key)
             && !self.blocked(chunk).iter().any(|b| b.overlaps(offer.words))
     }
+}
+
+/// The changes in place in a session's text, as rule 5 reads it (#360),
+/// each once and clear of the others. First the applied fixes among
+/// `proposals` not yet written to a revision (a run stopped before
+/// placing, or this run's own): a run's end writes them on the newest
+/// revision, so they win over what it shows on their words. Then each
+/// change the newest revision shows in `lines` (a fix, a word the user
+/// accepted or typed on Review), unless it touches an unwritten fix's
+/// words or reads as the words heard: an undone fix is no change. So a
+/// fix the user undid isn't in place, and their own words are.
+pub(crate) fn in_place(lines: &[FinalLine], proposals: &[Proposal]) -> Vec<Change> {
+    let mut changes: Vec<Change> = Vec::new();
+    for p in proposals
+        .iter()
+        .filter(|p| p.outcome == Outcome::Applied(None))
+    {
+        let at = &p.proposed;
+        // Fixes merged into one change carry the same words and text.
+        if !changes
+            .iter()
+            .any(|c| c.chunk == at.chunk && c.words == at.words)
+        {
+            changes.push(Change {
+                chunk: at.chunk,
+                words: at.words,
+                text: at.replacement.clone(),
+            });
+        }
+    }
+    let unwritten = changes.len();
+    for line in lines {
+        let chunk = line.heard.key();
+        for shown in &line.changes {
+            let under = |c: &Change| c.chunk == chunk && c.words.overlaps(shown.words);
+            let as_heard = heard(line, shown.words).as_deref() == Some(shown.text.as_str());
+            if !as_heard
+                && !changes
+                    .get(..unwritten)
+                    .unwrap_or_default()
+                    .iter()
+                    .any(under)
+            {
+                changes.push(Change {
+                    chunk,
+                    words: shown.words,
+                    text: shown.text.clone(),
+                });
+            }
+        }
+    }
+    changes
+}
+
+/// `words` of `line` as heard, as Review writes them back when a fix is
+/// undone: the words' texts, empty ones left out, joined by single
+/// spaces. `None` if the line hasn't those words.
+fn heard(line: &FinalLine, words: WordSpan) -> Option<String> {
+    let first = usize::try_from(words.first()).ok()?;
+    let last = usize::try_from(words.last()).ok()?;
+    let heard = line.heard.words.get(first..=last)?;
+    Some(
+        heard
+            .iter()
+            .map(|word| word.text.as_str())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 /// What C3 saved a session's runs so far, counted from its proposals.
@@ -942,7 +1015,7 @@ impl Pass<'_> {
     /// storing each one's proposals, and drops the decider once done.
     /// Gives how the run ends if it must end before placing.
     fn ask_each(&mut self, read: &Read, mut decider: Box<dyn Decider + Send>) -> Option<JobEnd> {
-        let mut held = Held::new(&read.proposals);
+        let mut held = Held::new(&read.proposals, &in_place(&read.lines, &read.proposals));
         let offering = offering(self.english, read);
         let total = u64::try_from(offering.len()).unwrap_or(u64::MAX);
         for (n, i) in self.order(&offering).into_iter().enumerate() {
@@ -1093,12 +1166,12 @@ impl Pass<'_> {
     }
 
     /// Ranks the cards and writes the applied fixes, from every proposal
-    /// the session has.
+    /// the session has and its text as `lines`, the newest revision when
+    /// the run started, show it: nothing else writes one while a run goes.
     fn place(&self, lines: &[FinalLine], rate: SampleRate) -> JobEnd {
         let placed = self.db.with(|db| {
             let proposals = db.proposals(self.session)?;
-            let chunks: Vec<Chunk> = lines.iter().filter_map(chunk_of).collect();
-            let placing = cards::placing(&proposals, recorded(lines, rate), &chunks);
+            let placing = cards::placing(&proposals, recorded(lines, rate), lines);
             db.place_proposals(self.session, &placing)
         });
         match placed {

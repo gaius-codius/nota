@@ -720,7 +720,7 @@ fn a_server_that_refuses_its_first_question_stops_the_job() {
             reason::<EndpointError>(&e).to_string(),
             format!(
                 "the server refused nota's first question (status {status}): \
-                 check it takes chat requests with log-probabilities and a JSON schema"
+                 it may not take chat requests with log-probabilities and a JSON schema"
             )
         );
         assert_no_secrets(&everything_said(&e));

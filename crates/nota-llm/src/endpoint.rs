@@ -318,7 +318,7 @@ impl fmt::Display for EndpointError {
             Self::RefusedFirst(status) => write!(
                 f,
                 "the server refused nota's first question (status {status}): \
-                 check it takes chat requests with log-probabilities and a JSON schema"
+                 it may not take chat requests with log-probabilities and a JSON schema"
             ),
             Self::RefusesAll(status) => write!(
                 f,

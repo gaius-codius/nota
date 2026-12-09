@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use nota_core::decide::{Place, Probability};
 use nota_core::{LogProb, SampleIndex, SampleRange, SessionId, TrackId};
 use nota_store::{
-    ChunkKey, DecidedBy, FinalText, FinalWord, Found, HeardBy, NewProposal, NewSession, Origin,
-    ProposalId, Proposed, Refusal, Reviewed, RevisionNumber, Store, WordSpan,
+    ChunkKey, DecidedBy, FinalLine, FinalText, FinalWord, Found, HeardBy, NewProposal, NewSession,
+    Origin, ProposalId, Proposed, Refusal, Reviewed, RevisionNumber, Store, WordSpan,
 };
 
 use super::*;
@@ -531,9 +531,34 @@ fn a_fix_in_another_chunk_supersedes_no_card() {
     );
 }
 
-/// The chunk `key` of the words of `text`, split at spaces.
-fn words_in(key: ChunkKey, text: &str) -> Chunk {
-    Chunk::new(key, text.split(' ').map(|w| (w, None))).unwrap()
+/// The chunk `key` of the words of `text`, split at spaces, as a
+/// revision with no changes shows it.
+fn words_in(key: ChunkKey, text: &str) -> FinalLine {
+    let words: Vec<&str> = text.split(' ').collect();
+    let at = |n: u64| SampleIndex::new(key.start.get() + n * 100);
+    let range = |a: u64, b: u64| SampleRange::new(at(a), at(b)).unwrap();
+    FinalLine {
+        heard: FinalText {
+            track: key.track,
+            range: range(0, u64::try_from(words.len()).unwrap()),
+            text: Some(text.to_owned()),
+            words: (0_u64..)
+                .zip(&words)
+                .map(|(i, w)| FinalWord {
+                    text: (*w).to_owned(),
+                    range: range(i, i + 1),
+                    log_prob: None,
+                })
+                .collect(),
+            heard_by: HeardBy {
+                engine: "e".to_owned(),
+                model: "m".to_owned(),
+            },
+        },
+        at: None,
+        text: Some(text.to_owned()),
+        changes: Vec::new(),
+    }
 }
 
 /// A second chunk, after [`chunk`] in session order.
@@ -717,7 +742,15 @@ fn a_card_rule_5_cannot_place_reads_twice() {
         )
         .unwrap();
     let proposals = store.proposals(SESSION).unwrap();
-    let fixes = applied_fixes(&proposals);
+    let chunks: Vec<Chunk> = chunks.iter().filter_map(chunk_of).collect();
+    let fixes: Vec<Change> = applied_fixes(&proposals)
+        .iter()
+        .map(|fix| Change {
+            chunk: fix.proposed.chunk,
+            words: fix.proposed.words,
+            text: fix.proposed.replacement.clone(),
+        })
+        .collect();
     // The changes over words 2-3 and 3-4 share word 3: they clash.
     let clashing = Text::new(&chunks, &fixes);
     assert!(clashing.reads_twice(&proposals[3]));
