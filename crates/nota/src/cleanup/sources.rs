@@ -38,7 +38,9 @@ use nota_store::DecidedBy;
 use nota_store::Pack;
 
 use super::{Precheck, Setup, Sources};
-use crate::choice::{self, Decider, SessionChoice};
+#[cfg(unix)]
+use crate::choice::Decider;
+use crate::choice::{self, SessionChoice};
 use crate::library::session_dir;
 #[cfg(unix)]
 use crate::settings::{self, Environment};
