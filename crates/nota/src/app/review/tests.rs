@@ -889,7 +889,26 @@ fn each_decision_says_why_in_words() {
             decided,
             ..base.clone()
         };
-        why(&p, stands)
+        why(&p, stands, None, &[])
+    };
+    // The base's words, "met forming", with a fix the text shows there.
+    let fixed = line_with(
+        vec![applied_change(span(2, 3), "metformin")],
+        "take the metformin daily",
+    );
+    // The same words read as heard again: the fix undone.
+    let undone = line_with(
+        vec![applied_change(span(2, 3), "met forming")],
+        "take the met forming daily",
+    );
+    // The base is the fix clean-up applied on those words.
+    let applied_there = std::slice::from_ref(&base);
+    let superseded = |line, proposals| {
+        let p = Proposal {
+            decided: refused(),
+            ..base.clone()
+        };
+        why(&p, TermOutcome::Superseded, line, proposals)
     };
     let reads_twice = Decided::Refused {
         yes: None,
@@ -923,8 +942,16 @@ fn each_decision_says_why_in_words() {
         ),
         (says(refused(), TermOutcome::OverCap), "past the card cap"),
         (
-            says(refused(), TermOutcome::Superseded),
+            superseded(Some(&fixed), applied_there),
             "a later fix changed these words",
+        ),
+        (
+            superseded(Some(&undone), applied_there),
+            "a fix changed these words; it has since been undone",
+        ),
+        (
+            superseded(Some(&undone), &[]),
+            "a later fix beside it made it read words twice",
         ),
         (
             says(sure(1.0), TermOutcome::Rejected),
@@ -963,7 +990,7 @@ fn what_the_user_did_is_said_instead_of_the_decision() {
         TermOutcome::KeptAsHeard,
     ]
     .into_iter()
-    .map(|stands| why(&fix, stands))
+    .map(|stands| why(&fix, stands, None, &[]))
     .collect();
     assert_eq!(
         said,
@@ -1115,6 +1142,120 @@ fn the_loop_reads_the_session_and_leaves_on_esc_or_q() {
 /// A key pressed with nothing held, as the screen takes it.
 fn press(page: &mut Review, code: KeyCode) {
     page.key(KeyEvent::new(code, KeyModifiers::NONE));
+}
+
+/// A card clean-up stored as superseded stays so when the fix that
+/// superseded it is undone: still not a card or counted, and Terms says
+/// the fix was undone rather than that a fix changed its words.
+#[test]
+fn a_stored_superseded_card_says_its_fix_was_undone() {
+    let fixture = Fixture::new("superseded-undone");
+    // A first run shows a card on "met forming".
+    fixture.add(&[proposal(
+        chunk(0),
+        span(2, 3),
+        ("met forming", "metoprolol"),
+        refused(),
+    )]);
+    fixture.place(&Placing {
+        cards: fixture.ids(),
+        ..Placing::default()
+    });
+    // A later run applies a fix there, and its end supersedes the card.
+    fixture.add(&[proposal(
+        chunk(0),
+        span(2, 3),
+        ("met forming", "metformin"),
+        applied(),
+    )]);
+    let ids = fixture.ids();
+    fixture.place(&Placing {
+        superseded: vec![ids[0]],
+        changes: vec![fix_change()],
+        applied: vec![ids[1]],
+        ..Placing::default()
+    });
+    let mut data = fixture.data(FakePlayer::default());
+    let (card, fix) = (fixture.correction(0), fixture.correction(1));
+    let stands = |data: &mut Data<'_>| {
+        let view = data.read().unwrap();
+        let row = view.terms.iter().find(|row| row.id == card).unwrap();
+        (
+            view.cards.len(),
+            view.counts.to_check,
+            row.outcome,
+            row.why.clone(),
+        )
+    };
+    assert_eq!(
+        stands(&mut data),
+        (
+            0,
+            0,
+            TermOutcome::Superseded,
+            "a later fix changed these words".to_owned()
+        )
+    );
+    data.act(ReviewAction::Undo(fix));
+    assert_eq!(
+        stands(&mut data),
+        (
+            0,
+            0,
+            TermOutcome::Superseded,
+            "a fix changed these words; it has since been undone".to_owned()
+        )
+    );
+    // Back in the text, the fix covers the card's words again.
+    data.act(ReviewAction::Accept(fix));
+    assert_eq!(stands(&mut data).3, "a later fix changed these words");
+}
+
+/// A card clean-up stored as superseded because it would read words twice
+/// beside a fix, not on its words, never says a fix was undone: before
+/// that fix is undone or after.
+#[test]
+fn a_card_superseded_beside_a_fix_says_it_would_read_twice() {
+    let fixture = Fixture::new("superseded-beside");
+    // A first run shows a card on "daily", the first line's last word.
+    fixture.add(&[proposal(chunk(0), span(4, 4), ("daily", "type"), refused())]);
+    fixture.place(&Placing {
+        cards: fixture.ids(),
+        ..Placing::default()
+    });
+    // A later run fixes the next line's first word; its end supersedes
+    // the card, which would read words twice beside it.
+    fixture.add(&[proposal(
+        chunk(5),
+        span(0, 0),
+        ("check", "type check"),
+        applied(),
+    )]);
+    let ids = fixture.ids();
+    fixture.place(&Placing {
+        superseded: vec![ids[0]],
+        changes: vec![Change {
+            chunk: chunk(5),
+            words: span(0, 0),
+            text: "type check".into(),
+        }],
+        applied: vec![ids[1]],
+        ..Placing::default()
+    });
+    let mut data = fixture.data(FakePlayer::default());
+    let (card, fix) = (fixture.correction(0), fixture.correction(1));
+    let why = |data: &mut Data<'_>| {
+        let view = data.read().unwrap();
+        let row = view.terms.iter().find(|row| row.id == card).unwrap();
+        (row.outcome, row.why.clone())
+    };
+    let beside = (
+        TermOutcome::Superseded,
+        "a later fix beside it made it read words twice".to_owned(),
+    );
+    assert_eq!(why(&mut data), beside);
+    data.act(ReviewAction::Undo(fix));
+    assert_eq!(why(&mut data), beside);
 }
 
 /// A card whose words another fix comes to cover is no longer open: not
