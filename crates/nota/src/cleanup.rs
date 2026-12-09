@@ -868,16 +868,16 @@ impl Held {
 /// fix the user undid isn't in place, and their own words are.
 pub(crate) fn in_place(lines: &[FinalLine], proposals: &[Proposal]) -> Vec<Change> {
     let mut changes: Vec<Change> = Vec::new();
+    // The unwritten fixes' words by chunk, so each check reads its own
+    // chunk's alone, not every fix of the session.
+    let mut unwritten: BTreeMap<ChunkKey, BTreeSet<WordSpan>> = BTreeMap::new();
     for p in proposals
         .iter()
         .filter(|p| p.outcome == Outcome::Applied(None))
     {
         let at = &p.proposed;
         // Fixes merged into one change carry the same words and text.
-        if !changes
-            .iter()
-            .any(|c| c.chunk == at.chunk && c.words == at.words)
-        {
+        if unwritten.entry(at.chunk).or_default().insert(at.words) {
             changes.push(Change {
                 chunk: at.chunk,
                 words: at.words,
@@ -885,19 +885,13 @@ pub(crate) fn in_place(lines: &[FinalLine], proposals: &[Proposal]) -> Vec<Chang
             });
         }
     }
-    let unwritten = changes.len();
     for line in lines {
         let chunk = line.heard.key();
+        let fixes = unwritten.get(&chunk);
         for shown in &line.changes {
-            let under = |c: &Change| c.chunk == chunk && c.words.overlaps(shown.words);
+            let under = fixes.is_some_and(|f| f.iter().any(|w| w.overlaps(shown.words)));
             let as_heard = heard(line, shown.words).as_deref() == Some(shown.text.as_str());
-            if !as_heard
-                && !changes
-                    .get(..unwritten)
-                    .unwrap_or_default()
-                    .iter()
-                    .any(under)
-            {
+            if !as_heard && !under {
                 changes.push(Change {
                     chunk,
                     words: shown.words,
@@ -910,9 +904,10 @@ pub(crate) fn in_place(lines: &[FinalLine], proposals: &[Proposal]) -> Vec<Chang
 }
 
 /// `words` of `line` as heard, as Review writes them back when a fix is
-/// undone: the words' texts, empty ones left out, joined by single
-/// spaces. `None` if the line hasn't those words.
-fn heard(line: &FinalLine, words: WordSpan) -> Option<String> {
+/// undone ([`crate::app`]'s Review screen shares it): the words' texts,
+/// empty ones left out, joined by single spaces. `None` if the line
+/// hasn't those words.
+pub(crate) fn heard(line: &FinalLine, words: WordSpan) -> Option<String> {
     let first = usize::try_from(words.first()).ok()?;
     let last = usize::try_from(words.last()).ok()?;
     let heard = line.heard.words.get(first..=last)?;

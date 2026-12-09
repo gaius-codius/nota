@@ -28,7 +28,12 @@
 //!   what nota sends (log-probabilities, the chat template's options, a
 //!   strict JSON schema) refuses every question this way, and taking each
 //!   refusal as that question's own would settle every candidate of the
-//!   recording with no answer, for good.
+//!   recording with no answer, for good. A first question refused for its
+//!   own reason (one too long for the server's context, say) is taken the
+//!   same way; clean-up's probe then finds the server answering, so the
+//!   chunk is asked after the others on the next run, when it fails alone.
+//!   Each decider starts afresh, so this holds for each run's first
+//!   question.
 //! - **The answer can't be read** (a malformed reply, a refusal of this
 //!   question alone such as one too long or, once the server has
 //!   answered, a 400 or 422, a reply cut short): a failed decision,

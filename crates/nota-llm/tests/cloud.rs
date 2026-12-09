@@ -727,6 +727,23 @@ fn a_server_that_refuses_its_first_question_stops_the_job() {
     }
 }
 
+/// A 200 whose reply can't be read still shows the server takes what nota
+/// sends, so a 400 after it is that question's failure, not the server's.
+#[test]
+fn a_refusal_after_an_unreadable_answer_fails_that_question_alone() {
+    let unreadable = response(200, "not json");
+    let endpoint = serve_in_turn(vec![unreadable, response(400, SECRETS[1])]);
+    let mut decider = endpoint_decider(endpoint);
+    let e = decider.decide(&question(), &go_on).unwrap_err();
+    assert!(matches!(e, DecideError::Failed(_)), "{e:?}");
+    let e = decider.decide(&question(), &go_on).unwrap_err();
+    assert!(matches!(e, DecideError::Failed(_)), "{e:?}");
+    assert_eq!(
+        reason::<EndpointError>(&e).to_string(),
+        "the server refused the question (status 400)"
+    );
+}
+
 /// Acceptance (#362): once the server has answered, a later 400 or 422 is
 /// that question's failure alone, and the decider goes on asking.
 #[test]

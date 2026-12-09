@@ -2736,3 +2736,42 @@ fn an_unwritten_fix_wins_over_the_text_shown_on_its_words() {
     unwritten.outcome = Outcome::Applied(None);
     assert_eq!(in_place(&lines, &[unwritten]), [change("amlodipine")]);
 }
+
+/// Unwritten fixes count once per chunk and words (#360): fixes on the
+/// same words of two chunks are two changes, and so are fixes on two
+/// runs of words in one chunk.
+#[test]
+fn unwritten_fixes_are_one_change_per_chunk_and_words() {
+    let fixture = Fixture::new("unwritten-each", &[AMLODIPINE, AMLODIPINE], &["amlodipine"]);
+    run_saying_yes(&fixture, "amylo diping", "amlodipine");
+    let mut proposals = fixture.proposals();
+    for p in &mut proposals {
+        p.outcome = Outcome::Applied(None);
+    }
+    let [first, second] = &proposals[..] else {
+        panic!("{proposals:?}")
+    };
+    assert_ne!(first.proposed.chunk, second.proposed.chunk);
+    assert_eq!(first.proposed.words, second.proposed.words);
+    let keys = |changes: Vec<Change>| -> Vec<(ChunkKey, WordSpan)> {
+        changes.iter().map(|c| (c.chunk, c.words)).collect()
+    };
+    assert_eq!(
+        keys(in_place(&[], &proposals)),
+        [
+            (first.proposed.chunk, first.proposed.words),
+            (second.proposed.chunk, second.proposed.words)
+        ]
+    );
+    // The second fix moved onto other words of the first's chunk.
+    let mut beside = second.clone();
+    beside.proposed.chunk = first.proposed.chunk;
+    beside.proposed.words = WordSpan::new(3, 3).unwrap();
+    assert_eq!(
+        keys(in_place(&[], &[first.clone(), beside.clone()])),
+        [
+            (first.proposed.chunk, first.proposed.words),
+            (first.proposed.chunk, beside.proposed.words)
+        ]
+    );
+}

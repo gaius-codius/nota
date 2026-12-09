@@ -230,20 +230,9 @@ pub(super) fn word_time(line: &FinalLine, position: u32) -> Option<SessionTime> 
 
 /// `line`'s words from `words.first()` to `words.last()`, as heard, joined
 /// by single spaces, leaving out any with no text as the revision's text
-/// does. `None` if the chunk hasn't those words.
-pub(super) fn original(line: &FinalLine, words: WordSpan) -> Option<String> {
-    let first = usize::try_from(words.first()).ok()?;
-    let last = usize::try_from(words.last()).ok()?;
-    let heard = line.heard.words.get(first..=last)?;
-    Some(
-        heard
-            .iter()
-            .map(|word| word.text.as_str())
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
-}
+/// does. `None` if the chunk hasn't those words. Clean-up reads an undone
+/// fix by the same words, so the two share it.
+pub(super) use crate::cleanup::heard as original;
 
 /// The change `line` shows on exactly `words`, if any.
 pub(super) fn change_on(line: &FinalLine, words: WordSpan) -> Option<&Applied> {
