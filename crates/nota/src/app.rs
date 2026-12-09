@@ -2,14 +2,20 @@
 //!
 //! ```text
 //! Home ──r──▶ Setup ──⏎──▶ Recording ──s, y──▶ Processing ──esc──▶ Home
-//!  └──────────R (last settings)──▶ Recording
-//!                                  Recording ──disk full, ⏎──▶ Home
+//!  ├──────────R (last settings)──▶ Recording
+//!  │                               Recording ──disk full, ⏎──▶ Home
+//!  ├──⏎ (processing)──▶ Processing ──⏎──▶ Review ──esc──▶ Home
+//!  └──⏎ (otherwise)─────────────────────▶ Review ──esc──▶ Home
 //! ```
 //!
 //! The terminal is set up once, for Home, and lent to each recording: the
 //! Recording screen runs on it, and Home shows "finishing the recording"
 //! while the recording stops, then Processing shows its jobs and transcript.
-//! Home opens a session in Processing too. A recording a full disk stops
+//! Home's `⏎` opens a session in Processing while Home lists it as
+//! processing, and in Review otherwise, where its text and corrections are
+//! seen and changed (see `review`); Processing's `⏎` opens Review too.
+//! Which page comes next is decided apart from showing it (see
+//! [`from_home`]). A recording a full disk stops
 //! shows again once it has stopped, saying what was saved, and `⏎` goes
 //! Home, where the session needs you until there's space to process it.
 //! Setup (see `setup`) listens to
@@ -28,7 +34,7 @@
 //! ([`QuitSignals`]).
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -41,7 +47,10 @@ use nota_core::recorder::{Command, Setup};
 use nota_core::{Clock, SessionId, SessionTime, SystemClock, WallTime, wall_now};
 use nota_recorder::segment::Published;
 use nota_store::{JobKind, JobState, Wait};
-use nota_tui::{Action, Event, Home, InputThread, Recording, RunError, Session, Status, Theme};
+use nota_tui::{
+    Action, Event, Home, InputThread, ProcessingAction, Recording, ReviewHeader, RunError, Session,
+    Status, Theme,
+};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 
@@ -60,6 +69,7 @@ use crate::terminal::Screen;
 
 mod processing;
 mod remembered;
+mod review;
 mod setup;
 
 /// What Home shows while a recording stops.
@@ -130,6 +140,7 @@ fn run_app(args: &RecordArgs, said: &mut Vec<String>) -> Result<(), BoxError> {
     Pages {
         listing,
         home,
+        data: &args.data,
         engine: processing::Engines {
             line: processing_engine,
             loading,
@@ -161,6 +172,8 @@ struct Pages<'a> {
     listing: Listing<'a>,
     /// The page also shown while a recording stops.
     home: Home,
+    /// The data directory, whose installed packs Review reads.
+    data: &'a Path,
     /// The engine named on Processing, and the deciders loading.
     engine: processing::Engines,
     /// The screen colours.
@@ -183,13 +196,13 @@ impl Pages<'_> {
         jobs: &Background,
     ) -> Result<(), BoxError> {
         let mut screen = None;
-        let mut processing_session = None;
+        let mut opened = None;
         while !self.quit.asked() {
             let mut current = match screen.take() {
                 Some(screen) => screen,
                 None => Screen::enter(None)?,
             };
-            let setup = match self.action(&mut current, &mut processing_session)? {
+            let setup = match self.action(&mut current, &mut opened)? {
                 Next::Quit => return Ok(()),
                 Next::Home => {
                     screen = Some(current);
@@ -212,7 +225,7 @@ impl Pages<'_> {
             match self.record(args, setup, current, said, jobs) {
                 Recorded::Back(back, id) => {
                     screen = Some(back);
-                    processing_session = Some(id);
+                    opened = Some(Open::Processing(id));
                 }
                 // Home next, not Processing: there's no space to process it.
                 Recorded::Stopped(back, mut stopped) => {
@@ -271,53 +284,158 @@ impl Pages<'_> {
         )
     }
 
-    /// Shows Processing or Home and keeps Home's list for a later stop.
-    fn action(
-        &mut self,
-        screen: &mut Screen,
-        processing_session: &mut Option<SessionId>,
-    ) -> Result<Next, BoxError> {
-        if let Some(id) = processing_session.take() {
-            return processing::show(
-                screen,
-                self.listing.library,
-                id,
-                &self.engine,
-                self.theme,
-                &self.listing.clock,
-                self.quit,
-            )
-            .map(|next| match next {
-                nota_tui::ProcessingAction::Quit => Next::Quit,
-                nota_tui::ProcessingAction::Home => Next::Home,
-                // Another recording is set up first, as from Home's `r`.
-                nota_tui::ProcessingAction::Record => Next::Setup,
-            });
+    /// Shows the page `opened` names, or Home, and keeps Home's list for
+    /// a later stop. What's opened next, if anything, is left in `opened`.
+    fn action(&mut self, screen: &mut Screen, opened: &mut Option<Open>) -> Result<Next, BoxError> {
+        match opened.take() {
+            Some(Open::Processing(id)) => self.processing(screen, id, opened),
+            Some(Open::Review(id, header)) => self.review(screen, id, header),
+            None => self.home(screen, opened),
         }
+    }
+
+    /// Shows Home until it asks for something.
+    fn home(&mut self, screen: &mut Screen, opened: &mut Option<Open>) -> Result<Next, BoxError> {
         self.home.set_busy(None);
         if let Some(notice) = self.notice.take() {
             self.home.set_notice(Some(notice));
         }
         self.listing.relist(&mut self.home);
-        Ok(
-            match show_home(screen, &mut self.home, &mut self.listing, self.quit)? {
-                Action::Quit => Next::Quit,
-                Action::Record => Next::Record,
-                Action::Setup => Next::Setup,
-                Action::Open(id) => {
-                    *processing_session = Some(SessionId::new(id));
-                    Next::Home
-                }
+        let action = show_home(screen, &mut self.home, &mut self.listing, self.quit)?;
+        let (next, open) = from_home(action, self.home.sessions());
+        *opened = open;
+        Ok(next)
+    }
+
+    /// Shows session `id` on Processing until it asks for another page.
+    fn processing(
+        &mut self,
+        screen: &mut Screen,
+        id: SessionId,
+        opened: &mut Option<Open>,
+    ) -> Result<Next, BoxError> {
+        let action = processing::show(
+            screen,
+            self.listing.library,
+            id,
+            &self.engine,
+            self.theme,
+            &self.listing.clock,
+            self.quit,
+        )?;
+        // A session just recorded isn't on Home's list until it's listed
+        // again, and Review's title and length come from it.
+        if action == ProcessingAction::Review {
+            self.listing.relist(&mut self.home);
+        }
+        let (next, open) = from_processing(action, id, self.home.sessions());
+        *opened = open;
+        Ok(next)
+    }
+
+    /// Shows session `id` on Review, headed by `header`, until it's left.
+    fn review(
+        &mut self,
+        screen: &mut Screen,
+        id: SessionId,
+        header: ReviewHeader,
+    ) -> Result<Next, BoxError> {
+        let left = review::show(
+            screen,
+            &review::Page {
+                library: self.listing.library,
+                id,
+                header,
+                data: self.data,
+                theme: self.theme,
+                clock: &self.listing.clock,
+                wall: &*self.listing.wall,
+                quit: self.quit,
             },
-        )
+        )?;
+        Ok(from_review(left))
     }
 }
 
+/// A session page to open next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Open {
+    /// Processing, for the session.
+    Processing(SessionId),
+    /// Review, for the session, headed as Home lists it.
+    Review(SessionId, ReviewHeader),
+}
+
+/// Where Home's `action` leads, given the `sessions` it lists: what comes
+/// next, and the session page to open then, if any.
+fn from_home(action: Action, sessions: &[Session]) -> (Next, Option<Open>) {
+    match action {
+        Action::Quit => (Next::Quit, None),
+        Action::Record => (Next::Record, None),
+        Action::Setup => (Next::Setup, None),
+        Action::Open(id) => (Next::Home, Some(opening(SessionId::new(id), sessions))),
+    }
+}
+
+/// The page that opens session `id` from Home: Processing while Home
+/// lists it as processing, Review otherwise.
+fn opening(id: SessionId, sessions: &[Session]) -> Open {
+    let processing = sessions
+        .iter()
+        .any(|s| s.id == id.get() && s.status == Status::Processing);
+    if processing {
+        Open::Processing(id)
+    } else {
+        Open::Review(id, header(id, sessions))
+    }
+}
+
+/// Where Processing's `action` on session `id` leads, given the
+/// `sessions` Home lists.
+fn from_processing(
+    action: ProcessingAction,
+    id: SessionId,
+    sessions: &[Session],
+) -> (Next, Option<Open>) {
+    match action {
+        ProcessingAction::Quit => (Next::Quit, None),
+        ProcessingAction::Home => (Next::Home, None),
+        ProcessingAction::Review => (Next::Home, Some(Open::Review(id, header(id, sessions)))),
+        // Another recording is set up first, as from Home's `r`.
+        ProcessingAction::Record => (Next::Setup, None),
+    }
+}
+
+/// Where leaving Review leads.
+const fn from_review(left: review::Left) -> Next {
+    match left {
+        review::Left::Home => Next::Home,
+        review::Left::Quit => Next::Quit,
+    }
+}
+
+/// Review's header for session `id`: its title, date and length as Home
+/// lists it, or just its number if Home doesn't list it.
+fn header(id: SessionId, sessions: &[Session]) -> ReviewHeader {
+    sessions.iter().find(|s| s.id == id.get()).map_or_else(
+        || ReviewHeader {
+            title: format!("session {}", id.get()),
+            ..ReviewHeader::default()
+        },
+        |s| ReviewHeader {
+            title: s.title.clone(),
+            date: s.date.clone(),
+            duration: s.duration,
+        },
+    )
+}
+
 /// Where the app goes from a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Next {
     /// Close nota.
     Quit,
-    /// Home.
+    /// The session page opened next, if one is, else Home.
     Home,
     /// Set up a recording.
     Setup,

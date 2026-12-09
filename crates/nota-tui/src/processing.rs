@@ -1,5 +1,6 @@
 //! The session page while final processing runs, with an immediately
-//! readable transcript and job states supplied by the caller.
+//! readable transcript and job states supplied by the caller. `⏎` opens
+//! the session's Review.
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -304,6 +305,8 @@ pub struct ProcessingJob {
 pub enum ProcessingAction {
     /// Start a new recording.
     Record,
+    /// `⏎`: open the session's Review.
+    Review,
     /// Return to the library.
     Home,
     /// Close nota.
@@ -415,6 +418,7 @@ impl Processing {
             KeyCode::Char('q') => return Some(ProcessingAction::Quit),
             KeyCode::Char('r' | 'R') => return Some(ProcessingAction::Record),
             KeyCode::Esc => return Some(ProcessingAction::Home),
+            KeyCode::Enter => return Some(ProcessingAction::Review),
             KeyCode::Tab | KeyCode::BackTab => self.view = self.view.other(),
             code if self.view == ProcessingView::Transcript => self.scroll_key(code),
             _ => {}
@@ -540,12 +544,15 @@ impl Processing {
         }
     }
 
-    /// The working keys and engines in the bottom border.
+    /// The working keys and engines in the bottom border; `⏎ review`
+    /// first, as the way on from here.
     fn draw_bottom(&self, area: Rect, buf: &mut Buffer) {
         frame_row(
             Rect::new(area.x, area.bottom() - 1, area.width, 1),
             ('╰', '╯'),
             vec![
+                Span::styled("⏎", self.theme.text),
+                Span::styled(" review  ", self.theme.text_hint),
                 Span::styled("tab", self.theme.text),
                 Span::styled(" view  ", self.theme.text_hint),
                 Span::styled("r", self.theme.text),
