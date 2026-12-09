@@ -16,6 +16,8 @@
 //!   - `fail`: the question on stdout and stderr, and exit status 3
 //!   - `hang`: the question on stderr, then waits forever
 //!   - `huge`: more on stdout than nota reads
+//!   - `full`: as Codex, `answer`'s answer padded with spaces to exactly
+//!     as much as nota reads
 //!
 //! Every way it fails puts the question's words where a careless reason
 //! would pick them up, so the tests can show none does.
@@ -26,6 +28,7 @@
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
+use nota_llm::reply::MAX_REPLY_LEN;
 use serde_json::{Value, json};
 
 #[cfg(unix)]
@@ -106,6 +109,11 @@ fn run() -> std::io::Result<ExitCode> {
             }
         }
         "huge" => out.write_all(&vec![b' '; 2 << 20])?,
+        "full" => {
+            let mut full = answer(&question).to_string().into_bytes();
+            full.resize(MAX_REPLY_LEN, b' ');
+            out.write_all(&full)?;
+        }
         other => {
             writeln!(err, "no such plan: {other}")?;
             return Ok(ExitCode::from(2));

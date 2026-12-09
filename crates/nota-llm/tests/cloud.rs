@@ -326,11 +326,30 @@ fn a_malformed_cli_answer_is_a_failed_decision() {
             .decide(&question(), &go_on)
             .unwrap_err();
         assert!(matches!(e, DecideError::Failed(_)), "{cli}: {e:?}");
-        assert!(
-            matches!(reason(&e), CliError::Unreadable(c, ReplyError::NotJson(_)) if *c == cli),
-            "{e:?}"
-        );
+        let CliError::Unreadable(c, ReplyError::NotJson(why)) = reason(&e) else {
+            panic!("{e:?}")
+        };
+        assert_eq!(*c, cli);
+        assert_eq!(why.to_string(), malformed_said(cli), "{cli}");
         assert_no_secrets(&everything_said(&e));
+    }
+}
+
+/// Why the stand-in's malformed answer as `cli` isn't JSON. Claude's gives
+/// the current chunk as a key twice: the error points just past the
+/// second, so it moves with the chunk the stand-in found. Codex's starts
+/// with the question, which isn't JSON at all.
+fn malformed_said(cli: Cli) -> String {
+    match cli {
+        Cli::Claude => {
+            // The chunk as the stand-in writes it: a JSON string.
+            let key = serde_json::to_string(SECRETS[1]).unwrap();
+            let read = format!(
+                r#"{{"type":"result","is_error":false,"structured_output":{{"decisions":[],{key}:1,{key}"#
+            );
+            format!("a key is given twice at line 1 column {}", read.len())
+        }
+        Cli::Codex => "expected value at line 1 column 1".to_owned(),
     }
 }
 
@@ -344,6 +363,18 @@ fn a_huge_cli_answer_is_a_failed_decision() {
         .unwrap_err();
     assert!(matches!(reason(&e), CliError::TooLong(Cli::Codex)), "{e:?}");
     assert!(matches!(e, DecideError::Failed(_)), "{e:?}");
+}
+
+/// An answer exactly as long as nota reads is read, not refused as too
+/// long.
+#[test]
+fn a_cli_answer_at_the_limit_is_read() {
+    let fixture = Fixture::new("full", "full");
+    let decisions = fixture
+        .decider(Cli::Codex)
+        .decide(&question(), &go_on)
+        .unwrap();
+    assert_eq!(answers(&decisions), [Answer::Yes, Answer::No]);
 }
 
 /// A CLI that hasn't answered in time is killed, and the decider is

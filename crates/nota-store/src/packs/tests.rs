@@ -1,3 +1,4 @@
+use std::error::Error as _;
 use std::path::PathBuf;
 
 use proptest::prelude::*;
@@ -456,6 +457,28 @@ fn bad_text_is_refused() {
     );
 }
 
+/// A source's attribution may be up to [`MAX_LONG_TEXT`] characters, and
+/// no longer; a tab in it is refused even when it's short.
+#[test]
+fn an_attribution_is_held_to_the_long_text_limits() {
+    let with = |attribution: String| {
+        let mut m = manifest(PackKind::Shipped);
+        m.sources[0].attribution = attribution;
+        Pack::new(m, vec![], vec![])
+    };
+    with("a".repeat(MAX_LONG_TEXT)).unwrap();
+    for bad in ["a".repeat(MAX_LONG_TEXT + 1), "Line\tone.".to_owned()] {
+        let err = with(bad.clone()).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                PackError::BadText { field: "source attribution", text } if *text == bad
+            ),
+            "{err:?}"
+        );
+    }
+}
+
 /// A manifest needs sources, each with its own id.
 #[test]
 fn the_sources_are_there_and_distinct() {
@@ -531,6 +554,33 @@ fn every_row_of_an_own_pack_is_offered_marked_unreviewed() {
             ),
             ("amlodipine", vec![], true),
             ("semaglutide", vec!["sema".to_owned()], false),
+        ]
+    );
+}
+
+/// From the user's own pack, a draft term with no aliases is offered as
+/// unreviewed: its own row decides, with no alias to say so for it.
+#[test]
+fn a_draft_term_of_an_own_pack_is_offered_unreviewed() {
+    let pack = Pack::new(
+        manifest(PackKind::Own),
+        vec![
+            term("amlodipine", "open", Review::Reviewed),
+            term("clonidine", "open", Review::Draft),
+        ],
+        vec![],
+    )
+    .unwrap();
+    let reviewed: Vec<_> = pack
+        .offered()
+        .iter()
+        .map(|o| (o.term.clone(), o.reviewed))
+        .collect();
+    assert_eq!(
+        reviewed,
+        [
+            ("amlodipine".to_owned(), true),
+            ("clonidine".to_owned(), false)
         ]
     );
 }
@@ -727,6 +777,33 @@ fn a_missing_pack_is_an_error() {
     let path = pack_path(&dir, "none");
     assert!(matches!(Pack::open(&path), Err(PackError::Sqlite(_))));
     assert!(!path.exists());
+}
+
+/// Each error says what's wrong, and a SQLite failure keeps its cause.
+#[test]
+fn pack_errors_say_what_went_wrong() {
+    let sqlite = PackError::Sqlite(rusqlite::Error::QueryReturnedNoRows);
+    assert_eq!(
+        sqlite.to_string(),
+        format!("sqlite error: {}", rusqlite::Error::QueryReturnedNoRows)
+    );
+    assert_eq!(
+        sqlite.source().map(ToString::to_string),
+        Some(rusqlite::Error::QueryReturnedNoRows.to_string())
+    );
+    assert_eq!(
+        PackError::NotAPack.to_string(),
+        "the file is not a nota pack"
+    );
+    assert!(PackError::NotAPack.source().is_none());
+    let bad = PackError::BadText {
+        field: "term",
+        text: "a\tb".to_owned(),
+    };
+    assert_eq!(
+        bad.to_string(),
+        r#"the term "a\tb" is empty, too long, or has a control character"#
+    );
 }
 
 /// Any review status.

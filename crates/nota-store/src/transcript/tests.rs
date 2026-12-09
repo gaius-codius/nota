@@ -127,6 +127,31 @@ fn the_same_utterance_twice_is_stored_once() {
     assert_eq!(store.utterances(S1).unwrap().len(), 2);
 }
 
+/// An utterance's number is its row's.
+#[test]
+fn an_utterances_number_is_its_rows() {
+    let (_dir, mut store) = store("utterance-numbers");
+    let ids: Vec<i64> = [
+        heard(MIC, 0, 1_000, "one"),
+        heard(MIC, 1_000, 2_000, "two"),
+        heard(SYSTEM, 0, 2_000, "three"),
+    ]
+    .iter()
+    .map(|h| store.add_utterance(S1, h).unwrap().get())
+    .collect();
+    // Read straight from the table, not through `UtteranceId`.
+    let rows: Vec<i64> = store
+        .conn
+        .prepare("SELECT id FROM utterance ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert_eq!(ids, rows);
+}
+
 #[test]
 fn text_for_a_session_not_in_the_library_is_refused() {
     let (_dir, mut store) = store("no-session");
@@ -386,4 +411,21 @@ fn heard_revisions_from_before_version_8_read_as_they_did() {
     ));
     // None of them is a revision of the final text.
     assert!(store.revisions(S1).unwrap().is_empty());
+}
+
+/// A heard revision's number is the one it was stored under, the heard
+/// text's 0 among them.
+#[test]
+fn a_heard_revisions_number_is_the_one_it_was_stored_under() {
+    let dir = TestDir::new("heard-revision-numbers");
+    version_7_with_heard_revisions(&dir);
+    let store = Store::open(&dir.db()).unwrap();
+    let numbers: Vec<u32> = store
+        .heard_revisions(S1)
+        .unwrap()
+        .iter()
+        .map(|r| r.get())
+        .collect();
+    assert_eq!(numbers, [0, 1, 2, 3, 4]);
+    assert_eq!(HeardRevision::HEARD.get(), 0);
 }

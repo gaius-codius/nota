@@ -103,3 +103,78 @@ fn a_server_here_is_reached_only_at_a_loopback_address() {
     assert!(connect_now("0.0.0.0", port, Place::Local, limit).is_err());
     assert!(connect_now("127.0.0.1", port, Place::Local, limit).is_ok());
 }
+
+/// A URL as long as the limit is read, not refused as too long.
+#[test]
+fn a_url_at_the_limit_is_read() {
+    let start = "http://example.com/";
+    let path = "a".repeat(MAX_URL_LEN - start.len());
+    let url = format!("{start}{path}");
+    assert_eq!(url.len(), MAX_URL_LEN);
+    assert_eq!(
+        Endpoint::parse(&url),
+        Ok(Endpoint {
+            host: "example.com".to_owned(),
+            port: 80,
+            base: format!("/{path}"),
+        })
+    );
+}
+
+/// Each refusal says what's wrong with the address in words the user can
+/// act on.
+#[test]
+fn a_refused_url_says_why() {
+    let said: Vec<_> = [
+        UrlError::Https,
+        UrlError::NotHttp,
+        UrlError::Credentials,
+        UrlError::BadHost,
+        UrlError::BadPort,
+        UrlError::BadPath,
+        UrlError::TooLong,
+    ]
+    .iter()
+    .map(ToString::to_string)
+    .collect();
+    assert_eq!(
+        said,
+        [
+            "https isn't supported yet: use an http:// address",
+            "the address must start with http://",
+            "the address can't hold a user name or password",
+            "the address has no host name, or one that isn't valid",
+            "the address's port isn't a number from 1 to 65535",
+            "the address's path has characters that aren't allowed",
+            "the address is too long",
+        ]
+    );
+}
+
+/// Every server error that wraps another gives it as its source, so the
+/// reason can be followed to what failed.
+#[test]
+fn a_wrapped_error_is_the_source() {
+    let wrapping = [
+        EndpointError::Unreachable("localhost:1".to_owned(), io::Error::other("refused")),
+        EndpointError::Spawn(io::Error::other("no threads")),
+        EndpointError::Connection(HttpError::BadHead("no status")),
+        EndpointError::Unreadable(HttpError::TooLong("body")),
+        EndpointError::Reply(ReplyError::CutShort),
+    ];
+    let sources: Vec<_> = wrapping
+        .iter()
+        .map(|e| e.source().map(ToString::to_string))
+        .collect();
+    assert_eq!(
+        sources,
+        [
+            Some("refused".to_owned()),
+            Some("no threads".to_owned()),
+            Some(HttpError::BadHead("no status").to_string()),
+            Some(HttpError::TooLong("body").to_string()),
+            Some(ReplyError::CutShort.to_string()),
+        ]
+    );
+    assert!(EndpointError::Failed(500).source().is_none());
+}

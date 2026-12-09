@@ -28,6 +28,7 @@ use std::time::Duration;
 
 use nota_core::{Clock, SampleRate, SessionId, SessionTime, SystemClock, TrackId};
 use nota_recorder::fs::{Fs, StdFs};
+use nota_recorder::journal::read_journal;
 use nota_recorder::playback::{Output, OutputError, OutputStream, PlaybackError, play_moment};
 use nota_recorder::segment::needs_salvage;
 use nota_recorder::session::{Recordings, SessionDir};
@@ -1990,6 +1991,37 @@ fn play(data: &Path, session: u64) -> Result<Duration, PlaybackError> {
     Ok(playing.length())
 }
 
+/// The sample where the microphone track's audio in the session's
+/// journals ends, while it records: the latest frame's end, or 0 before
+/// the first frame is written.
+fn journaled_until(data: &Path, session: u64) -> u64 {
+    let audio = data
+        .join("sessions")
+        .join(session.to_string())
+        .join("audio");
+    let Ok(files) = StdFs.list(&audio) else {
+        return 0;
+    };
+    files
+        .iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("journal-"))
+        })
+        .filter_map(|path| std::fs::read(path).ok())
+        .flat_map(|bytes| {
+            read_journal(&bytes)
+                .frames()
+                .iter()
+                .filter(|frame| frame.track() == TrackId::new(0))
+                .map(|frame| frame.range().end().get())
+                .collect::<Vec<_>>()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// While one session records, a moment of another session of the library
 /// is refused with the reason the card shows, and plays once the recording
 /// has stopped.
@@ -1997,6 +2029,14 @@ fn play(data: &Path, session: u64) -> Result<Duration, PlaybackError> {
 fn a_moment_of_another_session_cant_play_while_one_records() {
     let tmp = TestDir::new("play-while-recording");
     let mut first = recording(&tmp.0);
+    // The moment is at 1 s: wait until the microphone's journal holds
+    // audio well past it, not a pause a slow machine can outrun.
+    assert!(
+        wait_until(Duration::from_secs(20), || journaled_until(&tmp.0, 1)
+            >= 3 * 16_000),
+        "{}",
+        first.output()
+    );
     stop_with_keys(&mut first);
     // The first session plays while nothing records: the moment is clamped
     // to its short recording, but it is heard.
