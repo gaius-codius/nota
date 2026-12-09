@@ -19,7 +19,16 @@
 //!   notes, and `j`/`k` move through them.
 //!
 //! - [`Processing`]: the final processing steps and their engines, a
-//!   progress band, and the heard transcript available while work runs.
+//!   progress band, and the heard transcript available while work runs;
+//!   `⏎` opens the session's Review.
+//! - [`Review`] (the `ReviewM3` and `ReviewTermsM3` mockups): a session's
+//!   text with its fixes and "to check" cards, and the Terms tab listing
+//!   every correction. `[`/`]` move over the fixes and words, `u` undoes a
+//!   fix, a word's card is answered with `⏎` or a typed word (`e`), and
+//!   `space` plays its moment. From 100 columns a summary panel beside it
+//!   lists the notes.
+//!   [`run_review`] runs it until it asks for something
+//!   ([`ReviewAction`]).
 //!
 //! All draw in the [`Theme`] [`Theme::load`] reads from the Omarchy theme,
 //! or with no colour at all under `NO_COLOR`.
@@ -43,6 +52,7 @@ mod level;
 mod logo;
 mod processing;
 mod render;
+mod review;
 mod run;
 mod screen;
 mod setup;
@@ -54,7 +64,13 @@ pub use processing::{
     FixCounts, Processing, ProcessingAction, ProcessingFailure, ProcessingJob, ProcessingState,
     ProcessingWait,
 };
-pub use run::{Ended, Event, InputThread, RunError, run, run_home, run_processing, run_setup};
+pub use review::{
+    BandItem, Candidate, Card, CorrectionId, Counts, Marker, NoteLine, Piece, Review, ReviewAction,
+    ReviewBand, ReviewHeader, ReviewText, TermOutcome, TermRow, TextLine, TextSource,
+};
+pub use run::{
+    Ended, Event, InputThread, RunError, run, run_home, run_processing, run_review, run_setup,
+};
 pub use screen::{Recording, Unfinished};
 pub use setup::{
     Choice, Device, Devices, EngineOption, EngineStatus, Engines, Listen, Setup, SetupAction,
