@@ -8,7 +8,9 @@
 //! committed together. Each chunk is gated between the chunks before and
 //! after it, with the changes in place in them so far, this run's included
 //! ([`chunk`]). The text the gate reads is the newest revision's, Review's
-//! changes included, with the fixes not yet written to one ([`in_place`]).
+//! changes included, with the fixes not yet written to one ([`in_place`]);
+//! Review's word wins over such a fix, which a run's end then drops
+//! ([`settle`], #367).
 //! At the end, the yeses the gate refused are ranked as "to
 //! check" cards up to the cap, leaving out those on words an applied fix
 //! changed or whose reading would read words twice in that text, a card
@@ -105,6 +107,7 @@ pub(crate) mod chunk;
 pub(crate) mod fake;
 pub(crate) mod loading;
 mod repeats;
+pub(crate) mod settle;
 pub(crate) mod sources;
 pub(crate) mod suspects;
 
@@ -858,49 +861,15 @@ impl Held {
 }
 
 /// The changes in place in a session's text, as rule 5 reads it (#360),
-/// each once and clear of the others. First the applied fixes among
-/// `proposals` not yet written to a revision (a run stopped before
-/// placing, or this run's own): a run's end writes them on the newest
-/// revision, so they win over what it shows on their words. Then each
-/// change the newest revision shows in `lines` (a fix, a word the user
-/// accepted or typed on Review), unless it touches an unwritten fix's
-/// words or reads as the words heard: an undone fix is no change. So a
-/// fix the user undid isn't in place, and their own words are.
+/// each once and clear of the others: each change the newest revision
+/// shows in `lines` (a fix, a word the user accepted or typed on Review),
+/// unless it reads as the words heard (an undone fix is no change), then
+/// each applied fix among `proposals` not yet written to a revision that
+/// the run's end will write. Review's word wins over such a fix (#367;
+/// [`settle`]), so a fix the user undid isn't in place, and their own
+/// words are.
 pub(crate) fn in_place(lines: &[FinalLine], proposals: &[Proposal]) -> Vec<Change> {
-    let mut changes: Vec<Change> = Vec::new();
-    // The unwritten fixes' words by chunk, so each check reads its own
-    // chunk's alone, not every fix of the session.
-    let mut unwritten: BTreeMap<ChunkKey, BTreeSet<WordSpan>> = BTreeMap::new();
-    for p in proposals
-        .iter()
-        .filter(|p| p.outcome == Outcome::Applied(None))
-    {
-        let at = &p.proposed;
-        // Fixes merged into one change carry the same words and text.
-        if unwritten.entry(at.chunk).or_default().insert(at.words) {
-            changes.push(Change {
-                chunk: at.chunk,
-                words: at.words,
-                text: at.replacement.clone(),
-            });
-        }
-    }
-    for line in lines {
-        let chunk = line.heard.key();
-        let fixes = unwritten.get(&chunk);
-        for shown in &line.changes {
-            let under = fixes.is_some_and(|f| f.iter().any(|w| w.overlaps(shown.words)));
-            let as_heard = heard(line, shown.words).as_deref() == Some(shown.text.as_str());
-            if !as_heard && !under {
-                changes.push(Change {
-                    chunk,
-                    words: shown.words,
-                    text: shown.text.clone(),
-                });
-            }
-        }
-    }
-    changes
+    settle::settle(lines, proposals).in_place
 }
 
 /// `words` of `line` as heard, as Review writes them back when a fix is

@@ -125,11 +125,15 @@ fn applied(first: u32, last: u32, text: &str) -> NewProposal {
 
 /// Each to-rank proposal's term that can be a card, best first.
 fn terms(proposals: &[Proposal]) -> Vec<String> {
-    to_rank(proposals, &applied_fixes(proposals), &Text::new(&[], &[]))
-        .0
-        .iter()
-        .map(|p| p.proposed.term.clone())
-        .collect()
+    to_rank(
+        proposals,
+        &applied_fixes(proposals, &Settled::default()),
+        &Text::new(&[], &[]),
+    )
+    .0
+    .iter()
+    .map(|p| p.proposed.term.clone())
+    .collect()
 }
 
 /// One card per ten minutes of recording, rounded up.
@@ -743,7 +747,7 @@ fn a_card_rule_5_cannot_place_reads_twice() {
         .unwrap();
     let proposals = store.proposals(SESSION).unwrap();
     let chunks: Vec<Chunk> = chunks.iter().filter_map(chunk_of).collect();
-    let fixes: Vec<Change> = applied_fixes(&proposals)
+    let fixes: Vec<Change> = applied_fixes(&proposals, &Settled::default())
         .iter()
         .map(|fix| Change {
             chunk: fix.proposed.chunk,

@@ -40,7 +40,15 @@
 //! changes read twice in a way it didn't. The changes in place are the
 //! ones the newest revision shows, with the fixes not yet written to one
 //! ([`super::in_place`], #360), as the gate reads them: a word the user
-//! accepted or typed on Review counts, and a fix they undid doesn't. A card the gate refused for another rule
+//! accepted or typed on Review counts, and a fix they undid doesn't.
+//!
+//! **Fixes not yet written that Review got to first** (#367). A run
+//! stopped before its end leaves its fixes unwritten, and Review can write
+//! while the job waits. The run's end settles them first
+//! ([`super::settle`]): one whose words the user changed or reviewed since
+//! is dropped as overruled, and one that would now read words twice with
+//! the text Review left is dropped as reading twice. Neither is written,
+//! and neither supersedes a card, leaves out a yes or counts as in place. A card the gate refused for another rule
 //! never met rule 5, and a fix applied since, beside it or just across a
 //! chunk's edge, can change what it reads beside: a card "type" for
 //! "tyype" just before a later fix's "type 2 diabetes". A card shown
@@ -69,10 +77,13 @@ use std::time::Duration;
 
 use nota_checks::would_read_twice;
 use nota_core::decide::Probability;
-use nota_store::{Change, ChunkKey, Decided, FinalLine, Outcome, Placing, Proposal, Refusal};
+use nota_store::{
+    Change, ChunkKey, Decided, FinalLine, Outcome, Placing, Proposal, Refusal, WordSpan,
+};
 
 use super::chunk::{self, Applied, Before, Chunk};
-use super::{chunk_of, in_place};
+use super::chunk_of;
+use super::settle::{Settled, settle};
 
 #[cfg(test)]
 mod tests;
@@ -143,21 +154,22 @@ fn reads_twice(yes: &Proposal) -> bool {
     )
 }
 
-/// A session's text as rule 5 reads a card in it: its chunks in session
-/// order, and the changes in place in each.
-struct Text<'a> {
+/// A session's text as rule 5 reads a card, or a fix not yet written
+/// ([`super::settle`]), in it: its chunks in session order, and the
+/// changes in place in each.
+pub(super) struct Text<'a> {
     /// The chunks with words, in session order.
     chunks: &'a [Chunk],
     /// Where each chunk is in `chunks`.
     at: BTreeMap<ChunkKey, usize>,
-    /// The changes in place in each chunk ([`in_place`]).
+    /// The changes in place in each chunk ([`super::in_place`]).
     applied: Applied,
 }
 
 impl<'a> Text<'a> {
     /// The session's `chunks`, with the changes `in_place` (each once and
     /// clear of the others).
-    fn new(chunks: &'a [Chunk], in_place: &[Change]) -> Self {
+    pub(super) fn new(chunks: &'a [Chunk], in_place: &[Change]) -> Self {
         let applied = Applied::new(in_place);
         let at = chunks
             .iter()
@@ -179,32 +191,51 @@ impl<'a> Text<'a> {
     /// that overlaps a change, can't be placed, so it does.
     fn reads_twice(&self, card: &Proposal) -> bool {
         let at = &card.proposed;
-        let Some((&i, chunk)) = self
+        self.reads_twice_at(at.chunk, at.words, &at.replacement)
+    }
+
+    /// Whether `replacement` in place of `words` of `chunk` would read
+    /// words twice with the changes in place, as [`Self::reads_twice`]
+    /// says of a card.
+    pub(super) fn reads_twice_at(
+        &self,
+        chunk: ChunkKey,
+        words: WordSpan,
+        replacement: &str,
+    ) -> bool {
+        let Some((&i, at_chunk)) = self
             .at
-            .get(&at.chunk)
+            .get(&chunk)
             .and_then(|i| Some((i, self.chunks.get(*i)?)))
         else {
             return false;
         };
         let previous = i.checked_sub(1).and_then(|p| self.chunks.get(p));
         let before = Before {
-            applied: self.applied.of(at.chunk),
+            applied: self.applied.of(chunk),
             previous: self.applied.beside(previous),
             next: self.applied.beside(self.chunks.get(i + 1)),
             ..Before::NONE
         };
-        let Some(changed) = chunk::changed(chunk, &before) else {
+        let Some(changed) = chunk::changed(at_chunk, &before) else {
             return true;
         };
-        would_read_twice(&changed, chunk.bytes(at.words), &at.replacement).unwrap_or(true)
+        would_read_twice(&changed, at_chunk.bytes(words), replacement).unwrap_or(true)
+    }
+
+    /// Notes `change` as in place, unless a change to its words is noted
+    /// already.
+    pub(super) fn add(&mut self, change: &Change) {
+        self.applied.add(change.chunk, change.words, &change.text);
     }
 }
 
-/// The applied fixes among `proposals`, written or not.
-fn applied_fixes(proposals: &[Proposal]) -> Vec<&Proposal> {
+/// The applied fixes among `proposals`, written or not, but for those
+/// `settled` drops: those are never written.
+fn applied_fixes<'a>(proposals: &'a [Proposal], settled: &Settled) -> Vec<&'a Proposal> {
     proposals
         .iter()
-        .filter(|p| matches!(p.outcome, Outcome::Applied(_)))
+        .filter(|p| matches!(p.outcome, Outcome::Applied(_)) && !settled.drops(p.id))
         .collect()
 }
 
@@ -256,9 +287,10 @@ fn to_rank<'a>(
 /// makes (fixes merged into one change carry the same words and text, so
 /// each is written once).
 pub(crate) fn placing(proposals: &[Proposal], recorded: Duration, lines: &[FinalLine]) -> Placing {
-    let fixes = applied_fixes(proposals);
+    let settled = settle(lines, proposals);
+    let fixes = applied_fixes(proposals, &settled);
     let chunks: Vec<Chunk> = lines.iter().filter_map(chunk_of).collect();
-    let text = Text::new(&chunks, &in_place(lines, proposals));
+    let text = Text::new(&chunks, &settled.in_place);
     let (shown, superseded) = shown(proposals, &fixes, &text);
     let room = card_cap(recorded).saturating_sub(shown.len());
     let (ranked, changed) = to_rank(proposals, &fixes, &text);
@@ -268,11 +300,12 @@ pub(crate) fn placing(proposals: &[Proposal], recorded: Duration, lines: &[Final
         cards: cards.iter().map(|p| p.id).collect(),
         over_cap: over.iter().chain(&changed).map(|p| p.id).collect(),
         superseded: superseded.iter().map(|p| p.id).collect(),
+        dropped: settled.dropped.clone(),
         ..Placing::default()
     };
     for p in proposals
         .iter()
-        .filter(|p| p.outcome == Outcome::Applied(None))
+        .filter(|p| p.outcome == Outcome::Applied(None) && !settled.drops(p.id))
     {
         placing.applied.push(p.id);
         let key = (p.proposed.chunk, p.proposed.words);
