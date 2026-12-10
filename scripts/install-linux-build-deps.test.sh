@@ -17,10 +17,13 @@ cat >"$dir/bin/sleep" <<'EOF'
 echo "sleep $*" >>"$STUB_DIR/calls"
 EOF
 # apt-get logs each call; the Nth install plays line N of $STUB_DIR/installs
-# (ok, missing, or broken), and the last line repeats once they run out.
+# (ok, missing, mixed or broken), and the last line repeats once they run out.
 cat >"$dir/bin/apt-get" <<'EOF'
 #!/usr/bin/env bash
-echo "apt-get $1" >>"$STUB_DIR/calls"
+case $1 in
+  update) echo "apt-get $*" >>"$STUB_DIR/calls" ;;
+  *) echo "apt-get $1" >>"$STUB_DIR/calls" ;;
+esac
 case $1 in
   update) [[ ! -e $STUB_DIR/update-fails ]] || exit 100 ;;
   install)
@@ -32,8 +35,15 @@ case $1 in
     case $outcome in
       ok) echo "Setting up pkg-config" ;;
       missing)
+        # As apt prints them, with the two extra lines for a dotted name.
         echo "E: Unable to locate package libpipewire-0.3-dev" >&2
+        echo "E: Couldn't find any package by glob 'libpipewire-0.3-dev'" >&2
+        echo "E: Couldn't find any package by regex 'libpipewire-0.3-dev'" >&2
         echo "E: Unable to locate package libclang-dev" >&2
+        exit 100 ;;
+      mixed)
+        echo "E: Unable to locate package libclang-dev" >&2
+        echo "E: Package 'libasound2-dev' has no installation candidate" >&2
         exit 100 ;;
       broken)
         echo "E: Sub-process /usr/bin/dpkg returned an error code (1)" >&2
@@ -72,22 +82,31 @@ out_has() {
   grep -qF -- "$1" "$STUB_DIR/out" || fail "output lacks '$1': $(cat "$STUB_DIR/out")"
 }
 
-run ok 0 "apt-get update,apt-get install" ok
+run ok 0 "apt-get update -qq,apt-get install" ok
+# apt's own output still reaches the job's log.
+out_has "Setting up pkg-config"
 
-run missing-once 0 "apt-get update,apt-get install,sleep 15,apt-get update,apt-get install" missing ok
+# A retry refreshes the index without -qq, so a broken refresh shows why.
+run missing-once 0 "apt-get update -qq,apt-get install,sleep 15,apt-get update,apt-get install" missing ok
 out_has "could not locate libclang-dev libpipewire-0.3-dev; refreshing the index and retrying (1 of 3)"
+out_has "E: Unable to locate package libclang-dev"
 
-run missing-twice 0 "apt-get update,apt-get install,sleep 15,apt-get update,apt-get install,sleep 15,apt-get update,apt-get install" missing missing ok
+run missing-twice 0 "apt-get update -qq,apt-get install,sleep 15,apt-get update,apt-get install,sleep 15,apt-get update,apt-get install" missing missing ok
 
-run missing-always 1 "apt-get update,apt-get install,sleep 15,apt-get update,apt-get install,sleep 15,apt-get update,apt-get install" missing
+run missing-always 100 "apt-get update -qq,apt-get install,sleep 15,apt-get update,apt-get install,sleep 15,apt-get update,apt-get install" missing
 out_has "could not locate after 3 attempts: libclang-dev libpipewire-0.3-dev"
 
-run broken 100 "apt-get update,apt-get install" broken
+run broken 100 "apt-get update -qq,apt-get install" broken
+out_has "apt-get install failed (exit 100)"
+out_has "E: Sub-process /usr/bin/dpkg returned an error code (1)"
+
+# A missing package beside another error is that other error: no retry.
+run mixed 100 "apt-get update -qq,apt-get install" mixed
 out_has "apt-get install failed (exit 100)"
 
 # A missing package on the retry still counts, then another error stops it.
-run missing-then-broken 100 "apt-get update,apt-get install,sleep 15,apt-get update,apt-get install" missing broken
+run missing-then-broken 100 "apt-get update -qq,apt-get install,sleep 15,apt-get update,apt-get install" missing broken
 
-run update-fails 100 "apt-get update" ok
+run update-fails 100 "apt-get update -qq" ok
 
 exit "$status"

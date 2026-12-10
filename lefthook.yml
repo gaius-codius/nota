@@ -53,9 +53,8 @@ pre-push:
       # check-clippy-bans.sh's, check-test-targets.sh's,
       # check-mutants-pins.sh's and install-linux-build-deps.sh's tests, and
       # the crash runner's against stand-ins (no FUSE or LazyFS; the real
-      # sweep stays a manual gate). CI
-      # runs these, the other scripts' tests and check-mutants-pins.sh itself
-      # in its Script tests job.
+      # sweep stays a manual gate). CI runs these, the other scripts' tests
+      # and check-mutants-pins.sh itself in its Script tests job.
       run: scripts/check-clippy-bans.test.sh && scripts/check-test-targets.test.sh && scripts/check-mutants-pins.test.sh && scripts/install-linux-build-deps.test.sh && scripts/lazyfs-crash.test.sh
     doctest:
       run: cargo test --workspace --locked --doc
