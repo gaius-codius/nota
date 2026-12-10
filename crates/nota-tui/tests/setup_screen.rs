@@ -181,7 +181,7 @@ fn m3_setup(chosen: usize) -> Setup {
                 label: "pharmacy v1".to_owned(),
                 title: "Pharmacy · 9 Oct".to_owned(),
             }],
-            Some(0),
+            &[0],
         )
         .with_engines(engines(chosen));
     setup.set_devices(devices());
@@ -341,5 +341,32 @@ fn setup_engines_long_endpoint_name() {
 fn setup_m3_long_endpoint_name() {
     let mut setup = m3_setup(0).with_engines(with_endpoint(3, long_endpoint()));
     let terminal = draw(&mut setup, 62, 20);
+    insta::assert_snapshot!(terminal.backend());
+}
+
+/// Acceptance (#347): two packs chosen with `+`, the cursor on Subject:
+/// both packs have `●`, and the footer offers `- drop` but no `+ add`,
+/// since every pack is chosen.
+#[test]
+fn setup_m3_several_packs() {
+    let mut setup = Setup::new("9 Oct, 14:05", "parakeet", Theme::default())
+        .with_subjects(
+            vec![
+                Subject {
+                    label: "pharmacy v1".to_owned(),
+                    title: "Pharmacy · 9 Oct".to_owned(),
+                },
+                Subject {
+                    label: "chemistry v2".to_owned(),
+                    title: "Chemistry · 9 Oct".to_owned(),
+                },
+            ],
+            &[0, 1],
+        )
+        .with_engines(engines(0));
+    setup.set_devices(devices());
+    // Up to the Subject row, from the sources.
+    press(&mut setup, KeyCode::BackTab);
+    let terminal = draw(&mut setup, 72, 20);
     insta::assert_snapshot!(terminal.backend());
 }

@@ -170,7 +170,7 @@ fn screen_for(
 ) -> (nota_tui::Setup, Option<engines::Shown>) {
     let subject = remembered.and_then(|last| last.subject.as_ref());
     let setup = nota_tui::Setup::new(&page.title, page.engines, page.theme)
-        .with_subjects(subjects(page), chosen_subject(subject, page.packs));
+        .with_subjects(subjects(page), &chosen_subjects(subject, page.packs));
     let (setup, shown) = with_engines(setup, page.transcriber, default);
     let setup = match remembered {
         Some(last) => setup.remembering(last.listen, last.system.clone(), last.microphone.clone()),
@@ -230,15 +230,27 @@ fn capitalised(text: &str) -> String {
     })
 }
 
-/// The subject Setup opens on, by its place in `packs`: the remembered
-/// one, none if none was, else the first pack. A remembered pack that's no
-/// longer installed gives way to the first.
-fn chosen_subject(remembered: Option<&Subject>, packs: &[Pack]) -> Option<usize> {
-    let first = (!packs.is_empty()).then_some(0);
-    match remembered {
-        Some(Subject::None) => None,
-        Some(Subject::Pack(chosen)) => packs.iter().position(|p| chosen.is(p)).or(first),
-        None => first,
+/// The subjects Setup opens on, by their places in `packs`, in order: the
+/// remembered packs still installed, none if none was chosen, else the
+/// first pack. Remembered packs that are all no longer installed give way
+/// to the first.
+fn chosen_subjects(remembered: Option<&Subject>, packs: &[Pack]) -> Vec<usize> {
+    let first: Vec<usize> = (!packs.is_empty()).then_some(0).into_iter().collect();
+    let Some(remembered) = remembered else {
+        return first;
+    };
+    let chosen = remembered.packs();
+    if chosen.is_empty() {
+        return Vec::new();
+    }
+    let installed: Vec<usize> = chosen
+        .iter()
+        .filter_map(|chosen| packs.iter().position(|p| chosen.is(p)))
+        .collect();
+    if installed.is_empty() {
+        first
+    } else {
+        installed
     }
 }
 
@@ -272,10 +284,14 @@ fn start(
     note: Option<String>,
     shown: Option<engines::Shown>,
 ) -> Done {
-    let subject = choice
-        .subject
-        .and_then(|at| packs.get(at))
-        .map_or(Subject::None, |pack| Subject::Pack(ChosenPack::of(pack)));
+    let subject = Subject::of(
+        choice
+            .subjects
+            .iter()
+            .filter_map(|&at| packs.get(at))
+            .map(ChosenPack::of)
+            .collect(),
+    );
     let kept = Remembered {
         listen: choice.listen,
         system: choice.system.clone(),
@@ -339,13 +355,32 @@ pub(super) fn last_session_choice(
         .cloned()
         .collect();
     choice.packs.retain(|pack| !gone.contains(pack));
-    let note = gone.first().map(|pack| {
-        format!(
-            "the last subject's pack {} {} isn't installed, so this recording has none",
-            pack.name, pack.version
-        )
-    });
+    let note = gone_note(&gone, choice.packs.is_empty());
     (choice, note)
+}
+
+/// What `R` says of the last subject's packs that are `gone`, if any: each
+/// by name and version, and whether the recording has none left (`none`)
+/// or goes on with the rest.
+fn gone_note(gone: &[ChosenPack], none: bool) -> Option<String> {
+    let named: Vec<String> = gone
+        .iter()
+        .map(|pack| format!("{} {}", pack.name, pack.version))
+        .collect();
+    let (packs, are, them) = match named.len() {
+        0 => return None,
+        1 => ("pack", "isn't", "it"),
+        _ => ("packs", "aren't", "them"),
+    };
+    let after = if none {
+        "has none".to_owned()
+    } else {
+        format!("goes without {them}")
+    };
+    Some(format!(
+        "the last subject's {packs} {} {are} installed, so this recording {after}",
+        named.join(", ")
+    ))
 }
 
 /// What Setup chose last: the file Setup keeps, else the last recording's

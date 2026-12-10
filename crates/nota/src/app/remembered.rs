@@ -16,12 +16,16 @@
 //! system default
 //! microphone device alsa_input.usb-Seiren_Mini
 //! subject pack 3f…(64 hex digits)… pharmacy 2026.11
+//! also pack 8a…(64 hex digits)… chemistry 2
 //! decider claude
 //! ```
 //!
 //! A line that's missing is the default (the system audio, on the default
 //! devices, the local decider), and a missing subject is none remembered.
-//! `subject none` is a choice of none. Lines with a name this version
+//! `subject none` is a choice of none. A subject of several packs names
+//! the first on the `subject` line and each of the rest, in order, on an
+//! `also` line, so a version that knows only one pack reads the first.
+//! Lines with a name this version
 //! doesn't know are skipped, so a later version can add some. In a
 //! device's name, `\` is written `\\`, a line break `\n` and a carriage
 //! return `\r`, as in a session's kept row; a pack is written as a
@@ -39,7 +43,7 @@ use nota_core::recorder::{Input, Setup};
 use nota_recorder::fs::{Fs, FsFile as _};
 use nota_tui::Listen;
 
-use crate::choice::{ChosenPack, Decider, SessionChoice, pack_text, parse_pack};
+use crate::choice::{ChosenPack, Decider, MAX_PACKS, SessionChoice, pack_text, parse_pack};
 use crate::library::kept::{escape, unescape};
 
 /// The file's name in the data directory.
@@ -54,8 +58,9 @@ const DEFAULT_FILE: &str = "engines.txt";
 /// Its first line.
 const DEFAULT_HEADER: &str = "nota engines 1";
 
-/// The longest file read: the file is a few lines.
-const MAX_LEN: usize = 16 * 1024;
+/// The longest file read: a few lines, and one for each pack, up to
+/// [`MAX_PACKS`] of them, as a session's choice allows.
+const MAX_LEN: usize = 64 * 1024;
 
 /// What Setup chose: what to listen to, and each source's device.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,8 +83,27 @@ pub(super) struct Remembered {
 pub(super) enum Subject {
     /// No pack.
     None,
-    /// This pack.
-    Pack(ChosenPack),
+    /// These packs, one or more, in the order chosen, each once.
+    Packs(Vec<ChosenPack>),
+}
+
+impl Subject {
+    /// `packs` as a subject: none if there are none.
+    pub(super) fn of(packs: Vec<ChosenPack>) -> Self {
+        if packs.is_empty() {
+            Self::None
+        } else {
+            Self::Packs(packs)
+        }
+    }
+
+    /// The packs, in the order chosen; none for none.
+    pub(super) fn packs(&self) -> &[ChosenPack] {
+        match self {
+            Self::None => &[],
+            Self::Packs(packs) => packs,
+        }
+    }
 }
 
 impl Remembered {
@@ -95,15 +119,14 @@ impl Remembered {
         }
     }
 
-    /// What the session keeps of this: its pack, if one is remembered,
+    /// What the session keeps of this: its packs, if any are remembered,
     /// and its decider.
     pub(super) fn choice(&self) -> SessionChoice {
-        let packs = match &self.subject {
-            Some(Subject::Pack(pack)) => vec![pack.clone()],
-            Some(Subject::None) | None => Vec::new(),
-        };
         SessionChoice {
-            packs,
+            packs: self
+                .subject
+                .as_ref()
+                .map_or_else(Vec::new, |subject| subject.packs().to_vec()),
             decider: self.decider,
             // The app fills in the endpoint's address as it starts.
             endpoint: None,
@@ -241,9 +264,15 @@ fn encode(remembered: &Remembered) -> String {
         input("system", &remembered.system),
         input("microphone", &remembered.microphone),
     ];
-    match &remembered.subject {
-        Some(Subject::None) => lines.push("subject none".to_owned()),
-        Some(Subject::Pack(pack)) => lines.push(format!("subject pack {}", pack_text(pack))),
+    match remembered.subject.as_ref().map(Subject::packs) {
+        Some([]) => lines.push("subject none".to_owned()),
+        Some([first, rest @ ..]) => {
+            lines.push(format!("subject pack {}", pack_text(first)));
+            lines.extend(
+                rest.iter()
+                    .map(|pack| format!("also pack {}", pack_text(pack))),
+            );
+        }
         None => {}
     }
     lines.push(format!("decider {}", remembered.decider.as_str()));
@@ -265,8 +294,13 @@ fn decode(bytes: &[u8]) -> Result<Remembered, String> {
         ..Remembered::both()
     };
     let mut seen = Vec::new();
+    let mut also = Vec::new();
     for line in lines {
         let (name, value) = line.split_once(' ').unwrap_or((line, ""));
+        if name == "also" {
+            also.push(also_pack(value, also.len())?);
+            continue;
+        }
         if !["listen", "system", "microphone", "subject", "decider"].contains(&name) {
             continue;
         }
@@ -282,7 +316,37 @@ fn decode(bytes: &[u8]) -> Result<Remembered, String> {
             _ => remembered.microphone = input(value)?,
         }
     }
+    if !also.is_empty() {
+        remembered.subject = Some(with_also(remembered.subject, also)?);
+    }
     Ok(remembered)
+}
+
+/// The pack an `also` line's `value` names, when `count` came before it.
+fn also_pack(value: &str, count: usize) -> Result<ChosenPack, String> {
+    // The subject's own pack is one more.
+    if count + 1 >= MAX_PACKS {
+        return Err(format!("more than {MAX_PACKS} packs"));
+    }
+    match value.strip_prefix("pack ") {
+        Some(pack) => parse_pack(pack),
+        None => Err(format!("not a pack: {value:?}")),
+    }
+}
+
+/// `subject` with the `also` lines' packs after its own: they need a
+/// subject of packs, and no pack may be named twice.
+fn with_also(subject: Option<Subject>, also: Vec<ChosenPack>) -> Result<Subject, String> {
+    let Some(Subject::Packs(mut packs)) = subject else {
+        return Err("also packs without a subject pack".to_owned());
+    };
+    for pack in also {
+        if packs.contains(&pack) {
+            return Err(format!("pack {} twice", pack.name));
+        }
+        packs.push(pack);
+    }
+    Ok(Subject::Packs(packs))
 }
 
 /// What `value` says to listen to.
@@ -295,13 +359,13 @@ fn listen(value: &str) -> Result<Listen, String> {
     }
 }
 
-/// The subject `value` says: `none`, or `pack` and the pack.
+/// The subject `value` says: `none`, or `pack` and the first pack.
 fn subject(value: &str) -> Result<Subject, String> {
     if value == "none" {
         return Ok(Subject::None);
     }
     match value.strip_prefix("pack ") {
-        Some(pack) => Ok(Subject::Pack(parse_pack(pack)?)),
+        Some(pack) => Ok(Subject::Packs(vec![parse_pack(pack)?])),
         None => Err(format!("not a subject: {value:?}")),
     }
 }

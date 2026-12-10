@@ -28,6 +28,11 @@
 //!
 //! The title starts as the chosen subject's (`Pharmacy · 9 Oct`), or the
 //! date and time with none, and follows the subject until it's typed in.
+//!
+//! A session can use several packs. `←→` picks one pack, or none; with more
+//! than one installed, `+` keeps the pack `←→` is on and moves to the next
+//! one, so both are chosen (`● pharmacy v1   ● chemistry v2   ○ none`).
+//! `-` drops the pack `←→` is on. The title follows the first pack chosen.
 //! `m` opens the engines screen ([`Engines`]), where the decider is
 //! chosen; the engines line names it, with `☁` and who the transcript is
 //! sent to when it leaves the machine.
@@ -188,9 +193,10 @@ pub struct Choice {
     pub system: Input,
     /// Where the microphone is recorded from.
     pub microphone: Input,
-    /// The subject, by its place in what [`Setup::with_subjects`] gave, or
-    /// `None` for none.
-    pub subject: Option<usize>,
+    /// The chosen subjects, by their places in what
+    /// [`Setup::with_subjects`] gave, in the order they were chosen; empty
+    /// for none.
+    pub subjects: Vec<usize>,
     /// The decider, by its place in [`Engines::deciders`], or `None` if
     /// Setup was given no engines.
     pub decider: Option<usize>,
@@ -221,7 +227,7 @@ pub enum SetupAction {
 enum Field {
     /// The title, which takes typing.
     Title,
-    /// The subject: `←→` picks a pack or none.
+    /// The subject: `←→` picks a pack or none, `+` adds one, `-` drops one.
     Subject,
     /// The sources: `↑↓` picks one, `←→` its device.
     Listen,
@@ -261,8 +267,12 @@ pub struct Setup {
     subject_row: bool,
     /// The subjects offered besides none.
     subjects: Vec<Subject>,
-    /// The chosen subject, by its place in `subjects`, or none.
+    /// The subject `←→` is on, by its place in `subjects`, or none. A pack
+    /// it's on is chosen.
     subject: Option<usize>,
+    /// The packs `+` kept, by their places in `subjects`, in the order
+    /// kept: chosen besides the one `←→` is on, wherever it moves.
+    kept: Vec<usize>,
     /// The engines screen, if Setup was given engines.
     engines: Option<EnginesScreen>,
     field: Field,
@@ -296,6 +306,7 @@ impl Setup {
             subject_row: false,
             subjects: Vec::new(),
             subject: None,
+            kept: Vec::new(),
             engines: None,
             field: Field::Listen,
             listen: Listen::System,
@@ -320,13 +331,14 @@ impl Setup {
         self
     }
 
-    /// Offers `subjects` and none in a Subject row, with `chosen` (its place
-    /// in `subjects`, or `None` for none) chosen; a place past the list is
-    /// none. The title follows the chosen subject until it's typed in.
-    /// Control and bidirectional formatting characters are dropped from
-    /// each label and title.
+    /// Offers `subjects` and none in a Subject row, with `chosen` (their
+    /// places in `subjects`, in order; none for none) chosen. A place past
+    /// the list, or one given twice, is left out. `←→` starts on the last
+    /// one, and `+` has kept the others. The title follows the first chosen
+    /// subject until it's typed in. Control and bidirectional formatting
+    /// characters are dropped from each label and title.
     #[must_use]
-    pub fn with_subjects(mut self, subjects: Vec<Subject>, chosen: Option<usize>) -> Self {
+    pub fn with_subjects(mut self, subjects: Vec<Subject>, chosen: &[usize]) -> Self {
         self.subjects = subjects
             .into_iter()
             .map(|subject| Subject {
@@ -335,7 +347,14 @@ impl Setup {
             })
             .collect();
         self.subject_row = true;
-        self.subject = chosen.filter(|&at| at < self.subjects.len());
+        let mut kept = Vec::new();
+        for &at in chosen {
+            if at < self.subjects.len() && !kept.contains(&at) {
+                kept.push(at);
+            }
+        }
+        self.subject = kept.pop();
+        self.kept = kept;
         self.follow_subject();
         self
     }
@@ -401,16 +420,27 @@ impl Setup {
             listen: self.listen,
             system: self.system.clone(),
             microphone: self.microphone.clone(),
-            subject: self.subject,
+            subjects: self.chosen_subjects(),
             decider: self.engines.as_ref().map(|e| e.engines.chosen),
         }
     }
 
-    /// The title a recording starts with unless one is typed: the chosen
-    /// subject's, or the date and time with none.
+    /// The chosen subjects, by their places in `subjects`: the kept ones in
+    /// the order kept, then the one `←→` is on, if it's a pack not kept.
+    fn chosen_subjects(&self) -> Vec<usize> {
+        let mut chosen = self.kept.clone();
+        if let Some(at) = self.subject.filter(|at| !self.kept.contains(at)) {
+            chosen.push(at);
+        }
+        chosen
+    }
+
+    /// The title a recording starts with unless one is typed: the first
+    /// chosen subject's, or the date and time with none.
     fn current_default(&self) -> &str {
-        self.subject
-            .and_then(|at| self.subjects.get(at))
+        self.chosen_subjects()
+            .first()
+            .and_then(|&at| self.subjects.get(at))
             .map_or(&self.default_title, |subject| &subject.title)
     }
 
@@ -447,7 +477,9 @@ impl Setup {
     /// - `tab` moves to the next field (the title, the subject if offered,
     ///   the sources), and `shift+tab` to the one before.
     /// - On the title, typing fills it and `backspace` deletes.
-    /// - On the subject, `←→` picks a pack or none.
+    /// - On the subject, `←→` picks a pack or none. With more than one pack,
+    ///   `+` keeps the pack it's on and moves to the next one not chosen, and
+    ///   `-` drops the pack it's on.
     /// - On the sources, `↑↓` picks System audio, Microphone or Both, and
     ///   `←→` picks the chosen source's device, the default among them.
     /// - Off the title, `m` opens the engines screen if Setup has engines.
@@ -515,12 +547,14 @@ impl Setup {
         }
     }
 
-    /// Picks the subject before or after the chosen one, none last,
-    /// wrapping round.
+    /// Picks the subject before or after the one `←→` is on, none last,
+    /// wrapping round; or adds or drops a pack.
     fn subject_key(&mut self, code: KeyCode) {
         let step = match code {
             KeyCode::Left | KeyCode::Char('h') => Step::Back,
             KeyCode::Right | KeyCode::Char('l') => Step::Forward,
+            KeyCode::Char('+') => return self.add_subject(),
+            KeyCode::Char('-') => return self.drop_subject(),
             _ => return,
         };
         // The packs in order, then none, as the row lists them.
@@ -531,6 +565,50 @@ impl Setup {
             Step::Forward => (at + 1) % count,
         };
         self.subject = (to < self.subjects.len()).then_some(to);
+        self.follow_subject();
+    }
+
+    /// Whether `+` adds a pack: more than one is installed and one isn't
+    /// chosen yet.
+    fn can_add(&self) -> bool {
+        self.subjects.len() > 1 && self.chosen_subjects().len() < self.subjects.len()
+    }
+
+    /// Whether `-` drops a pack: `←→` is on one, and another is chosen
+    /// with it. With one chosen, `←→` picks another or none.
+    fn can_drop(&self) -> bool {
+        self.subject.is_some() && self.chosen_subjects().len() > 1
+    }
+
+    /// `+`: keeps the pack `←→` is on, if it's on one, and moves to the
+    /// next pack not chosen, which is chosen with it. Nothing while one
+    /// pack or none is installed, or every pack is chosen.
+    fn add_subject(&mut self) {
+        if !self.can_add() {
+            return;
+        }
+        if let Some(at) = self.subject
+            && !self.kept.contains(&at)
+        {
+            self.kept.push(at);
+        }
+        // From the pack after the one `←→` is on, or the first from none.
+        let from = self.subject.map_or(0, |at| at + 1);
+        let count = self.subjects.len();
+        self.subject = (0..count)
+            .map(|step| (from + step) % count)
+            .find(|at| !self.kept.contains(at));
+        self.follow_subject();
+    }
+
+    /// `-`: drops the pack `←→` is on from the chosen ones, and moves to
+    /// the last pack kept, or none if no other was kept.
+    fn drop_subject(&mut self) {
+        if !self.can_drop() {
+            return;
+        }
+        self.kept.retain(|&at| Some(at) != self.subject);
+        self.subject = self.kept.pop();
         self.follow_subject();
     }
 
@@ -758,7 +836,15 @@ impl Setup {
         left.extend(key("  tab", " next"));
         match self.field {
             Field::Title => {}
-            Field::Subject => left.extend(key("  ←→", " subject")),
+            Field::Subject => {
+                left.extend(key("  ←→", " subject"));
+                if self.can_add() {
+                    left.extend(key("  +", " add"));
+                }
+                if self.can_drop() {
+                    left.extend(key("  -", " drop"));
+                }
+            }
             Field::Listen => {
                 left.extend(key("  ↑↓", " source"));
                 if self.listen.source().is_some() {
@@ -866,19 +952,28 @@ impl Setup {
         ])
     }
 
-    /// `  Subject    ● pharmacy v1   ○ none`, cut to `width` columns.
+    /// `  Subject    ● pharmacy v1   ○ none`, cut to `width` columns. Every
+    /// chosen pack has `●`, and none has it when no pack is chosen. With
+    /// several chosen, the one `←→` is on is underlined while the row has
+    /// the cursor, so `-` says which it drops.
     fn subject_line(&self, width: usize) -> Line<'static> {
-        let chosen = self.subject.unwrap_or(self.subjects.len());
+        let on = self.subject.unwrap_or(self.subjects.len());
+        let chosen = self.chosen_subjects();
+        let several = chosen.len() > 1;
         let labels = self.subjects.iter().map(|s| s.label.as_str());
         let options: Vec<Span<'static>> = labels
             .chain(["none"])
             .enumerate()
             .map(|(at, label)| {
-                let (radio, style) = if at == chosen {
+                let picked = chosen.contains(&at) || (at == on && chosen.is_empty());
+                let (radio, mut style) = if picked {
                     ("●", self.theme.text_bright)
                 } else {
                     ("○", self.theme.text)
                 };
+                if several && at == on && self.field == Field::Subject {
+                    style = style.add_modifier(ratatui::style::Modifier::UNDERLINED);
+                }
                 Span::styled(format!("{radio} {label}"), style)
             })
             .collect();
@@ -888,7 +983,7 @@ impl Setup {
             Span::styled("Subject", self.theme.text_secondary),
             Span::raw("    "),
         ];
-        let first = first_shown(&options, chosen, room);
+        let first = first_shown(&options, on, room);
         let mut shown = Vec::new();
         for (at, option) in options.into_iter().enumerate().skip(first) {
             if at > first {
@@ -1145,8 +1240,8 @@ mod engines;
 const OPTION_GAP: &str = "   ";
 
 /// The first of `options` a row `room` wide shows: the first of all if
-/// the chosen one (at `chosen`) fits after it, else the earliest that
-/// leaves the chosen one whole, so the choice is never cut off the row.
+/// the one `←→` is on (at `chosen`) fits after it, else the earliest that
+/// leaves that one whole, so it's never cut off the row.
 fn first_shown(options: &[Span<'_>], chosen: usize, room: usize) -> usize {
     let gap = OPTION_GAP.chars().count();
     let mut used = options.get(chosen).map_or(0, Span::width);

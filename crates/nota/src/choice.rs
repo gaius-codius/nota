@@ -50,7 +50,7 @@ const MAX_LEN: usize = 64 * 1024;
 
 /// The most packs a file may name: far more than anyone installs (the
 /// installed folder is read up to 256), and a bound on what's parsed.
-const MAX_PACKS: usize = 256;
+pub(crate) const MAX_PACKS: usize = 256;
 
 /// The decider a session's clean-up asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
