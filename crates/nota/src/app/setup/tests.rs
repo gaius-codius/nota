@@ -517,7 +517,7 @@ fn r_repeats_the_last_pack_and_decider_while_the_pack_is_installed() {
     let tmp = TestDir::new("r-subject");
     let pharmacy = pack("pharmacy");
     let last = Remembered {
-        subject: Some(Subject::Pack(ChosenPack::of(&pharmacy))),
+        subject: Some(Subject::Packs(vec![ChosenPack::of(&pharmacy)])),
         decider: Decider::Claude,
         ..Remembered::both()
     };
@@ -569,12 +569,25 @@ fn r_with_nothing_kept_uses_the_default_decider() {
 #[test]
 fn setup_opens_on_the_remembered_subject() {
     let packs = [pack("chemistry"), pack("pharmacy")];
-    let kept = |name| Subject::Pack(ChosenPack::of(&pack(name)));
-    assert_eq!(chosen_subject(Some(&kept("pharmacy")), &packs), Some(1));
-    assert_eq!(chosen_subject(Some(&Subject::None), &packs), None);
-    assert_eq!(chosen_subject(None, &packs), Some(0));
-    assert_eq!(chosen_subject(Some(&kept("physics")), &packs), Some(0));
-    assert_eq!(chosen_subject(None, &[]), None);
+    let kept = |name| Subject::Packs(vec![ChosenPack::of(&pack(name))]);
+    assert_eq!(chosen_subjects(Some(&kept("pharmacy")), &packs), [1]);
+    assert!(chosen_subjects(Some(&Subject::None), &packs).is_empty());
+    assert_eq!(chosen_subjects(None, &packs), [0]);
+    assert_eq!(chosen_subjects(Some(&kept("physics")), &packs), [0]);
+    assert!(chosen_subjects(None, &[]).is_empty());
+}
+
+/// Setup opens on every remembered pack still installed, in the order
+/// chosen, leaving out one that's gone.
+#[test]
+fn setup_opens_on_every_remembered_pack_still_installed() {
+    let packs = [pack("chemistry"), pack("law"), pack("pharmacy")];
+    let kept = Subject::Packs(
+        ["pharmacy", "physics", "chemistry"]
+            .map(|name| ChosenPack::of(&pack(name)))
+            .to_vec(),
+    );
+    assert_eq!(chosen_subjects(Some(&kept), &packs), [2, 0]);
 }
 
 /// `⏎` keeps the chosen subject's pack and the chosen decider for `R`.
@@ -583,7 +596,7 @@ fn starting_keeps_the_chosen_pack_and_decider() {
     let tmp = TestDir::new("start-subject");
     let packs = [pack("pharmacy")];
     let choice = Choice {
-        subject: Some(0),
+        subjects: vec![0],
         decider: Some(engines::place(Decider::Codex)),
         ..screen().chosen()
     };
@@ -600,4 +613,67 @@ fn starting_keeps_the_chosen_pack_and_decider() {
         }
     );
     assert_eq!(remembered::read(&StdFs, &tmp.0).unwrap(), Some(*kept));
+}
+
+/// Acceptance (#347): `⏎` with two packs chosen keeps both, in the order
+/// chosen and each with its version, in what the session records, and
+/// for `R`.
+#[test]
+fn starting_with_several_packs_keeps_every_one() {
+    let tmp = TestDir::new("start-packs");
+    let packs = [pack("chemistry"), pack("law"), pack("pharmacy")];
+    let choice = Choice {
+        subjects: vec![2, 0],
+        ..screen().chosen()
+    };
+    let Done::Start(_, kept, note, _) = start(&choice, &tmp.0, &packs, None, None) else {
+        panic!("Setup didn't start");
+    };
+    assert_eq!(note, None);
+    let recorded = kept.choice().packs;
+    assert_eq!(
+        recorded,
+        [ChosenPack::of(&packs[2]), ChosenPack::of(&packs[0])]
+    );
+    let named: Vec<_> = recorded
+        .iter()
+        .map(|p| (p.name.as_str(), p.version.as_str()))
+        .collect();
+    assert_eq!(named, [("pharmacy", "1"), ("chemistry", "1")]);
+    let (again, note) = last_session_choice(&tmp.0, None, &packs);
+    assert_eq!(again.packs, recorded);
+    assert_eq!(note, None);
+}
+
+/// `R` with one of the last subject's packs gone records with the rest,
+/// and the note names the one it goes without.
+#[test]
+fn r_goes_without_a_pack_that_is_gone_and_keeps_the_rest() {
+    let tmp = TestDir::new("r-packs");
+    let last = Remembered {
+        subject: Some(Subject::Packs(
+            ["pharmacy", "chemistry", "law"]
+                .map(|name| ChosenPack::of(&pack(name)))
+                .to_vec(),
+        )),
+        ..Remembered::both()
+    };
+    remembered::write(&StdFs, &tmp.0, &last).unwrap();
+    let (choice, note) = last_session_choice(&tmp.0, None, &[pack("pharmacy")]);
+    assert_eq!(choice.packs, [ChosenPack::of(&pack("pharmacy"))]);
+    assert_eq!(
+        note.as_deref(),
+        Some(
+            "the last subject's packs chemistry 1, law 1 aren't installed, \
+             so this recording goes without them"
+        )
+    );
+    let (choice, note) = last_session_choice(&tmp.0, None, &[pack("pharmacy"), pack("law")]);
+    assert_eq!(choice.packs.len(), 2);
+    assert_eq!(
+        note.as_deref(),
+        Some(
+            "the last subject's pack chemistry 1 isn't installed, so this recording goes without it"
+        )
+    );
 }

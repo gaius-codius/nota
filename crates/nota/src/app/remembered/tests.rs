@@ -28,20 +28,23 @@ fn any_input() -> impl Strategy<Value = Input> {
     ]
 }
 
-/// A subject: none, or a pack whose name and version need no escaping
-/// (the choice module's own tests cover escaping).
+/// A pack whose name and version need no escaping (the choice module's
+/// own tests cover escaping).
+fn any_pack() -> impl Strategy<Value = ChosenPack> {
+    ("[a-z0-9.]{1,12}", "[a-z0-9.]{1,8}", any::<[u8; 32]>()).prop_map(|(name, version, digest)| {
+        let hex = digest.iter().fold(String::new(), |mut hex, b| {
+            let _ = write!(hex, "{b:02x}");
+            hex
+        });
+        parse_pack(&format!("{hex} {name} {version}")).unwrap()
+    })
+}
+
+/// A subject: none, or one to four packs, no two with one name.
 fn any_subject() -> impl Strategy<Value = Option<Subject>> {
     proptest::option::of(prop_oneof![
         Just(Subject::None),
-        ("[a-z0-9.]{1,12}", "[a-z0-9.]{1,8}", any::<[u8; 32]>()).prop_map(
-            |(name, version, digest)| {
-                let hex = digest.iter().fold(String::new(), |mut hex, b| {
-                    let _ = write!(hex, "{b:02x}");
-                    hex
-                });
-                Subject::Pack(parse_pack(&format!("{hex} {name} {version}")).unwrap())
-            }
-        ),
+        proptest::collection::vec(any_pack(), 1..=4).prop_map(Subject::of),
     ])
 }
 
@@ -213,8 +216,11 @@ fn the_subject_and_decider_read_as_documented() {
          decider claude\n"
     );
     let read = decode(text.as_bytes()).unwrap();
-    let Some(Subject::Pack(pack)) = &read.subject else {
+    let Some(Subject::Packs(packs)) = &read.subject else {
         panic!("{read:?}")
+    };
+    let [pack] = &packs[..] else {
+        panic!("{packs:?}")
     };
     assert_eq!(
         (pack.name.as_str(), pack.version.as_str()),
@@ -243,7 +249,7 @@ fn the_session_keeps_the_remembered_pack_and_decider() {
         decider: Decider::Codex,
         ..Remembered::both()
     };
-    let choice = chose(Some(Subject::Pack(pack.clone()))).choice();
+    let choice = chose(Some(Subject::Packs(vec![pack.clone()]))).choice();
     assert_eq!(
         choice,
         SessionChoice {
@@ -284,4 +290,112 @@ fn the_default_decider_is_the_last_kept() {
         io::ErrorKind::PermissionDenied,
     );
     assert!(read_default(&fs, dir()).is_err());
+}
+
+/// A pack line as a session's choice writes it, for `digest` (two hex
+/// digits, repeated) and `name`, version 1.
+fn pack_line(digest: &str, name: &str) -> String {
+    format!("pack {} {name} 1", digest.repeat(32))
+}
+
+/// Several packs read back in order, the first from the `subject` line and
+/// the rest from `also` lines, and the session keeps every one with its
+/// version.
+#[test]
+fn several_packs_read_in_order_and_the_session_keeps_them_all() {
+    let text = format!(
+        "nota setup 1\nsubject {}\nalso {}\nalso {}\n",
+        pack_line("3f", "pharmacy"),
+        pack_line("8a", "chemistry"),
+        pack_line("01", "law"),
+    );
+    let read = decode(text.as_bytes()).unwrap();
+    let packs = read.choice().packs;
+    let named: Vec<_> = packs
+        .iter()
+        .map(|p| (p.name.as_str(), p.version.as_str()))
+        .collect();
+    assert_eq!(named, [("pharmacy", "1"), ("chemistry", "1"), ("law", "1")]);
+    // Written again, the first pack is on the `subject` line, which a
+    // version that knows one pack reads, and the rest follow in order.
+    let lines = encode(&read);
+    let lines: Vec<&str> = lines.lines().filter(|l| !l.starts_with("listen")).collect();
+    assert_eq!(&lines[3..6], text.lines().skip(1).collect::<Vec<_>>());
+}
+
+/// `also` lines need a subject of packs before them in meaning, name each
+/// pack once, and name a pack.
+#[test]
+fn also_lines_that_make_no_sense_are_refused() {
+    let pharmacy = pack_line("3f", "pharmacy");
+    let chemistry = pack_line("8a", "chemistry");
+    for bad in [
+        format!("nota setup 1\nalso {chemistry}\n"),
+        format!("nota setup 1\nsubject none\nalso {chemistry}\n"),
+        format!("nota setup 1\nsubject {pharmacy}\nalso {pharmacy}\n"),
+        format!("nota setup 1\nsubject {pharmacy}\nalso {chemistry}\nalso {chemistry}\n"),
+        format!("nota setup 1\nsubject {pharmacy}\nalso none\n"),
+    ] {
+        assert!(decode(bad.as_bytes()).is_err(), "{bad:?}");
+    }
+}
+
+/// A file naming more packs than a session may have is refused, rather
+/// than read without bound.
+#[test]
+fn too_many_packs_are_refused() {
+    let mut text = format!("nota setup 1\nsubject {}\n", pack_line("00", "p0"));
+    for at in 1..MAX_PACKS {
+        let _ = writeln!(text, "also pack {at:064x} p{at} 1");
+    }
+    assert_eq!(
+        decode(text.as_bytes()).unwrap().choice().packs.len(),
+        MAX_PACKS
+    );
+    let _ = writeln!(text, "also pack {MAX_PACKS:064x} last 1");
+    assert_eq!(
+        decode(text.as_bytes()),
+        Err(format!("more than {MAX_PACKS} packs"))
+    );
+}
+
+/// The most packs, each with the longest name and version in the widest
+/// characters, are remembered and read back whole.
+#[test]
+fn the_largest_subject_reads_back() {
+    let longest = "𝄞".repeat(nota_store::packs::MAX_TEXT);
+    // Names differ, as no name comes twice, in their first characters.
+    let name = |n: usize| format!("{n:03}{}", "𝄞".repeat(nota_store::packs::MAX_TEXT - 3));
+    let packs = (0..MAX_PACKS)
+        .map(|n| parse_pack(&format!("{n:064x} {} {longest}", name(n))).unwrap())
+        .collect();
+    let remembered = Remembered {
+        subject: Some(Subject::Packs(packs)),
+        ..Remembered::both()
+    };
+    let fs = FakeFs::with_dirs([DIR]);
+    write(&fs, dir(), &remembered).unwrap();
+    assert_eq!(read(&fs, dir()).unwrap(), Some(remembered));
+}
+
+/// A subject made from packs keeps one version of each pack, the first
+/// chosen, since a session uses one version of a pack.
+#[test]
+fn a_subject_keeps_one_version_of_each_pack() {
+    let pack = |digest: &str, version: &str| {
+        parse_pack(&format!("{} pharmacy {version}", digest.repeat(32))).unwrap()
+    };
+    let law = parse_pack(&format!("{} law 1", "01".repeat(32))).unwrap();
+    let subject = Subject::of(vec![pack("3f", "1"), law.clone(), pack("8a", "2")]);
+    assert_eq!(subject, Subject::Packs(vec![pack("3f", "1"), law]));
+    assert_eq!(Subject::of(Vec::new()), Subject::None);
+    let text = format!(
+        "nota setup 1\nsubject pack {} pharmacy 1\nalso pack {} pharmacy 2\n",
+        "3f".repeat(32),
+        "8a".repeat(32)
+    );
+    assert_eq!(
+        decode(text.as_bytes()),
+        Err("pack pharmacy twice".to_owned())
+    );
 }
