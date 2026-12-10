@@ -787,12 +787,12 @@ mod tests {
             threads: 3,
         };
         let config = parakeet_config(&paths).unwrap();
-        let named = |name: &str| Some(dir.join(name).to_str().unwrap().to_owned());
+        let in_dir = |name: &str| Some(dir.join(name).to_str().unwrap().to_owned());
         let model = &config.model_config;
-        assert_eq!(model.transducer.encoder, named(names[0]));
-        assert_eq!(model.transducer.decoder, named(names[1]));
-        assert_eq!(model.transducer.joiner, named(names[2]));
-        assert_eq!(model.tokens, named(names[3]));
+        assert_eq!(model.transducer.encoder, in_dir(names[0]));
+        assert_eq!(model.transducer.decoder, in_dir(names[1]));
+        assert_eq!(model.transducer.joiner, in_dir(names[2]));
+        assert_eq!(model.tokens, in_dir(names[3]));
         assert_eq!(model.model_type.as_deref(), Some("nemo_transducer"));
         assert_eq!(model.num_threads, 3);
         assert_eq!(model.provider.as_deref(), Some("cpu"));
