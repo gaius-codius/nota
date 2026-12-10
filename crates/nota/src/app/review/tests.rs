@@ -10,9 +10,10 @@ use nota_core::{
 };
 use nota_recorder::playback::PlaybackError;
 use nota_store::{
-    Applied, Change, ChunkKey, Decided, DecidedBy, FinalLine, FinalText, FinalWord, Found, HeardBy,
-    NewProposal, NewSession, Origin, Outcome, PackDigest, Placing, Proposal, ProposalId, Proposed,
-    Refusal, Reviewed, RevisionNumber, SegmentRow, Sha256Digest, Timed, Verdict, WordSpan,
+    Applied, Change, ChunkKey, Decided, DecidedBy, Dropped, FinalLine, FinalText, FinalWord, Found,
+    HeardBy, NewProposal, NewSession, Origin, Outcome, PackDigest, Placing, Proposal, ProposalId,
+    Proposed, Refusal, Reviewed, RevisionNumber, SegmentRow, Sha256Digest, Timed, Verdict,
+    WordSpan,
 };
 use nota_tui::{CorrectionId, Counts, Piece, ReviewText, TermOutcome, TextLine, TextSource};
 use ratatui::Terminal;
@@ -874,6 +875,24 @@ fn each_proposal_stands_where_its_outcome_and_the_text_put_it() {
             at(Outcome::Superseded, None, false),
             TermOutcome::Superseded,
         ),
+        // A fix a run's end dropped is logged as rejected, and the user
+        // can still accept it from Terms like any rejected one.
+        (
+            at(Outcome::Dropped(Dropped::Overruled), None, false),
+            TermOutcome::Rejected,
+        ),
+        (
+            at(Outcome::Dropped(Dropped::ReadsTwice), None, false),
+            TermOutcome::Rejected,
+        ),
+        (
+            at(Outcome::Dropped(Dropped::Overruled), accepted, true),
+            TermOutcome::Accepted,
+        ),
+        (
+            at(Outcome::Dropped(Dropped::ReadsTwice), accepted, false),
+            TermOutcome::Undone,
+        ),
     ];
     let (got, want): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
     assert_eq!(got, want);
@@ -976,6 +995,32 @@ fn each_decision_says_why_in_words() {
     ];
     let (got, want): (Vec<String>, Vec<&str>) = cases.into_iter().unzip();
     assert_eq!(got, want);
+}
+
+/// A fix a run's end dropped says why it wasn't written, not that the
+/// decider and the checks agreed, as its decision alone would.
+#[test]
+fn a_dropped_fix_says_why_it_was_not_written() {
+    let fixture = Fixture::placed("why-dropped");
+    let base = fixture.proposals()[0].clone();
+    let says = |dropped| {
+        let p = Proposal {
+            decided: Decided::Applied {
+                yes: None,
+                similarity: 0.9,
+            },
+            outcome: Outcome::Dropped(dropped),
+            ..base.clone()
+        };
+        why(&p, TermOutcome::Rejected, None, &[])
+    };
+    assert_eq!(
+        [says(Dropped::Overruled), says(Dropped::ReadsTwice)],
+        [
+            "you answered these words on Review first, so your word was kept",
+            "with your changes it would read words twice",
+        ]
+    );
 }
 
 /// Where the user did something, Terms says what they did, whatever was
