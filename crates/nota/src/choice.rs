@@ -35,6 +35,7 @@ use std::path::Path;
 
 use nota_recorder::fs::{Fs, FsFile as _};
 use nota_store::Pack;
+use nota_store::packs::MAX_TEXT;
 
 /// The file's name in the session's directory.
 const FILE: &str = "choice.txt";
@@ -45,8 +46,15 @@ const PARTIAL: &str = "choice.txt.partial";
 /// The first line.
 const HEADER: &str = "nota choice 1";
 
-/// The longest file read: a few lines, one per pack.
-const MAX_LEN: usize = 64 * 1024;
+/// The longest file read: a few lines, and one for each pack, up to
+/// [`MAX_PACKS`] of them, each at most [`MAX_PACK_LINE`] bytes.
+const MAX_LEN: usize = 64 * 1024 + MAX_PACKS * MAX_PACK_LINE;
+
+/// The longest line naming a pack, in bytes: its name (`pack`, or Setup's
+/// `also pack`), the 64-digit digest, and the pack's name and version,
+/// each at most [`MAX_TEXT`] characters of at most four bytes, which is
+/// also more than escaping can make of them.
+pub(crate) const MAX_PACK_LINE: usize = 16 + 64 + 2 * 4 * MAX_TEXT + 3;
 
 /// The most packs a file may name: far more than anyone installs (the
 /// installed folder is read up to 256), and a bound on what's parsed.

@@ -178,6 +178,7 @@ fn m3_setup(chosen: usize) -> Setup {
         .remembering(Listen::System, Input::Default, Input::Default)
         .with_subjects(
             vec![Subject {
+                name: "pharmacy".to_owned(),
                 label: "pharmacy v1".to_owned(),
                 title: "Pharmacy · 9 Oct".to_owned(),
             }],
@@ -353,10 +354,12 @@ fn setup_m3_several_packs() {
         .with_subjects(
             vec![
                 Subject {
+                    name: "pharmacy".to_owned(),
                     label: "pharmacy v1".to_owned(),
                     title: "Pharmacy · 9 Oct".to_owned(),
                 },
                 Subject {
+                    name: "chemistry".to_owned(),
                     label: "chemistry v2".to_owned(),
                     title: "Chemistry · 9 Oct".to_owned(),
                 },

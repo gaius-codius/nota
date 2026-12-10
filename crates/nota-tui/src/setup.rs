@@ -29,10 +29,14 @@
 //! The title starts as the chosen subject's (`Pharmacy · 9 Oct`), or the
 //! date and time with none, and follows the subject until it's typed in.
 //!
-//! A session can use several packs. `←→` picks one pack, or none; with more
-//! than one installed, `+` keeps the pack `←→` is on and moves to the next
-//! one, so both are chosen (`● pharmacy v1   ● chemistry v2   ○ none`).
-//! `-` drops the pack `←→` is on. The title follows the first pack chosen.
+//! A session can use several packs. While one pack or none is chosen,
+//! `←→` picks one, as a radio button. With more than one pack installed,
+//! `+` chooses another: the one `←→` is on if it isn't chosen, else the
+//! next not chosen, which `←→` then moves to (`● pharmacy v1   ● chemistry
+//! v2   ○ none`). While several are chosen, `←→` only moves (the pack it's
+//! on is underlined), `+` chooses and `-` drops; dropping down to one pack
+//! makes `←→` pick again. Two versions of one pack are never chosen
+//! together. The title follows the first pack chosen.
 //! `m` opens the engines screen ([`Engines`]), where the decider is
 //! chosen; the engines line names it, with `☁` and who the transcript is
 //! sent to when it leaves the machine.
@@ -205,6 +209,10 @@ pub struct Choice {
 /// A subject Setup offers: an installed term pack.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Subject {
+    /// The pack's name (`pharmacy`): two subjects with one name, versions
+    /// of one pack, are never chosen together, since a session uses one
+    /// version of a pack.
+    pub name: String,
     /// How the row names it (`pharmacy v1`).
     pub label: String,
     /// The title a recording on it starts with (`Pharmacy · 9 Oct`).
@@ -267,12 +275,12 @@ pub struct Setup {
     subject_row: bool,
     /// The subjects offered besides none.
     subjects: Vec<Subject>,
-    /// The subject `←→` is on, by its place in `subjects`, or none. A pack
-    /// it's on is chosen.
+    /// The subject `←→` is on, by its place in `subjects`, or none.
     subject: Option<usize>,
-    /// The packs `+` kept, by their places in `subjects`, in the order
-    /// kept: chosen besides the one `←→` is on, wherever it moves.
-    kept: Vec<usize>,
+    /// The chosen packs, by their places in `subjects`, in the order
+    /// chosen; none for none. While at most one is chosen, it's the one
+    /// `←→` is on.
+    chosen: Vec<usize>,
     /// The engines screen, if Setup was given engines.
     engines: Option<EnginesScreen>,
     field: Field,
@@ -306,7 +314,7 @@ impl Setup {
             subject_row: false,
             subjects: Vec::new(),
             subject: None,
-            kept: Vec::new(),
+            chosen: Vec::new(),
             engines: None,
             field: Field::Listen,
             listen: Listen::System,
@@ -333,8 +341,9 @@ impl Setup {
 
     /// Offers `subjects` and none in a Subject row, with `chosen` (their
     /// places in `subjects`, in order; none for none) chosen. A place past
-    /// the list, or one given twice, is left out. `←→` starts on the last
-    /// one, and `+` has kept the others. The title follows the first chosen
+    /// the list, given twice, or another version of a pack chosen before it
+    /// is left out. `←→` starts on the last one. The title follows the first
+    /// chosen
     /// subject until it's typed in. Control and bidirectional formatting
     /// characters are dropped from each label and title.
     #[must_use]
@@ -342,19 +351,18 @@ impl Setup {
         self.subjects = subjects
             .into_iter()
             .map(|subject| Subject {
+                name: subject.name,
                 label: drawn(&subject.label),
                 title: drawn(&subject.title),
             })
             .collect();
         self.subject_row = true;
-        let mut kept = Vec::new();
         for &at in chosen {
-            if at < self.subjects.len() && !kept.contains(&at) {
-                kept.push(at);
+            if self.choosable(at) {
+                self.chosen.push(at);
             }
         }
-        self.subject = kept.pop();
-        self.kept = kept;
+        self.subject = self.chosen.last().copied();
         self.follow_subject();
         self
     }
@@ -420,25 +428,27 @@ impl Setup {
             listen: self.listen,
             system: self.system.clone(),
             microphone: self.microphone.clone(),
-            subjects: self.chosen_subjects(),
+            subjects: self.chosen.clone(),
             decider: self.engines.as_ref().map(|e| e.engines.chosen),
         }
     }
 
-    /// The chosen subjects, by their places in `subjects`: the kept ones in
-    /// the order kept, then the one `←→` is on, if it's a pack not kept.
-    fn chosen_subjects(&self) -> Vec<usize> {
-        let mut chosen = self.kept.clone();
-        if let Some(at) = self.subject.filter(|at| !self.kept.contains(at)) {
-            chosen.push(at);
-        }
-        chosen
+    /// Whether the pack at `at` can join the chosen ones: it's offered, and
+    /// neither it nor another version of it is chosen.
+    fn choosable(&self, at: usize) -> bool {
+        let Some(subject) = self.subjects.get(at) else {
+            return false;
+        };
+        !self
+            .chosen
+            .iter()
+            .any(|&c| self.subjects.get(c).is_some_and(|s| s.name == subject.name))
     }
 
     /// The title a recording starts with unless one is typed: the first
     /// chosen subject's, or the date and time with none.
     fn current_default(&self) -> &str {
-        self.chosen_subjects()
+        self.chosen
             .first()
             .and_then(|&at| self.subjects.get(at))
             .map_or(&self.default_title, |subject| &subject.title)
@@ -477,9 +487,9 @@ impl Setup {
     /// - `tab` moves to the next field (the title, the subject if offered,
     ///   the sources), and `shift+tab` to the one before.
     /// - On the title, typing fills it and `backspace` deletes.
-    /// - On the subject, `←→` picks a pack or none. With more than one pack,
-    ///   `+` keeps the pack it's on and moves to the next one not chosen, and
-    ///   `-` drops the pack it's on.
+    /// - On the subject, `←→` picks a pack or none while one or none is
+    ///   chosen, and only moves while several are. With more than one pack,
+    ///   `+` chooses another and `-` drops the chosen pack `←→` is on.
     /// - On the sources, `↑↓` picks System audio, Microphone or Both, and
     ///   `←→` picks the chosen source's device, the default among them.
     /// - Off the title, `m` opens the engines screen if Setup has engines.
@@ -565,50 +575,55 @@ impl Setup {
             Step::Forward => (at + 1) % count,
         };
         self.subject = (to < self.subjects.len()).then_some(to);
-        self.follow_subject();
-    }
-
-    /// Whether `+` adds a pack: more than one is installed and one isn't
-    /// chosen yet.
-    fn can_add(&self) -> bool {
-        self.subjects.len() > 1 && self.chosen_subjects().len() < self.subjects.len()
-    }
-
-    /// Whether `-` drops a pack: `←→` is on one, and another is chosen
-    /// with it. With one chosen, `←→` picks another or none.
-    fn can_drop(&self) -> bool {
-        self.subject.is_some() && self.chosen_subjects().len() > 1
-    }
-
-    /// `+`: keeps the pack `←→` is on, if it's on one, and moves to the
-    /// next pack not chosen, which is chosen with it. Nothing while one
-    /// pack or none is installed, or every pack is chosen.
-    fn add_subject(&mut self) {
-        if !self.can_add() {
-            return;
+        // While one pack or none is chosen, `←→` picks; with several it
+        // only moves, so a choice made with `+` stays put.
+        if self.chosen.len() <= 1 {
+            self.chosen = self.subject.into_iter().collect();
+            self.follow_subject();
         }
-        if let Some(at) = self.subject
-            && !self.kept.contains(&at)
-        {
-            self.kept.push(at);
-        }
-        // From the pack after the one `←→` is on, or the first from none.
-        let from = self.subject.map_or(0, |at| at + 1);
+    }
+
+    /// The pack `+` would choose: the one `←→` is on if it can be, else
+    /// the next after it, round the packs, that can. `None` while one pack
+    /// or none is installed, or none can be.
+    fn to_add(&self) -> Option<usize> {
         let count = self.subjects.len();
-        self.subject = (0..count)
+        if count < 2 {
+            return None;
+        }
+        // From the pack `←→` is on, or the first from none.
+        let from = self.subject.unwrap_or(0);
+        (0..count)
             .map(|step| (from + step) % count)
-            .find(|at| !self.kept.contains(at));
+            .find(|&at| self.choosable(at))
+    }
+
+    /// Whether `-` drops a pack: `←→` is on a chosen one, and another is
+    /// chosen with it. With one chosen, `←→` picks another or none.
+    fn can_drop(&self) -> bool {
+        self.chosen.len() > 1 && self.subject.is_some_and(|at| self.chosen.contains(&at))
+    }
+
+    /// `+`: chooses [`Setup::to_add`]'s pack and moves `←→` to it.
+    fn add_subject(&mut self) {
+        let Some(at) = self.to_add() else {
+            return;
+        };
+        self.chosen.push(at);
+        self.subject = Some(at);
         self.follow_subject();
     }
 
-    /// `-`: drops the pack `←→` is on from the chosen ones, and moves to
-    /// the last pack kept, or none if no other was kept.
+    /// `-`: drops the chosen pack `←→` is on. If one is left, `←→` moves
+    /// to it, so it picks again from the chosen pack.
     fn drop_subject(&mut self) {
         if !self.can_drop() {
             return;
         }
-        self.kept.retain(|&at| Some(at) != self.subject);
-        self.subject = self.kept.pop();
+        self.chosen.retain(|&at| Some(at) != self.subject);
+        if let [only] = self.chosen[..] {
+            self.subject = Some(only);
+        }
         self.follow_subject();
     }
 
@@ -824,7 +839,9 @@ impl Setup {
         );
     }
 
-    fn draw_bottom(&self, area: Rect, buf: &mut Buffer) {
+    /// The footer's keys for the field the cursor is on, with `+ add` and
+    /// `- drop` while they work if `packs` says so.
+    fn footer_keys(&self, packs: bool) -> Vec<Span<'static>> {
         let key = |key: &'static str, what: &'static str| {
             [
                 Span::styled(key, self.theme.text),
@@ -838,10 +855,10 @@ impl Setup {
             Field::Title => {}
             Field::Subject => {
                 left.extend(key("  ←→", " subject"));
-                if self.can_add() {
+                if packs && self.to_add().is_some() {
                     left.extend(key("  +", " add"));
                 }
-                if self.can_drop() {
+                if packs && self.can_drop() {
                     left.extend(key("  -", " drop"));
                 }
             }
@@ -856,9 +873,19 @@ impl Setup {
             left.extend(key("  m", " engines"));
         }
         left.extend(key("  esc", " back"));
+        left
+    }
+
+    fn draw_bottom(&self, area: Rect, buf: &mut Buffer) {
+        let room = usize::from(area.width).saturating_sub(crate::render::FRAME_ROW_FIXED + 1);
+        // `+ add` and `- drop` give way on a narrow frame, rather than push
+        // `esc back` off the end: `+` and `-` still work.
+        let mut left = self.footer_keys(true);
+        if crate::render::spans_width(&left) > room {
+            left = self.footer_keys(false);
+        }
         // The hint about Home's key is dropped rather than cut short.
         let hint = "R skips this";
-        let room = usize::from(area.width).saturating_sub(crate::render::FRAME_ROW_FIXED + 1);
         let right = if crate::render::spans_width(&left) + display_width(hint) < room {
             vec![Span::styled(hint, self.theme.text_hint)]
         } else {
@@ -958,7 +985,7 @@ impl Setup {
     /// the cursor, so `-` says which it drops.
     fn subject_line(&self, width: usize) -> Line<'static> {
         let on = self.subject.unwrap_or(self.subjects.len());
-        let chosen = self.chosen_subjects();
+        let chosen = &self.chosen;
         let several = chosen.len() > 1;
         let labels = self.subjects.iter().map(|s| s.label.as_str());
         let options: Vec<Span<'static>> = labels
@@ -983,16 +1010,39 @@ impl Setup {
             Span::styled("Subject", self.theme.text_secondary),
             Span::raw("    "),
         ];
-        let first = first_shown(&options, on, room);
-        let mut shown = Vec::new();
+        spans.extend(self.shown_options(options, on, room));
+        Line::from(spans)
+    }
+
+    /// The Subject row's `options` that fit in `room` columns, keeping the
+    /// one at `on` whole. Chosen packs scrolled off the left are counted
+    /// first (`+2 ‹`), so a choice is never out of sight unsaid.
+    fn shown_options(
+        &self,
+        options: Vec<Span<'static>>,
+        on: usize,
+        room: usize,
+    ) -> Vec<Span<'static>> {
+        let hidden = |first: usize| self.chosen.iter().filter(|&&at| at < first).count();
+        let mut first = first_shown(&options, on, room);
+        let mut count = None;
+        if hidden(first) > 0 {
+            // The count takes room too, which may hide one more.
+            let width = |n: usize| display_width(&format!("+{n} ‹ "));
+            first = first_shown(&options, on, room.saturating_sub(width(hidden(first) + 1)));
+            count = Some(Span::styled(
+                format!("+{} ‹ ", hidden(first)),
+                self.theme.text_bright,
+            ));
+        }
+        let mut shown: Vec<Span<'static>> = count.into_iter().collect();
         for (at, option) in options.into_iter().enumerate().skip(first) {
             if at > first {
                 shown.push(Span::raw(OPTION_GAP));
             }
             shown.push(option);
         }
-        spans.extend(truncate(shown, room));
-        Line::from(spans)
+        truncate(shown, room)
     }
 
     /// `text` at the content column, in `style`.

@@ -40,19 +40,11 @@ fn any_pack() -> impl Strategy<Value = ChosenPack> {
     })
 }
 
-/// A subject: none, or one to four packs, each once.
+/// A subject: none, or one to four packs, no two with one name.
 fn any_subject() -> impl Strategy<Value = Option<Subject>> {
     proptest::option::of(prop_oneof![
         Just(Subject::None),
-        proptest::collection::vec(any_pack(), 1..=4).prop_map(|mut packs| {
-            let mut seen = Vec::new();
-            packs.retain(|pack| {
-                let new = !seen.contains(pack);
-                seen.push(pack.clone());
-                new
-            });
-            Subject::Packs(packs)
-        }),
+        proptest::collection::vec(any_pack(), 1..=4).prop_map(Subject::of),
     ])
 }
 
@@ -364,5 +356,46 @@ fn too_many_packs_are_refused() {
     assert_eq!(
         decode(text.as_bytes()),
         Err(format!("more than {MAX_PACKS} packs"))
+    );
+}
+
+/// The most packs, each with the longest name and version in the widest
+/// characters, are remembered and read back whole.
+#[test]
+fn the_largest_subject_reads_back() {
+    let longest = "𝄞".repeat(nota_store::packs::MAX_TEXT);
+    // Names differ, as no name comes twice, in their first characters.
+    let name = |n: usize| format!("{n:03}{}", "𝄞".repeat(nota_store::packs::MAX_TEXT - 3));
+    let packs = (0..MAX_PACKS)
+        .map(|n| parse_pack(&format!("{n:064x} {} {longest}", name(n))).unwrap())
+        .collect();
+    let remembered = Remembered {
+        subject: Some(Subject::Packs(packs)),
+        ..Remembered::both()
+    };
+    let fs = FakeFs::with_dirs([DIR]);
+    write(&fs, dir(), &remembered).unwrap();
+    assert_eq!(read(&fs, dir()).unwrap(), Some(remembered));
+}
+
+/// A subject made from packs keeps one version of each pack, the first
+/// chosen, since a session uses one version of a pack.
+#[test]
+fn a_subject_keeps_one_version_of_each_pack() {
+    let pack = |digest: &str, version: &str| {
+        parse_pack(&format!("{} pharmacy {version}", digest.repeat(32))).unwrap()
+    };
+    let law = parse_pack(&format!("{} law 1", "01".repeat(32))).unwrap();
+    let subject = Subject::of(vec![pack("3f", "1"), law.clone(), pack("8a", "2")]);
+    assert_eq!(subject, Subject::Packs(vec![pack("3f", "1"), law]));
+    assert_eq!(Subject::of(Vec::new()), Subject::None);
+    let text = format!(
+        "nota setup 1\nsubject pack {} pharmacy 1\nalso pack {} pharmacy 2\n",
+        "3f".repeat(32),
+        "8a".repeat(32)
+    );
+    assert_eq!(
+        decode(text.as_bytes()),
+        Err("pack pharmacy twice".to_owned())
     );
 }

@@ -43,7 +43,9 @@ use nota_core::recorder::{Input, Setup};
 use nota_recorder::fs::{Fs, FsFile as _};
 use nota_tui::Listen;
 
-use crate::choice::{ChosenPack, Decider, MAX_PACKS, SessionChoice, pack_text, parse_pack};
+use crate::choice::{
+    ChosenPack, Decider, MAX_PACK_LINE, MAX_PACKS, SessionChoice, pack_text, parse_pack,
+};
 use crate::library::kept::{escape, unescape};
 
 /// The file's name in the data directory.
@@ -59,8 +61,9 @@ const DEFAULT_FILE: &str = "engines.txt";
 const DEFAULT_HEADER: &str = "nota engines 1";
 
 /// The longest file read: a few lines, and one for each pack, up to
-/// [`MAX_PACKS`] of them, as a session's choice allows.
-const MAX_LEN: usize = 64 * 1024;
+/// [`MAX_PACKS`] of them, as a session's choice allows. A pack's line is
+/// at most [`MAX_PACK_LINE`] bytes.
+const MAX_LEN: usize = 16 * 1024 + MAX_PACKS * MAX_PACK_LINE;
 
 /// What Setup chose: what to listen to, and each source's device.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,17 +86,26 @@ pub(super) struct Remembered {
 pub(super) enum Subject {
     /// No pack.
     None,
-    /// These packs, one or more, in the order chosen, each once.
+    /// These packs, one or more, in the order chosen, no two with one
+    /// name.
     Packs(Vec<ChosenPack>),
 }
 
 impl Subject {
-    /// `packs` as a subject: none if there are none.
+    /// `packs` as a subject: none if there are none. A pack named as one
+    /// before it (the same pack, or another version of it) is left out,
+    /// since a session uses one version of each pack.
     pub(super) fn of(packs: Vec<ChosenPack>) -> Self {
-        if packs.is_empty() {
+        let mut kept: Vec<ChosenPack> = Vec::new();
+        for pack in packs {
+            if !kept.iter().any(|k| k.name == pack.name) {
+                kept.push(pack);
+            }
+        }
+        if kept.is_empty() {
             Self::None
         } else {
-            Self::Packs(packs)
+            Self::Packs(kept)
         }
     }
 
@@ -335,13 +347,14 @@ fn also_pack(value: &str, count: usize) -> Result<ChosenPack, String> {
 }
 
 /// `subject` with the `also` lines' packs after its own: they need a
-/// subject of packs, and no pack may be named twice.
+/// subject of packs, and no pack name may come twice, as a session uses
+/// one version of each pack.
 fn with_also(subject: Option<Subject>, also: Vec<ChosenPack>) -> Result<Subject, String> {
     let Some(Subject::Packs(mut packs)) = subject else {
         return Err("also packs without a subject pack".to_owned());
     };
     for pack in also {
-        if packs.contains(&pack) {
+        if packs.iter().any(|p| p.name == pack.name) {
             return Err(format!("pack {} twice", pack.name));
         }
         packs.push(pack);

@@ -212,6 +212,7 @@ fn subjects(page: &Page<'_>) -> Vec<nota_tui::Subject> {
             let pack = pack.pack_ref();
             let name = capitalised(pack.name());
             nota_tui::Subject {
+                name: pack.name().to_owned(),
                 label: format!("{} {}", pack.name(), pack.version()),
                 title: match &page.day {
                     Some(day) => format!("{name} · {day}"),
@@ -326,8 +327,8 @@ pub(super) fn last_decider(data: &std::path::Path, chosen: Option<&Remembered>) 
 /// The last subject and decider (`chosen`, if Setup chose in this run,
 /// else what it kept), or no pack and the default decider if none was
 /// kept: what `R` keeps in the session, with the decider Home drew in
-/// place of this one. A pack that's no longer among `installed` gives way
-/// to none, and the note says so.
+/// place of this one. A pack that's no longer among `installed` is left
+/// out, and the note names it; the rest are kept.
 pub(super) fn last_session_choice(
     data: &std::path::Path,
     chosen: Option<&Remembered>,
