@@ -23,7 +23,7 @@ impl Review {
             vec![Span::styled(date, self.theme.text_secondary)]
         });
         border_row(
-            Rect { height: 1, ..area },
+            Rect::new(area.x, area.y, area.width, 1),
             ('╭', '╮'),
             vec![
                 Span::styled("≈ nota", self.theme.accent),

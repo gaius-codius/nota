@@ -1013,13 +1013,13 @@ fn every_state_draws_at_every_size() {
 /// A text of 52 one-row lines, `Line 00` to `Line 51`: `first` ends line
 /// 0 and `last` ends line 41, both out of each other's view at 80 × 24,
 /// where the panel shows 17 rows (6 to 22).
-fn long_text(first: Option<Piece>, last: Option<Piece>) -> ReviewText {
+fn long_text(mut first: Option<Piece>, mut last: Option<Piece>) -> ReviewText {
     let lines = (0..52u64)
         .map(|n| {
             let mut pieces = vec![plain(&format!("Line {n:02} "))];
             pieces.extend(match n {
-                0 => first.clone(),
-                41 => last.clone(),
+                0 => first.take(),
+                41 => last.take(),
                 _ => None,
             });
             line(n * 10, n * 10 + 5, None, pieces)

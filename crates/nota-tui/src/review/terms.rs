@@ -9,6 +9,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::frame::fit;
+use super::transcript::into_view;
 use super::{CorrectionId, ReviewAction, TermOutcome, TermRow, clock, drawn};
 use crate::Theme;
 use crate::render::{spans_width, truncate};
@@ -237,12 +238,7 @@ impl Listing {
             let why = self
                 .selected_row(rows)
                 .map_or(0, |row| why_lines(row, width, theme).len());
-            let end = start + 1 + why;
-            if start < self.scroll || end - start > page {
-                self.scroll = start;
-            } else if end > self.scroll + page {
-                self.scroll = end - page;
-            }
+            self.scroll = into_view(self.scroll, start..start + 1 + why, page);
         }
         self.scroll = self.scroll.min(lines.len().saturating_sub(page));
         for (y, row) in (panel.y..panel.bottom()).zip(lines.iter().skip(self.scroll)) {
