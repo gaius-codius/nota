@@ -1101,3 +1101,63 @@ fn a_resumed_run_stores_what_an_unbroken_one_does() {
         unnumbered(&proposals)
     );
 }
+
+/// A session done up to the end of its last chunk with text has nothing
+/// left to feed, so its job waits for no engine.
+#[test]
+fn a_session_done_to_its_last_chunks_end_waits_for_no_engine() {
+    let fixture = Fixture::new("all-done", &[(0, 100, Some("a"))], &["amlodipine"]);
+    let clean_up = fixture.clean_up(Gives::NotSetUp);
+    assert_eq!(lacks_with(&fixture, &clean_up, None), Some(Wait::Engine));
+    let work = fixture.work();
+    let running = quiet();
+    let mut sink = Heard::new(
+        fixture.db().clone(),
+        SESSION,
+        Boost::DEFAULT,
+        &work,
+        &NO_HOTWORDS,
+        &running,
+    );
+    // The progress stored is the chunk's end, 100: that chunk is done.
+    sink.confirmed(MIC, s(100), vec![heard(0, 90, "a")], None)
+        .unwrap();
+    assert_eq!(lacks_with(&fixture, &clean_up, None), None);
+}
+
+/// A skip that starts exactly where a chunk ends doesn't touch that
+/// chunk: it keeps its text, and only the chunk the skip covers is
+/// stored without.
+#[test]
+fn a_skip_starting_at_a_chunks_end_keeps_that_chunk() {
+    let fixture = Fixture::new(
+        "skip-after",
+        &[(0, 100, Some("a")), (100, 200, Some("c"))],
+        &[],
+    );
+    let work = fixture.work();
+    let running = quiet();
+    let mut sink = Heard::new(
+        fixture.db().clone(),
+        SESSION,
+        Boost::DEFAULT,
+        &work,
+        &NO_HOTWORDS,
+        &running,
+    );
+    // The skip starts at 100, where the first chunk ends.
+    sink.confirmed(
+        MIC,
+        s(200),
+        vec![heard(0, 90, "kept")],
+        Some(Skip::EngineFailed(range(100, 200))),
+    )
+    .unwrap();
+    assert_eq!(
+        fixture.texts(),
+        [
+            (MIC, 0, 100, Some("kept".to_owned())),
+            (MIC, 100, 200, None)
+        ]
+    );
+}
