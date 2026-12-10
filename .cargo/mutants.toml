@@ -95,10 +95,6 @@ exclude_globs = [
 #   any jump, and skips and confirmations cut only from the front. The check
 #   guards that order, so with it replaced by `true` the run ends in the
 #   same place.
-# - Review's Transcript tab keeps the text's wrapped rows until the text
-#   or the width changes, since the app may give the same text before
-#   every draw. With the width check replaced by `false` it wraps them
-#   again on every draw, and draws the same rows.
 exclude_re = [
   # The inline test doubles; see exclude_globs above.
   "(nota-core/src/clock|nota-recorder/src/segment/store)\\.rs:.* fake::",
@@ -128,5 +124,4 @@ exclude_re = [
   "replace <impl Visitor<'de> for StrictVisitor>::expecting -> fmt::Result with Ok\\(Default::default\\(\\)\\)$",
   "replace <impl Visitor<'de> for StrictVisitor>::visit_unit -> Result<Value, E> with Ok\\(Default::default\\(\\)\\)$",
   "replace match guard end\\.is_none_or\\(\\|end\\| end == chunk\\.range\\(\\)\\.start\\(\\)\\) with true in Replay::sent_run_end$",
-  "replace match guard wrapped\\.width == width with false in Review::draw_transcript$",
 ]

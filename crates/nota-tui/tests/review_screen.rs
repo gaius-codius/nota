@@ -1216,8 +1216,8 @@ fn a_live_text_selects_nothing_even_with_a_fix() {
     assert_eq!(asked, [None, None]);
 }
 
-/// Only Ctrl+C quits of the `c` keys; Alt or Ctrl with another key does
-/// nothing, on the text or while a word is typed.
+/// Only Ctrl+C quits of the `c` keys; Alt or Ctrl with another character
+/// does nothing, on the text or while a word is typed.
 #[test]
 fn ctrl_and_alt_keys_do_nothing_but_ctrl_c() {
     let mut review = review();
@@ -1249,10 +1249,14 @@ fn ctrl_and_alt_keys_do_nothing_but_ctrl_c() {
 #[test]
 fn a_screen_too_small_quits_on_a_bare_q_only() {
     let mut review = review();
-    draw(&mut review, 59, 20);
+    let screen = draw(&mut review, 59, 20);
+    assert!(screen.contains("nota needs"), "{screen}");
     assert_eq!(
-        press_with(&mut review, KeyCode::Char('q'), KeyModifiers::ALT),
-        None
+        [
+            press_with(&mut review, KeyCode::Char('q'), KeyModifiers::ALT),
+            press(&mut review, KeyCode::Char('q')),
+        ],
+        [None, Some(ReviewAction::Quit)]
     );
 }
 

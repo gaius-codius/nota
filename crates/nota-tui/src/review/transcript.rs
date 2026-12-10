@@ -669,4 +669,40 @@ mod tests {
     fn an_undrawn_character_makes_no_word() {
         assert_eq!(rows(&[plain("a \u{200e} b")], 40), ["a b"]);
     }
+
+    /// The wrapped rows are kept while the width stays, and wrapped again
+    /// for a new width: a row changed in the kept rows is drawn as changed
+    /// until the width moves.
+    #[test]
+    fn the_wrapped_rows_are_kept_until_the_width_changes() {
+        let mut review = Review::new(super::super::ReviewHeader::default(), Theme::default());
+        review.set_text(ReviewText {
+            source: TextSource::Final,
+            lines: vec![TextLine {
+                at: None,
+                end: None,
+                marker: None,
+                pieces: vec![plain("mortise")],
+            }],
+        });
+        let drawn_at = |review: &mut Review, width: u16| {
+            let panel = Rect::new(0, 0, width, 1);
+            let mut buf = Buffer::empty(panel);
+            review.draw_transcript(panel, &mut buf);
+            (0..width).map(|x| buf[(x, 0)].symbol()).collect::<String>()
+        };
+        drawn_at(&mut review, 40);
+        let cached = review
+            .reading
+            .wrapped
+            .as_mut()
+            .and_then(|w| w.rows.first_mut());
+        cached.and_then(|row| row.runs.first_mut()).unwrap().text = "tenon".into();
+        let same = drawn_at(&mut review, 40);
+        let wider = drawn_at(&mut review, 50);
+        assert_eq!(
+            [same.trim_end(), wider.trim_end()],
+            ["          tenon", "          mortise"]
+        );
+    }
 }

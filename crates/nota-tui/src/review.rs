@@ -52,8 +52,9 @@ const PANEL_GAP: u16 = 2;
 /// keys and counts fit beside the summary panel.
 const WIDE_MAIN_MIN_WIDTH: u16 = 66;
 
-/// The modifiers that make a key a command rather than text: a key held
-/// with either is never typed on a card, and only Ctrl+C acts on it.
+/// The modifiers that make a character key a command rather than text: a
+/// character held with either is never typed on a card, and of them only
+/// Ctrl+C acts on the screen.
 const CONTROL_OR_ALT: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT);
 
 /// A correction as the app names it: the number of the proposal it comes
