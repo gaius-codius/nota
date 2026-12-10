@@ -33,11 +33,14 @@
 //! diabetes" just after "type") that the gate refused.
 //!
 //! **Cards that would read words twice beside a fix** (#333). A card's
-//! reading is put to rule 5 at the run's end, with every applied fix in
-//! place, in its chunk and in the chunks just before and after it
+//! reading is put to rule 5 at the run's end, with the changes in place in
+//! its chunk and in the chunks just before and after it
 //! ([`nota_checks::would_read_twice`]): its text in place of its words may
-//! not read words twice beside the text around it, nor make an applied fix
-//! read twice in a way it didn't. A card the gate refused for another rule
+//! not read words twice beside the text around it, nor make one of those
+//! changes read twice in a way it didn't. The changes in place are the
+//! ones the newest revision shows, with the fixes not yet written to one
+//! ([`super::in_place`], #360), as the gate reads them: a word the user
+//! accepted or typed on Review counts, and a fix they undid doesn't. A card the gate refused for another rule
 //! never met rule 5, and a fix applied since, beside it or just across a
 //! chunk's edge, can change what it reads beside: a card "type" for
 //! "tyype" just before a later fix's "type 2 diabetes". A card shown
@@ -66,9 +69,10 @@ use std::time::Duration;
 
 use nota_checks::would_read_twice;
 use nota_core::decide::Probability;
-use nota_store::{Change, ChunkKey, Decided, Outcome, Placing, Proposal, Refusal};
+use nota_store::{Change, ChunkKey, Decided, FinalLine, Outcome, Placing, Proposal, Refusal};
 
 use super::chunk::{self, Applied, Before, Chunk};
+use super::{chunk_of, in_place};
 
 #[cfg(test)]
 mod tests;
@@ -140,24 +144,21 @@ fn reads_twice(yes: &Proposal) -> bool {
 }
 
 /// A session's text as rule 5 reads a card in it: its chunks in session
-/// order, and the changes applied in each.
+/// order, and the changes in place in each.
 struct Text<'a> {
     /// The chunks with words, in session order.
     chunks: &'a [Chunk],
     /// Where each chunk is in `chunks`.
     at: BTreeMap<ChunkKey, usize>,
-    /// The changes applied in each chunk, written or not.
+    /// The changes in place in each chunk ([`in_place`]).
     applied: Applied,
 }
 
 impl<'a> Text<'a> {
-    /// The session's `chunks`, with the changes the applied `fixes` make.
-    fn new(chunks: &'a [Chunk], fixes: &[&Proposal]) -> Self {
-        let mut applied = Applied::default();
-        for fix in fixes {
-            let at = &fix.proposed;
-            applied.add(at.chunk, at.words, &at.replacement);
-        }
+    /// The session's `chunks`, with the changes `in_place` (each once and
+    /// clear of the others).
+    fn new(chunks: &'a [Chunk], in_place: &[Change]) -> Self {
+        let applied = Applied::new(in_place);
         let at = chunks
             .iter()
             .enumerate()
@@ -171,8 +172,8 @@ impl<'a> Text<'a> {
     }
 
     /// Whether `card`'s reading, its text in place of its words, would
-    /// read words twice with every applied fix in place, in its chunk and
-    /// the chunks beside it, or make one of those fixes read twice (the
+    /// read words twice with the changes in place, in its chunk and the
+    /// chunks beside it, or make one of those changes read twice (the
     /// module's docs). A card whose chunk has no words stored has nothing
     /// to read beside, so it doesn't; one whose chunk's changes clash, or
     /// that overlaps a change, can't be placed, so it does.
@@ -207,9 +208,9 @@ fn applied_fixes(proposals: &[Proposal]) -> Vec<&Proposal> {
         .collect()
 }
 
-/// Whether `card` is left out by the applied `fixes`: on words one
-/// changed, or reading words twice with them all in place in `text` (the
-/// module's docs).
+/// Whether `card` is left out: on words one of the applied `fixes`
+/// changed, or reading words twice with the changes in place in `text`
+/// (the module's docs).
 fn left_out(card: &Proposal, fixes: &[&Proposal], text: &Text<'_>) -> bool {
     on_changed_words(card, fixes) || text.reads_twice(card)
 }
@@ -246,16 +247,18 @@ fn to_rank<'a>(
 }
 
 /// What the end of a run writes for a session with `proposals`,
-/// `recorded` of final text (see [`card_cap`]) and its `chunks` with words, in session order:
+/// `recorded` of final text (see [`card_cap`]) and its text as `lines`,
+/// its newest revision, show it, in session order:
 /// the cards shown already that the applied fixes supersede, which take
 /// no place under the cap; its cards up to the cap; the rest over it,
 /// after them the yeses the applied fixes leave out, which take no place
 /// under the cap either; and the change each applied fix not yet written
 /// makes (fixes merged into one change carry the same words and text, so
 /// each is written once).
-pub(crate) fn placing(proposals: &[Proposal], recorded: Duration, chunks: &[Chunk]) -> Placing {
+pub(crate) fn placing(proposals: &[Proposal], recorded: Duration, lines: &[FinalLine]) -> Placing {
     let fixes = applied_fixes(proposals);
-    let text = Text::new(chunks, &fixes);
+    let chunks: Vec<Chunk> = lines.iter().filter_map(chunk_of).collect();
+    let text = Text::new(&chunks, &in_place(lines, proposals));
     let (shown, superseded) = shown(proposals, &fixes, &text);
     let room = card_cap(recorded).saturating_sub(shown.len());
     let (ranked, changed) = to_rank(proposals, &fixes, &text);

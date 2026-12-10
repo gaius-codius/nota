@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use nota_core::{SampleRange, WallTime};
 use nota_store::{
     Decided, FinalText, FinalWord, HeardBy, JobId, NewSession, Outcome, RecordedPack, Refusal,
-    Reviewed, Verdict,
+    Reviewed, RevisionNumber, Verdict,
 };
 
 use super::fake::{self, Fake, FakeSources, Gives, Trouble};
@@ -1768,9 +1768,12 @@ fn a_change_of_two_fixes_is_held_once() {
     let [fix] = &proposals[..] else {
         panic!("{proposals:?}")
     };
-    // A second fix of the same change, as two fixes sharing a word store.
-    let both = [fix.clone(), fix.clone()];
-    let held = Held::new(&both);
+    // A second fix of the same change, as two fixes sharing a word store,
+    // neither written yet: the text doesn't show them, so both count.
+    let mut unwritten = fix.clone();
+    unwritten.outcome = Outcome::Applied(None);
+    let both = [unwritten.clone(), unwritten];
+    let held = Held::new(&both, &in_place(&[], &both));
     assert_eq!(
         held.applied.of(fix.proposed.chunk),
         [chunk::Change {
@@ -2491,5 +2494,284 @@ fn a_session_that_chose_the_endpoint_asks_it_and_records_it() {
             model: "qwen3".to_owned(),
             place: nota_core::decide::Place::Local,
         }
+    );
+}
+
+/// What the user does on Review to the proposal of `heard -> term`, as
+/// the Review screen writes it ([`crate::app::review`]): the change it
+/// makes, if any, and the review it gives.
+#[derive(Debug, Clone, Copy)]
+enum OnReview<'a> {
+    /// Accepts it: its replacement in place of its words.
+    Accept,
+    /// Answers it with this word in place of its term.
+    Type(&'a str),
+    /// Keeps its words as heard: no change.
+    Keep,
+    /// Undoes it, a fix: its words read as heard again.
+    Undo,
+}
+
+/// Does `review` to `fixture`'s proposal of `heard -> term` as Review
+/// writes it, with clean-up not running.
+fn on_review(fixture: &Fixture, heard: &str, term: &str, review: OnReview<'_>) {
+    let proposals = fixture.proposals();
+    let p = proposals
+        .iter()
+        .find(|p| p.proposed.heard == heard && p.proposed.term == term)
+        .unwrap_or_else(|| panic!("{proposals:?}"));
+    let change = |text: &str| Change {
+        chunk: p.proposed.chunk,
+        words: p.proposed.words,
+        text: text.to_owned(),
+    };
+    let (change, verdict) = match review {
+        OnReview::Accept => (Some(change(&p.proposed.replacement)), Reviewed::Accepted),
+        OnReview::Type(word) => (Some(change(word)), Reviewed::Accepted),
+        OnReview::Keep => (None, Reviewed::Rejected),
+        OnReview::Undo => (Some(change(heard)), Reviewed::Rejected),
+    };
+    let correction = nota_store::Correction {
+        change,
+        reviews: vec![(p.id, verdict)],
+        pairs: Vec::new(),
+    };
+    let at = WallTime::from_unix_seconds(1_762_765_200).unwrap();
+    fixture
+        .db
+        .with(|db| db.correct(SESSION, &correction, at))
+        .unwrap();
+}
+
+/// The diff's "statins daily" for "stat ins dealy", on the term
+/// "statins", which the lookup doesn't offer: its heard words and term.
+/// Its text starts with "statins" and goes on, so just after a "statins"
+/// it reads that word twice.
+const STATIN: (&str, &str) = ("stat ins dealy", "statins");
+
+/// The text the diff's [`STATIN`] puts in, which the decider is asked
+/// about.
+const STATIN_TEXT: &str = "statins daily";
+
+/// Runs clean-up over one chunk `heard` as a session whose hotword pass
+/// finishes late does (#360): a first run without the pass, saying yes
+/// to the learned pair `first`; then `review` on Review; then the pass
+/// finishes, hearing `boosted`, and a second run says yes to the diff's
+/// [`STATIN`] just after the reviewed words.
+fn review_then_hotword(
+    name: &str,
+    heard: &str,
+    first: (&str, &str),
+    review: OnReview<'_>,
+    boosted: &str,
+) -> Fixture {
+    let fixture = Fixture::new(name, &[heard], &[STATIN.1]);
+    for _ in 0..HOTWORD_DOWN_RUNS {
+        fixture.end(JobKind::HotwordPass, &JobEnd::EngineDown("stalled".into()));
+    }
+    learn(&fixture, first.0, first.1);
+    run_saying_yes(&fixture, first.0, first.1);
+    fixture.end(JobKind::CleanUp, &JobEnd::Done);
+    on_review(&fixture, first.0, first.1, review);
+    // The pass finishes: clean-up waits again, and runs over its text.
+    fixture.boosted(&[Some(boosted)]);
+    fixture.end(JobKind::HotwordPass, &JobEnd::Done);
+    let fake = Fake::saying_yes([(STATIN.0, STATIN_TEXT)]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake.clone()));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    assert_eq!(
+        asked(&fake),
+        [["stat ins dealy -> statins daily"]],
+        "{:?}",
+        outcomes(&fixture)
+    );
+    fixture
+}
+
+/// Acceptance (#360): a card the user accepted on Review is in place for
+/// a later run's rule 5, so the hotword diff's "statins daily" just
+/// after the accepted "statins" is refused for reading twice.
+#[test]
+fn a_later_yes_after_a_card_accepted_on_review_is_refused_as_reading_twice() {
+    let fixture = review_then_hotword(
+        "review-accept",
+        "start tapir stat ins dealy today",
+        ("tapir", "statins"),
+        OnReview::Accept,
+        "start tapir statins daily today",
+    );
+    assert!(
+        refused_as_reading_twice(&fixture, STATIN.0, STATIN.1),
+        "{:?}",
+        fixture.proposals()
+    );
+    assert_eq!(fixture.shown(), ["start statins stat ins dealy today"]);
+}
+
+/// Acceptance (#360): a word the user typed on a card is in place for a
+/// later run's rule 5, not the card's own term: "statins" typed for the
+/// card "tableau" makes the diff's "statins daily" after it read twice.
+#[test]
+fn a_later_yes_after_a_word_typed_on_review_is_refused_as_reading_twice() {
+    let fixture = review_then_hotword(
+        "review-typed",
+        "start tapir stat ins dealy today",
+        ("tapir", "tableau"),
+        OnReview::Type("statins"),
+        "start tapir statins daily today",
+    );
+    assert!(
+        refused_as_reading_twice(&fixture, STATIN.0, STATIN.1),
+        "{:?}",
+        fixture.proposals()
+    );
+    assert_eq!(fixture.shown(), ["start statins stat ins dealy today"]);
+}
+
+/// Acceptance (#360): a fix the user undid on Review is no longer in
+/// place for a later run's rule 5: with "statinz" back, the diff's
+/// "statins daily" after it reads nothing twice and is applied.
+#[test]
+fn a_later_yes_after_a_fix_undone_on_review_is_applied() {
+    let fixture = review_then_hotword(
+        "review-undo",
+        "start statinz stat ins dealy today",
+        ("statinz", "statins"),
+        OnReview::Undo,
+        "start statinz statins daily today",
+    );
+    assert!(
+        matches!(
+            decided_on(&fixture, STATIN.0, STATIN.1),
+            Decided::Applied { .. }
+        ),
+        "{:?}",
+        fixture.proposals()
+    );
+    assert_eq!(fixture.shown(), ["start statinz statins daily today"]);
+}
+
+/// The twin (#360): a card kept as heard on Review changes no word, so
+/// the diff's "statins daily" after the heard "tapir" is applied.
+#[test]
+fn a_later_yes_after_a_card_kept_on_review_is_applied() {
+    let fixture = review_then_hotword(
+        "review-keep",
+        "start tapir stat ins dealy today",
+        ("tapir", "statins"),
+        OnReview::Keep,
+        "start tapir statins daily today",
+    );
+    assert!(
+        matches!(
+            decided_on(&fixture, STATIN.0, STATIN.1),
+            Decided::Applied { .. }
+        ),
+        "{:?}",
+        fixture.proposals()
+    );
+    assert_eq!(fixture.shown(), ["start tapir statins daily today"]);
+}
+
+/// Acceptance (#360), the card placing: a shown card is checked against
+/// the text Review left. A fix of "statins" to "statin" lets the card
+/// "take statins" for "tapir" be shown just before it; once the user
+/// undoes the fix, the card would read "statins" twice, so a later run's
+/// end supersedes it.
+#[test]
+fn a_card_a_fix_undone_on_review_would_make_read_twice_is_superseded() {
+    let fixture = Fixture::new(
+        "undo-beside-card",
+        &["she has tapir", "statins daily"],
+        &["amlodipine"],
+    );
+    learn(&fixture, "statins", "statin");
+    run_saying_yes(&fixture, "statins", "statin");
+    learn(&fixture, "tapir", "take statins");
+    run_saying_yes(&fixture, "tapir", "take statins");
+    assert_eq!(
+        fixture.shown(),
+        ["she has tapir", "statin daily"],
+        "{:?}",
+        outcomes(&fixture)
+    );
+    assert_eq!(outcome_of(&fixture, "tapir", "take statins"), Outcome::Card);
+    on_review(&fixture, "statins", "statin", OnReview::Undo);
+    // A run with nothing new to ask still places the cards again.
+    run_saying_yes(&fixture, "tapir", "take statins");
+    assert_eq!(fixture.shown(), ["she has tapir", "statins daily"]);
+    assert_eq!(
+        outcome_of(&fixture, "tapir", "take statins"),
+        Outcome::Superseded
+    );
+}
+
+/// The changes in place (#360) are what the newest revision shows, a
+/// word typed on Review included, but a fix not yet written wins on its
+/// words, as the run's end writes it over them.
+#[test]
+fn an_unwritten_fix_wins_over_the_text_shown_on_its_words() {
+    let fixture = Fixture::new("in-place", &[AMLODIPINE], &["amlodipine"]);
+    run_saying_yes(&fixture, "amylo diping", "amlodipine");
+    on_review(
+        &fixture,
+        "amylo diping",
+        "amlodipine",
+        OnReview::Type("amlodipinum"),
+    );
+    let newest = *fixture.revisions().last().unwrap();
+    let lines = fixture.db.with(|db| db.revision(SESSION, newest)).unwrap();
+    let proposals = fixture.proposals();
+    let [fix] = &proposals[..] else {
+        panic!("{proposals:?}")
+    };
+    let change = |text: &str| Change {
+        chunk: fix.proposed.chunk,
+        words: fix.proposed.words,
+        text: text.to_owned(),
+    };
+    assert_eq!(in_place(&lines, &proposals), [change("amlodipinum")]);
+    // The same fix as a run stopped before placing would leave it.
+    let mut unwritten = fix.clone();
+    unwritten.outcome = Outcome::Applied(None);
+    assert_eq!(in_place(&lines, &[unwritten]), [change("amlodipine")]);
+}
+
+/// Unwritten fixes count once per chunk and words (#360): fixes on the
+/// same words of two chunks are two changes, and so are fixes on two
+/// runs of words in one chunk.
+#[test]
+fn unwritten_fixes_are_one_change_per_chunk_and_words() {
+    let fixture = Fixture::new("unwritten-each", &[AMLODIPINE, AMLODIPINE], &["amlodipine"]);
+    run_saying_yes(&fixture, "amylo diping", "amlodipine");
+    let mut proposals = fixture.proposals();
+    for p in &mut proposals {
+        p.outcome = Outcome::Applied(None);
+    }
+    let [first, second] = &proposals[..] else {
+        panic!("{proposals:?}")
+    };
+    assert_ne!(first.proposed.chunk, second.proposed.chunk);
+    assert_eq!(first.proposed.words, second.proposed.words);
+    let keys = |changes: Vec<Change>| -> Vec<(ChunkKey, WordSpan)> {
+        changes.iter().map(|c| (c.chunk, c.words)).collect()
+    };
+    assert_eq!(
+        keys(in_place(&[], &proposals)),
+        [
+            (first.proposed.chunk, first.proposed.words),
+            (second.proposed.chunk, second.proposed.words)
+        ]
+    );
+    // The second fix moved onto other words of the first's chunk.
+    let mut beside = second.clone();
+    beside.proposed.chunk = first.proposed.chunk;
+    beside.proposed.words = WordSpan::new(3, 3).unwrap();
+    assert_eq!(
+        keys(in_place(&[], &[first.clone(), beside.clone()])),
+        [
+            (first.proposed.chunk, first.proposed.words),
+            (first.proposed.chunk, beside.proposed.words)
+        ]
     );
 }

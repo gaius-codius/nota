@@ -23,11 +23,14 @@
 //! changed is gated with that run's applied changes placed already, so a
 //! yes that would read words twice beside one, or make one read words
 //! twice, is refused as reading twice, as beside a fix of the same run.
+//! What's in place is the text the newest revision shows, with the fixes
+//! not yet written to one (#360, [`super::in_place`]): a word the user
+//! accepted or typed on Review is in place, and a fix they undid isn't.
 //!
 //! **So are the chunks beside it** (#331). The gate reads a chunk between
 //! the chunks just before and after it in session order (the chunks with
-//! words, whatever their track, as the revision shows them), each with the
-//! changes applied in it so far, by this run or an earlier one. So a yes
+//! words, whatever their track), each with the changes in place in it so
+//! far, by this run, an earlier one or Review. So a yes
 //! of "type 2 diabetes" opening a chunk, after a chunk that ends in
 //! "type", is refused as reading twice, and so is a yes that would make a
 //! fix just across the edge read twice. A chunk whose neighbour's changes
@@ -237,6 +240,15 @@ pub(crate) struct Change {
 pub(crate) struct Applied(BTreeMap<ChunkKey, Vec<Change>>);
 
 impl Applied {
+    /// The `changes` (each once and clear of the others), by chunk.
+    pub(crate) fn new(changes: &[nota_store::Change]) -> Self {
+        let mut applied = Self::default();
+        for change in changes {
+            applied.add(change.chunk, change.words, &change.text);
+        }
+        applied
+    }
+
     /// Notes the change to `words` of `chunk`, reading `text`, unless a
     /// change to those words is noted already.
     pub(crate) fn add(&mut self, chunk: ChunkKey, words: WordSpan, text: &str) {
