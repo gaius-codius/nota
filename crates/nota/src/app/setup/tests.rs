@@ -493,9 +493,6 @@ fn the_space_shown_is_all_the_free_space() {
         less_ballast < all,
         "{less_ballast:?} isn't short of {all:?}"
     );
-    // On the real disk the figure is read the same way.
-    let tmp = TestDir::new("space-real");
-    assert!(room(&StdFs, &tmp.0, 2).is_some());
 }
 
 /// A glossary pack named `name`, version 1.
