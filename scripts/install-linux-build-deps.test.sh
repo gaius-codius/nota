@@ -24,6 +24,8 @@ echo "apt-get $1" >>"$STUB_DIR/calls"
 case $1 in
   update) [[ ! -e $STUB_DIR/update-fails ]] || exit 100 ;;
   install)
+    # The script matches apt's English message, so it must ask for it.
+    [[ ${LC_ALL-} == C ]] || { echo "LC_ALL is '${LC_ALL-}', not C" >&2; exit 99; }
     n=$(grep -c '^apt-get install' "$STUB_DIR/calls")
     outcome=$(sed -n "${n}p" "$STUB_DIR/installs")
     [[ -n $outcome ]] || outcome=$(tail -n 1 "$STUB_DIR/installs")
@@ -59,7 +61,7 @@ run() {
   : >"$STUB_DIR/calls"
   [[ $case != update-fails ]] || touch "$STUB_DIR/update-fails"
   got_exit=0
-  PATH=$dir/bin:$PATH "$script" >"$STUB_DIR/out" 2>&1 || got_exit=$?
+  env -u LC_ALL PATH="$dir/bin:$PATH" "$script" >"$STUB_DIR/out" 2>&1 || got_exit=$?
   [[ $got_exit == "$want_exit" ]] || fail "exit $got_exit, expected $want_exit"
   got_calls=$(paste -sd , "$STUB_DIR/calls")
   [[ $got_calls == "$want_calls" ]] || fail "calls $got_calls, expected $want_calls"
