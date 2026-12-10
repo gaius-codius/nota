@@ -7,17 +7,18 @@
 # fake-engine, fake-clock), which nothing enables outside dev-dependencies:
 # the fake filesystem and its crash and sweep harnesses (fs/fake.rs,
 # fs/crash.rs, fs/sweep.rs), the fake speech engine (bin/nota-fake-engine.rs),
-# the stand-in llama-server (nota-llm's bin/nota-fake-llama-server/, behind
-# fake-server), and the inline `fake` modules below in exclude_re (FakeClock
-# in nota-core's clock.rs, FakeStore in segment/store.rs). nota-llm's
-# bench_decider example is a measuring tool run by hand against a real
-# model; no test runs it.
+# the stand-in llama-server and cloud CLIs (nota-llm's
+# bin/nota-fake-llama-server/ and bin/nota-fake-cli/, behind fake-server),
+# and the inline `fake` modules below in exclude_re (FakeClock in nota-core's
+# clock.rs, FakeStore in segment/store.rs). nota-llm's bench_decider example
+# is a measuring tool run by hand against a real model; no test runs it.
 exclude_globs = [
   "crates/nota-recorder/src/fs/fake.rs",
   "crates/nota-recorder/src/fs/crash.rs",
   "crates/nota-recorder/src/fs/sweep.rs",
   "crates/nota-recorder/src/bin/nota-fake-engine.rs",
   "crates/nota-llm/src/bin/nota-fake-llama-server/*.rs",
+  "crates/nota-llm/src/bin/nota-fake-cli/*.rs",
   "crates/nota-llm/examples/**/*.rs",
 ]
 
@@ -60,8 +61,9 @@ exclude_globs = [
 # built only off Linux changes nothing CI's Linux runners build, and no test
 # there can catch it: the other platforms' monotonic_now in nota-core's
 # clock.rs, sync_dir in fs/real.rs, exec in nota-llm's lifeline.rs,
-# protocol_output in nota-engine's lib.rs, and the bench's engines in the
-# nota crate's bench/command.rs.
+# protocol_output in nota-engine's lib.rs, the bench's engines in the
+# nota crate's bench/command.rs, and Review's playback thread (run) in its
+# app/review/play.rs.
 # Each is named by its line, since its Linux twin has the same name and the
 # same mutants; if the function moves, move the line here too.
 # scripts/check-mutants-pins.sh fails when a pinned line matches no mutant,
@@ -114,6 +116,7 @@ exclude_re = [
   "nota-llm/src/lifeline\\.rs:46:5: replace exec -> ",
   "nota-engine/src/lib\\.rs:143:5: replace protocol_output -> ",
   "nota/src/bench/command\\.rs:269:5: replace engines -> ",
+  "nota/src/app/review/play\\.rs:195:5: replace run with \\(\\)$",
   "nota-engine/src/lib\\.rs:.* (replace run_asr -> |in run_asr$)",
   "replace <impl Drop for Spawner>::drop with \\(\\)$",
   "replace <impl Visitor<'de> for StrictVisitor>::expecting -> fmt::Result with Ok\\(Default::default\\(\\)\\)$",

@@ -5,17 +5,20 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use nota_core::recorder::{Mark, Note};
 use nota_core::{
     Drift, EpochAnchor, EpochId, FakeClock, SampleIndex, SampleRange, SampleRate, TrackId,
 };
 use nota_recorder::playback::PlaybackError;
 use nota_store::{
-    Applied, Change, ChunkKey, Decided, DecidedBy, Dropped, FinalLine, FinalText, FinalWord, Found,
-    HeardBy, NewProposal, NewSession, Origin, Outcome, PackDigest, Placing, Proposal, ProposalId,
-    Proposed, Refusal, Reviewed, RevisionNumber, SegmentRow, Sha256Digest, Timed, Verdict,
-    WordSpan,
+    Annotation, Applied, Change, ChunkKey, Decided, DecidedBy, Dropped, FinalLine, FinalText,
+    FinalWord, Found, HeardBy, Job, JobKind, JobState, NewProposal, NewSession, Origin, Outcome,
+    PackDigest, Placing, Proposal, ProposalId, Proposed, Refusal, Reviewed, RevisionNumber,
+    SegmentRow, Sha256Digest, Timed, Verdict, WordSpan,
 };
-use nota_tui::{CorrectionId, Counts, Piece, ReviewText, TermOutcome, TextLine, TextSource};
+use nota_tui::{
+    CorrectionId, Counts, NoteLine, Piece, ReviewText, TermOutcome, TextLine, TextSource,
+};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -84,13 +87,18 @@ fn final_text(first: u64, text: &str) -> FinalText {
 
 /// The digest of a `pharmacy` pack, for the proposals' origin.
 fn pharmacy() -> PackDigest {
+    pharmacy_pack("glycated").pack_ref().digest()
+}
+
+/// A pack named `pharmacy` built from the glossary `text`.
+fn pharmacy_pack(text: &str) -> Pack {
     let about = GlossaryAbout {
         name: "pharmacy".to_owned(),
         version: "1".to_owned(),
         language: "en".to_owned(),
         author: "a tester".to_owned(),
     };
-    glossary("glycated", &about).unwrap().pack_ref().digest()
+    glossary(text, &about).unwrap()
 }
 
 /// A proposal on `words` of `chunk`, offering `term` for `heard`, decided
@@ -1491,7 +1499,7 @@ fn nothing_is_written_while_clean_up_runs() {
             let clean_up = db
                 .session_jobs(fixture.id)?
                 .into_iter()
-                .find(|job| job.kind == nota_store::JobKind::CleanUp)
+                .find(|job| job.kind == JobKind::CleanUp)
                 .ok_or(StoreError::NoSession(fixture.id))?;
             db.start_job(clean_up.id)
         })
@@ -1604,5 +1612,237 @@ fn a_clean_up_the_store_finds_running_is_reviews_message() {
     assert!(
         matches!(other, Unsaved::Store(StoreError::NoSession(id)) if id == SessionId::new(4)),
         "{other:?}"
+    );
+}
+
+/// The cards' aliases come from the session's own packs, as installed:
+/// each term that has aliases, under its pack's name, and none for a term
+/// without.
+#[test]
+fn the_aliases_are_read_from_the_sessions_packs() {
+    let fixture = Fixture::new("aliases");
+    let pack = pharmacy_pack("glycated\tgly kated\tglycate\nmetformin");
+    // Only the packs the session recorded give it aliases.
+    fixture
+        .library
+        .db()
+        .with(|db| db.record_session_packs(fixture.id, &[pack.pack_ref()]))
+        .unwrap();
+    assert_eq!(
+        read_aliases(&fixture.library, fixture.id, Ok(vec![pack])),
+        Some(Aliases::from([(
+            ("pharmacy".to_owned(), "glycated".to_owned()),
+            vec!["gly kated".to_owned(), "glycate".to_owned()],
+        )]))
+    );
+}
+
+/// The session is read again once [`REFRESH`] has passed since the last
+/// read, and not before.
+#[test]
+fn the_session_is_read_again_once_a_refresh_has_passed() {
+    let fixture = Fixture::placed("refresh-due");
+    let fake = Arc::new(FakeClock::new(SessionTime::ZERO));
+    let clock: Arc<dyn Clock> = Arc::clone(&fake) as Arc<dyn Clock>;
+    let mut data = fixture.data(FakePlayer::default());
+    data.clock = &clock;
+    let mut page = Review::new(ReviewHeader::default(), Theme::default());
+    let mut read_at = |by: Duration| {
+        fake.advance(by);
+        data.refresh(&mut page);
+        data.at
+    };
+    let half = REFRESH / 2;
+    // Half a refresh is too soon; the second half makes it exactly due.
+    assert_eq!(
+        [read_at(Duration::ZERO), read_at(half), read_at(half)],
+        [
+            Some(SessionTime::ZERO),
+            Some(SessionTime::ZERO),
+            Some(secs(1))
+        ]
+    );
+}
+
+/// The notices `page` draws above its panel, as drawn on a screen narrow
+/// enough to show one panel.
+fn drawn_notices(page: &mut Review) -> Vec<String> {
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|frame| page.draw(frame)).unwrap();
+    let buf = terminal.backend().buffer();
+    (0..buf.area.height)
+        .map(|y| {
+            (0..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .collect::<String>()
+        })
+        .map(|row| row.trim_matches(|c| c == '│' || c == ' ').to_owned())
+        .filter(|row| row.starts_with("! "))
+        .collect()
+}
+
+/// A notice that's new is given to the page, which draws it above the
+/// panel.
+#[test]
+fn a_new_notice_is_drawn_on_the_page() {
+    let fixture = Fixture::placed("notice-drawn");
+    let mut data = fixture.data(FakePlayer::default());
+    let mut page = Review::new(ReviewHeader::default(), Theme::no_color());
+    data.act(ReviewAction::Accept(CorrectionId::new(999)));
+    // The refresh after the action is what hands its notice to the page.
+    data.refresh(&mut page);
+    assert_eq!(
+        drawn_notices(&mut page),
+        ["! the change couldn't be saved: that correction isn't in this session"]
+    );
+}
+
+/// A store error that stops a change is kept as the change's source.
+#[test]
+fn a_store_error_is_the_source_of_the_unsaved_change() {
+    let id = SessionId::new(4);
+    let unsaved = Unsaved::Store(StoreError::NoSession(id));
+    let source = std::error::Error::source(&unsaved).and_then(|e| e.downcast_ref::<StoreError>());
+    assert!(
+        matches!(source, Some(StoreError::NoSession(at)) if *at == id),
+        "{source:?}"
+    );
+}
+
+/// A chunk with no text has no line in the text, so the chunks after it
+/// keep the index of their own line.
+#[test]
+fn a_chunk_without_text_takes_no_line() {
+    let silent = FinalLine {
+        heard: final_text(5, SECOND),
+        text: None,
+        ..line_with(Vec::new(), SECOND)
+    };
+    let last = FinalLine {
+        heard: final_text(10, "and again"),
+        ..line_with(Vec::new(), "and again")
+    };
+    let lines = [line_with(Vec::new(), FIRST), silent, last];
+    let placed: Vec<(ChunkKey, Option<usize>)> = view::chunks(&lines)
+        .iter()
+        .map(|(key, placed)| (*key, placed.index))
+        .collect();
+    assert_eq!(
+        placed,
+        [(chunk(0), Some(0)), (chunk(5), None), (chunk(10), Some(1))]
+    );
+}
+
+/// A card names its own term on Terms while another term accepted on its
+/// words reads there: only a word typed for the card replaces its term.
+#[test]
+fn a_card_keeps_its_term_while_another_term_reads_there() {
+    let fixture = Fixture::placed("terms-typed");
+    let mut data = fixture.data(FakePlayer::default());
+    // Glycerin is accepted from Terms on the card's words: the text reads
+    // it now, but nobody typed it for the card.
+    data.act(ReviewAction::Accept(fixture.correction(2)));
+    let view = data.read().unwrap();
+    let terms: Vec<&str> = view.terms.iter().map(|row| row.term.as_str()).collect();
+    assert_eq!(terms, ["metformin", "glycated", "glycerin"]);
+}
+
+/// A fix that leaves nothing in place of its words reads as plain text,
+/// even when a proposal names it: there's no word to show as a fix.
+#[test]
+fn a_named_change_with_no_text_is_plain() {
+    let fixture = Fixture::placed("named-empty");
+    // The fixture's first proposal is on exactly these words of chunk 0.
+    let line = line_with(vec![applied_change(span(2, 3), "")], "take the daily");
+    assert_eq!(
+        pieces(&line, &fixture.proposals(), &[]),
+        [Piece::Plain("take the daily".into())]
+    );
+}
+
+/// A card whose words no fix covers is still to check on Terms, not
+/// superseded.
+#[test]
+fn an_uncovered_card_is_to_check_on_terms() {
+    let fixture = Fixture::placed("terms-to-check");
+    let view = fixture.data(FakePlayer::default()).read().unwrap();
+    let outcomes: Vec<(CorrectionId, TermOutcome)> =
+        view.terms.iter().map(|row| (row.id, row.outcome)).collect();
+    assert_eq!(
+        outcomes,
+        [
+            (fixture.correction(0), TermOutcome::Fixed),
+            (fixture.correction(1), TermOutcome::ToCheck),
+            (fixture.correction(2), TermOutcome::Rejected),
+        ]
+    );
+}
+
+/// Only the clean-up job running counts as clean-up running: another job
+/// running doesn't, and nor does a clean-up waiting.
+#[test]
+fn only_the_clean_up_job_running_holds_choices_back() {
+    let fixture = Fixture::new("clean-up-kinds");
+    fixture
+        .library
+        .db()
+        .with(|db| db.finish_recording(fixture.id, None))
+        .unwrap();
+    let queued = fixture.stored().jobs;
+    // The session's jobs with the one of kind `running` running, if any,
+    // and the rest waiting.
+    let with = |running: Option<JobKind>| -> Vec<Job> {
+        queued
+            .iter()
+            .map(|job| Job {
+                state: if Some(job.kind) == running {
+                    JobState::Running
+                } else {
+                    JobState::Waiting(None)
+                },
+                ..job.clone()
+            })
+            .collect()
+    };
+    let cases = [
+        (Some(JobKind::FinalPass), false),
+        (Some(JobKind::HotwordPass), false),
+        (Some(JobKind::CleanUp), true),
+        (None, false),
+    ];
+    let seen: Vec<bool> = cases
+        .iter()
+        .map(|(running, _)| view::clean_up_running(&with(*running)))
+        .collect();
+    let want: Vec<bool> = cases.iter().map(|(_, held)| *held).collect();
+    assert_eq!(seen, want);
+}
+
+/// The wide layout's notes list each note with its time, and leaves the
+/// marks out.
+#[test]
+fn the_notes_list_holds_the_notes_alone() {
+    let fixture = Fixture::placed("notes");
+    let note = Note::new(secs(START + 2), "ask about the dose").unwrap();
+    fixture
+        .library
+        .db()
+        .with(|db| {
+            db.add_annotation(
+                fixture.id,
+                &Annotation::Mark(Mark {
+                    at: secs(START + 1),
+                }),
+            )?;
+            db.add_annotation(fixture.id, &Annotation::Note(note))
+        })
+        .unwrap();
+    let view = fixture.data(FakePlayer::default()).read().unwrap();
+    assert_eq!(
+        view.notes,
+        [NoteLine {
+            at: secs(START + 2),
+            text: "ask about the dose".to_owned(),
+        }]
     );
 }
