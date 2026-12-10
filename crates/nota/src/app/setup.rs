@@ -510,7 +510,7 @@ impl Meters {
         });
         if due {
             self.measured = Some((now, tracks));
-            setup.set_space(room(&self.data, tracks));
+            setup.set_space(room(&StdFs, &self.data, tracks));
         }
     }
 }
@@ -524,11 +524,12 @@ fn meter_of(track: nota_core::TrackId) -> Option<usize> {
     }
 }
 
-/// How much recording `tracks` tracks would fit in what the disk has left,
-/// or nothing if it can't say. A recording makes no ballast while it runs
-/// (it makes one when it ends), so all the free space is the recording's.
-fn room(data: &std::path::Path, tracks: usize) -> Option<Duration> {
-    let free = StdFs.free_space(data).ok()?;
+/// How much recording `tracks` tracks would fit in what `fs` says the disk
+/// holding `data` has left, or nothing if it can't say. A recording makes no
+/// ballast while it runs (it makes one when it ends), so all the free space
+/// is the recording's.
+fn room<S: Fs>(fs: &S, data: &std::path::Path, tracks: usize) -> Option<Duration> {
+    let free = fs.free_space(data).ok()?;
     Some(Usage::new(tracks, RATE, segment_length()).time_left(free))
 }
 
