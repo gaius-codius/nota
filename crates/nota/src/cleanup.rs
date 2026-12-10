@@ -8,7 +8,7 @@
 //! committed together. Each chunk is gated between the chunks before and
 //! after it, with the changes in place in them so far, this run's included
 //! ([`chunk`]). The text the gate reads is the newest revision's, Review's
-//! changes included, with the fixes not yet written to one ([`in_place`]);
+//! changes included, with the fixes not yet written to one (#360);
 //! Review's word wins over such a fix, which a run's end then drops
 //! ([`settle`], #367).
 //! At the end, the yeses the gate refused are ranked as "to
@@ -93,8 +93,8 @@ use nota_core::decide::{Candidate, DecideError, Decider, Question, QuestionError
 use nota_core::messages::{Hotword, MAX_HOTWORDS};
 use nota_core::{LogProb, SampleIndex, SampleRate, SessionId, TrackId};
 use nota_store::{
-    Change, ChunkKey, DecidedBy, FinalLine, Job, JobEnd, JobKind, JobState, NewProposal, Origin,
-    Outcome, Pack, Proposal, SessionTerms, StoreError, Wait, WordSpan, Writer,
+    ChunkKey, DecidedBy, FinalLine, Job, JobEnd, JobKind, JobState, NewProposal, Origin, Outcome,
+    Pack, Proposal, SessionTerms, StoreError, Wait, WordSpan, Writer,
 };
 
 use crate::choice::SessionChoice;
@@ -797,20 +797,24 @@ struct Held {
 }
 
 impl Held {
-    /// What `proposals` hold, with the changes `in_place` (see
-    /// [`in_place`]) as the ones applied. Every reviewed proposal and
-    /// every applied fix holds its words, whatever the text shows on them
-    /// now.
-    fn new(proposals: &[Proposal], in_place: &[Change]) -> Self {
+    /// What `proposals` hold, with the changes `settled` keeps in place
+    /// ([`settle::Settled::in_place`]) as the ones applied. Every reviewed
+    /// proposal and every applied fix holds its words, whatever the text
+    /// shows on them now, but for a fix not yet written that `settled`
+    /// drops: this run's end won't write it, so its words are free (an
+    /// overruled one's are held by the user's review, or refused by the
+    /// gate as changed).
+    fn new(proposals: &[Proposal], settled: &settle::Settled) -> Self {
         let mut held = Self {
-            applied: Applied::new(in_place),
+            applied: Applied::new(&settled.in_place),
             ..Self::default()
         };
         for p in proposals {
             let at = &p.proposed;
             held.proposed
                 .insert((at.chunk, at.offered, at.heard.clone(), at.term.clone()));
-            if p.reviewed() || matches!(p.outcome, Outcome::Applied(_)) {
+            let fix = matches!(p.outcome, Outcome::Applied(_)) && !settled.drops(p.id);
+            if p.reviewed() || fix {
                 held.blocked.entry(at.chunk).or_default().push(at.words);
             }
         }
@@ -858,18 +862,6 @@ impl Held {
         !self.proposed.contains(&key)
             && !self.blocked(chunk).iter().any(|b| b.overlaps(offer.words))
     }
-}
-
-/// The changes in place in a session's text, as rule 5 reads it (#360),
-/// each once and clear of the others: each change the newest revision
-/// shows in `lines` (a fix, a word the user accepted or typed on Review),
-/// unless it reads as the words heard (an undone fix is no change), then
-/// each applied fix among `proposals` not yet written to a revision that
-/// the run's end will write. Review's word wins over such a fix (#367;
-/// [`settle`]), so a fix the user undid isn't in place, and their own
-/// words are.
-pub(crate) fn in_place(lines: &[FinalLine], proposals: &[Proposal]) -> Vec<Change> {
-    settle::settle(lines, proposals).in_place
 }
 
 /// `words` of `line` as heard, as Review writes them back when a fix is
@@ -979,7 +971,10 @@ impl Pass<'_> {
     /// storing each one's proposals, and drops the decider once done.
     /// Gives how the run ends if it must end before placing.
     fn ask_each(&mut self, read: &Read, mut decider: Box<dyn Decider + Send>) -> Option<JobEnd> {
-        let mut held = Held::new(&read.proposals, &in_place(&read.lines, &read.proposals));
+        let mut held = Held::new(
+            &read.proposals,
+            &settle::settle(&read.lines, &read.proposals),
+        );
         let offering = offering(self.english, read);
         let total = u64::try_from(offering.len()).unwrap_or(u64::MAX);
         for (n, i) in self.order(&offering).into_iter().enumerate() {

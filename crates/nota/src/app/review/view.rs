@@ -704,7 +704,7 @@ pub(super) fn why(
 /// written: the outcome says more than the decision.
 const fn dropped_why(dropped: Dropped) -> &'static str {
     match dropped {
-        Dropped::Overruled => "you changed these words first, so your change was kept",
+        Dropped::Overruled => "you answered these words on Review first, so your word was kept",
         Dropped::ReadsTwice => "with your changes it would read words twice",
     }
 }

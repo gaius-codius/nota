@@ -1017,7 +1017,7 @@ fn a_dropped_fix_says_why_it_was_not_written() {
     assert_eq!(
         [says(Dropped::Overruled), says(Dropped::ReadsTwice)],
         [
-            "you changed these words first, so your change was kept",
+            "you answered these words on Review first, so your word was kept",
             "with your changes it would read words twice",
         ]
     );

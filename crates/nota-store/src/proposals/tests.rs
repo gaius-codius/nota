@@ -424,6 +424,24 @@ fn only_an_unwritten_fix_is_dropped() {
     );
 }
 
+/// A fix the user overruled reads back as overruled: each reason is
+/// stored as its own outcome.
+#[test]
+fn an_overruled_fix_reads_back_as_overruled() {
+    let (_dir, mut store, chunk) = store("proposals-overruled");
+    store.add_proposals(S1, &every_decision(chunk)).unwrap();
+    let fix = store.proposals(S1).unwrap()[0].id;
+    let dropping = Placing {
+        dropped: vec![(fix, Dropped::Overruled)],
+        ..Placing::default()
+    };
+    store.place_proposals(S1, &dropping).unwrap();
+    assert_eq!(
+        store.proposals(S1).unwrap()[0].outcome,
+        Outcome::Dropped(Dropped::Overruled)
+    );
+}
+
 /// A fix a revision wrote is in the text, so it can't be dropped.
 #[test]
 fn a_written_fix_is_never_dropped() {

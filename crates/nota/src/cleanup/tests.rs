@@ -3,8 +3,8 @@ use std::sync::atomic::Ordering;
 
 use nota_core::{SampleRange, WallTime};
 use nota_store::{
-    Decided, Dropped, FinalText, FinalWord, HeardBy, JobId, NewSession, Outcome, RecordedPack,
-    Refusal, Reviewed, RevisionNumber, Verdict,
+    Change, Decided, Dropped, FinalText, FinalWord, HeardBy, JobId, NewSession, Outcome,
+    RecordedPack, Refusal, Reviewed, RevisionNumber, Verdict,
 };
 
 use super::fake::{self, Fake, FakeSources, Gives, Trouble};
@@ -1773,7 +1773,7 @@ fn a_change_of_two_fixes_is_held_once() {
     let mut unwritten = fix.clone();
     unwritten.outcome = Outcome::Applied(None);
     let both = [unwritten.clone(), unwritten];
-    let held = Held::new(&both, &in_place(&[], &both));
+    let held = Held::new(&both, &settle::settle(&[], &both));
     assert_eq!(
         held.applied.of(fix.proposed.chunk),
         [chunk::Change {
@@ -2731,12 +2731,18 @@ fn a_word_typed_on_review_wins_over_an_unwritten_fix_on_its_words() {
         words: fix.proposed.words,
         text: text.to_owned(),
     };
-    assert_eq!(in_place(&lines, &proposals), [change("amlodipinum")]);
+    assert_eq!(
+        settle::settle(&lines, &proposals).in_place,
+        [change("amlodipinum")]
+    );
     // The same fix as a run stopped before placing would leave it: the
     // word typed on its words came after it, so the word stays in place.
     let mut unwritten = fix.clone();
     unwritten.outcome = Outcome::Applied(None);
-    assert_eq!(in_place(&lines, &[unwritten]), [change("amlodipinum")]);
+    assert_eq!(
+        settle::settle(&lines, &[unwritten]).in_place,
+        [change("amlodipinum")]
+    );
 }
 
 /// Unwritten fixes count once per chunk and words (#360): fixes on the
@@ -2759,7 +2765,7 @@ fn unwritten_fixes_are_one_change_per_chunk_and_words() {
         changes.iter().map(|c| (c.chunk, c.words)).collect()
     };
     assert_eq!(
-        keys(in_place(&[], &proposals)),
+        keys(settle::settle(&[], &proposals).in_place),
         [
             (first.proposed.chunk, first.proposed.words),
             (second.proposed.chunk, second.proposed.words)
@@ -2770,7 +2776,7 @@ fn unwritten_fixes_are_one_change_per_chunk_and_words() {
     beside.proposed.chunk = first.proposed.chunk;
     beside.proposed.words = WordSpan::new(3, 3).unwrap();
     assert_eq!(
-        keys(in_place(&[], &[first.clone(), beside.clone()])),
+        keys(settle::settle(&[], &[first.clone(), beside.clone()]).in_place),
         [
             (first.proposed.chunk, first.proposed.words),
             (first.proposed.chunk, beside.proposed.words)

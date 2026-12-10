@@ -1,5 +1,5 @@
 //! The end of a clean-up run: which yeses the gate refused become "to
-//! check" cards, and the change each applied fix makes.
+//! check" cards, and the change each applied fix it writes makes.
 //!
 //! **The cap.** A session shows at most one card per started
 //! [`CARD_EVERY`] (600 s) of its final text, so any recording with a
@@ -39,16 +39,9 @@
 //! not read words twice beside the text around it, nor make one of those
 //! changes read twice in a way it didn't. The changes in place are the
 //! ones the newest revision shows, with the fixes not yet written to one
-//! ([`super::in_place`], #360), as the gate reads them: a word the user
-//! accepted or typed on Review counts, and a fix they undid doesn't.
-//!
-//! **Fixes not yet written that Review got to first** (#367). A run
-//! stopped before its end leaves its fixes unwritten, and Review can write
-//! while the job waits. The run's end settles them first
-//! ([`super::settle`]): one whose words the user changed or reviewed since
-//! is dropped as overruled, and one that would now read words twice with
-//! the text Review left is dropped as reading twice. Neither is written,
-//! and neither supersedes a card, leaves out a yes or counts as in place. A card the gate refused for another rule
+//! ([`super::settle`], #360), as the gate reads them: a word the user
+//! accepted or typed on Review counts, and a fix they undid doesn't. A
+//! card the gate refused for another rule
 //! never met rule 5, and a fix applied since, beside it or just across a
 //! chunk's edge, can change what it reads beside: a card "type" for
 //! "tyype" just before a later fix's "type 2 diabetes". A card shown
@@ -63,6 +56,16 @@
 //! part, a doubled run inside the replacement, needs the term the gate let
 //! through, so it isn't read.
 //!
+//! **Fixes not yet written that Review got to first** (#367). A run
+//! stopped before its end leaves its fixes unwritten, and Review can write
+//! while the job waits. The run's end settles them first
+//! ([`super::settle`]): one whose words the user changed or reviewed since
+//! is dropped as overruled, and one that would now read words twice with
+//! the text Review left is dropped as reading twice. Neither is written or
+//! counts as in place. An overruled fix's words were answered on Review, so
+//! no card or yes asks about them; a fix dropped for reading twice leaves
+//! its words as heard, open to a card.
+//!
 //! **The ranking**, best first, is a total order, so the same proposals
 //! always rank the same way whatever order they're read in: the decider's
 //! yes probability (highest first, none last); then the lowest
@@ -73,12 +76,13 @@
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::time::Duration;
 
 use nota_checks::would_read_twice;
 use nota_core::decide::Probability;
 use nota_store::{
-    Change, ChunkKey, Decided, FinalLine, Outcome, Placing, Proposal, Refusal, WordSpan,
+    Change, ChunkKey, Decided, Dropped, FinalLine, Outcome, Placing, Proposal, Refusal,
 };
 
 use super::chunk::{self, Applied, Before, Chunk};
@@ -162,7 +166,7 @@ pub(super) struct Text<'a> {
     chunks: &'a [Chunk],
     /// Where each chunk is in `chunks`.
     at: BTreeMap<ChunkKey, usize>,
-    /// The changes in place in each chunk ([`super::in_place`]).
+    /// The changes in place in each chunk ([`super::settle`]).
     applied: Applied,
 }
 
@@ -191,17 +195,16 @@ impl<'a> Text<'a> {
     /// that overlaps a change, can't be placed, so it does.
     fn reads_twice(&self, card: &Proposal) -> bool {
         let at = &card.proposed;
-        self.reads_twice_at(at.chunk, at.words, &at.replacement)
+        self.reads_twice_at(at.chunk, |c| (c.bytes(at.words), at.replacement.as_str()))
     }
 
-    /// Whether `replacement` in place of `words` of `chunk` would read
-    /// words twice with the changes in place, as [`Self::reads_twice`]
-    /// says of a card.
-    pub(super) fn reads_twice_at(
+    /// Whether a reading in `chunk` would read words twice with the changes
+    /// in place, as [`Self::reads_twice`] says of a card: `place` gives the
+    /// bytes of the chunk's text it replaces and what replaces them.
+    pub(super) fn reads_twice_at<'r>(
         &self,
         chunk: ChunkKey,
-        words: WordSpan,
-        replacement: &str,
+        place: impl FnOnce(&Chunk) -> (Range<usize>, &'r str),
     ) -> bool {
         let Some((&i, at_chunk)) = self
             .at
@@ -220,7 +223,22 @@ impl<'a> Text<'a> {
         let Some(changed) = chunk::changed(at_chunk, &before) else {
             return true;
         };
-        would_read_twice(&changed, at_chunk.bytes(words), replacement).unwrap_or(true)
+        let (range, replacement) = place(at_chunk);
+        would_read_twice(&changed, range, replacement).unwrap_or(true)
+    }
+
+    /// The chunks rule 5 reads for a reading in `chunk`: it and the chunks
+    /// just before and after it, those the session has.
+    pub(super) fn around(&self, chunk: ChunkKey) -> Vec<ChunkKey> {
+        let Some(&i) = self.at.get(&chunk) else {
+            return vec![chunk];
+        };
+        let previous = i.checked_sub(1).and_then(|p| self.chunks.get(p));
+        [previous, self.chunks.get(i), self.chunks.get(i + 1)]
+            .into_iter()
+            .flatten()
+            .map(Chunk::key)
+            .collect()
     }
 
     /// Notes `change` as in place, unless a change to its words is noted
@@ -230,12 +248,17 @@ impl<'a> Text<'a> {
     }
 }
 
-/// The applied fixes among `proposals`, written or not, but for those
-/// `settled` drops: those are never written.
+/// The applied fixes among `proposals` whose words a card or a yes may
+/// not ask about: those written or to be written, and those `settled`
+/// drops as overruled, whose words the user answered on Review. A fix
+/// dropped for reading twice leaves its words as heard and unanswered.
 fn applied_fixes<'a>(proposals: &'a [Proposal], settled: &Settled) -> Vec<&'a Proposal> {
     proposals
         .iter()
-        .filter(|p| matches!(p.outcome, Outcome::Applied(_)) && !settled.drops(p.id))
+        .filter(|p| {
+            matches!(p.outcome, Outcome::Applied(_))
+                && settled.dropped_as(p.id) != Some(Dropped::ReadsTwice)
+        })
         .collect()
 }
 
@@ -283,7 +306,8 @@ fn to_rank<'a>(
 /// the cards shown already that the applied fixes supersede, which take
 /// no place under the cap; its cards up to the cap; the rest over it,
 /// after them the yeses the applied fixes leave out, which take no place
-/// under the cap either; and the change each applied fix not yet written
+/// under the cap either; the fixes not yet written it drops; and the
+/// change each applied fix not yet written that it keeps
 /// makes (fixes merged into one change carry the same words and text, so
 /// each is written once).
 pub(crate) fn placing(proposals: &[Proposal], recorded: Duration, lines: &[FinalLine]) -> Placing {

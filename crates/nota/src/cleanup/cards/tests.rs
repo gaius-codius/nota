@@ -763,3 +763,102 @@ fn a_card_rule_5_cannot_place_reads_twice() {
     assert!(over.reads_twice(&proposals[1]));
     assert!(!over.reads_twice(&proposals[3]));
 }
+
+/// The session's text as revision 0 shows it, in `store`.
+fn heard_lines(store: &Store) -> Vec<FinalLine> {
+    store.revision(SESSION, RevisionNumber::FINAL).unwrap()
+}
+
+/// Stores a card on word `word` and answers it "keep as heard", as Review
+/// does: a review, and no change to the text.
+fn card_kept_as_heard(store: &mut Store, word: u32) {
+    store
+        .add_proposals(SESSION, &[refused(word, "kept", None, None, None)])
+        .unwrap();
+    let card = store.proposals(SESSION).unwrap().last().unwrap().id;
+    let shown = Placing {
+        cards: vec![card],
+        ..Placing::default()
+    };
+    store.place_proposals(SESSION, &shown).unwrap();
+    store.review_proposal(card, Reviewed::Rejected).unwrap();
+}
+
+/// A fix not yet written that the user's "keep as heard" overrules is
+/// dropped, and a refused yes on its words stays off the cards: the user
+/// answered those words on Review, though the text shows no change there.
+#[test]
+fn a_yes_on_an_overruled_fixs_words_is_not_a_card() {
+    let (_dir, mut store) = library("overruled-yes");
+    card_kept_as_heard(&mut store, 3);
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                applied(3, 3, "fix"),
+                refused(3, "yes", Some(0.9), None, Some(0.8)),
+            ],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let (fix, yes) = (proposals[1].id, proposals[2].id);
+    let placing = placing(&proposals, CARD_EVERY * 2, &heard_lines(&store));
+    assert_eq!(placing.dropped, [(fix, Dropped::Overruled)]);
+    assert_eq!(placing.cards, []);
+    assert_eq!(placing.over_cap, [yes]);
+    assert_eq!(placing.applied, []);
+    assert_eq!(placing.changes, []);
+}
+
+/// Where Review moved the text, the fixes not yet written are put to rule
+/// 5 again with real text: two fixes merged into one change share its
+/// fate and are both written, and a fix kept is in place for the next, so
+/// one that would read "statins" twice after it is dropped.
+#[test]
+fn fixes_rechecked_after_a_review_read_the_fixes_kept_before_them() {
+    let (_dir, mut store) = library("rechecked");
+    // A review in the chunk: its text may have moved since the gate.
+    card_kept_as_heard(&mut store, 15);
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                applied(2, 2, "statins"),
+                applied(2, 2, "statins"),
+                applied(3, 3, "statins daily"),
+            ],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let (first, second, beside) = (proposals[1].id, proposals[2].id, proposals[3].id);
+    let placing = placing(&proposals, CARD_EVERY, &heard_lines(&store));
+    assert_eq!(placing.dropped, [(beside, Dropped::ReadsTwice)]);
+    assert_eq!(placing.applied, [first, second]);
+    let changes: Vec<(WordSpan, &str)> = placing
+        .changes
+        .iter()
+        .map(|c| (c.words, c.text.as_str()))
+        .collect();
+    assert_eq!(changes, [(WordSpan::new(2, 2).unwrap(), "statins")]);
+}
+
+/// Where nothing moved the text since the gate let its fixes through,
+/// its verdict stands: the same two fixes are both written, as a run
+/// with no Review write between it and its end writes what it applied.
+#[test]
+fn fixes_nothing_moved_are_written_as_the_gate_let_them_through() {
+    let (_dir, mut store) = library("unmoved");
+    store
+        .add_proposals(
+            SESSION,
+            &[applied(2, 2, "statins"), applied(3, 3, "statins daily")],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let placing = placing(&proposals, CARD_EVERY, &heard_lines(&store));
+    assert_eq!(placing.dropped, []);
+    assert_eq!(
+        placing.applied,
+        proposals.iter().map(|p| p.id).collect::<Vec<_>>()
+    );
+}

@@ -1000,9 +1000,8 @@ impl Store {
     /// those outcomes, its superseded cards not reviewed since become
     /// superseded (a reviewed one stays a card), its dropped fixes take
     /// their [`Outcome::Dropped`] and are never written, and its changes
-    /// become a
-    /// new revision whose parent is the session's newest, which applies
-    /// its applied proposals. With no changes, no revision is made. Gives
+    /// become a new revision whose parent is the session's newest, which
+    /// applies its applied proposals. With no changes, no revision is made. Gives
     /// the new revision, if any.
     ///
     /// # Errors

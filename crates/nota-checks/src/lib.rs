@@ -62,7 +62,7 @@ mod words;
 
 pub use gate::{
     AppliedFix, Changed, Decision, Earlier, Gated, NotInText, Offered, Proposal, Rejection,
-    SIMILARITY_MIN, Verdict, gate, gate_changed, would_read_twice,
+    SIMILARITY_MIN, Verdict, gate, gate_changed, in_word, would_read_twice,
 };
 pub use hotword_diff::{
     HotwordCandidate, HotwordList, MAX_WORDS as MAX_HOTWORD_DIFF_WORDS, MIN_LISTED_WORD,
