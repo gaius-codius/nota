@@ -668,4 +668,17 @@ mod tests {
         assert_eq!(into_view(10, 14..17, 5), 12);
         assert_eq!(into_view(10, 20..30, 5), 20);
     }
+
+    /// A grapheme wider than the row takes a row of its own, with no empty
+    /// row before it.
+    #[test]
+    fn a_glyph_wider_than_the_row_takes_one_row() {
+        assert_eq!(rows(&[plain("木")], 1), ["木"]);
+    }
+
+    /// A character that isn't drawn makes no word, and so no second space.
+    #[test]
+    fn an_undrawn_character_makes_no_word() {
+        assert_eq!(rows(&[plain("a \u{200e} b")], 40), ["a b"]);
+    }
 }

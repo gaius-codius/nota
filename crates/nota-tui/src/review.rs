@@ -721,4 +721,10 @@ mod tests {
         assert_eq!(length_words(Duration::from_secs(12 * 60 + 5)), "12m");
         assert_eq!(length_words(Duration::from_mins(2 * 60 + 42)), "2h 42m");
     }
+
+    /// A correction gives back the number it was made with.
+    #[test]
+    fn a_correction_id_gives_back_its_number() {
+        assert_eq!(CorrectionId::new(42).get(), 42);
+    }
 }
