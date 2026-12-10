@@ -131,7 +131,7 @@ impl<S: Fs> Recordings<S> {
     /// # Errors
     ///
     /// Any I/O error listing the lock's directory, or trying an entry,
-    /// other than its being missing.
+    /// other than its being missing or not a directory.
     pub fn running(&self, own: &[PathBuf]) -> io::Result<bool> {
         let entries = match self.fs.list(&self.dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -673,8 +673,8 @@ mod tests {
     }
 
     /// An entry a check can't try for any reason but its recording holding
-    /// it or its being gone is the check's error: it can't say whether that
-    /// recording runs.
+    /// it, its being gone or its not being a directory is the check's
+    /// error: it can't say whether that recording runs.
     #[test]
     fn an_entry_a_check_cant_try_is_its_error() {
         let fs = Meddling::new();

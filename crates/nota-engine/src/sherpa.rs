@@ -778,8 +778,13 @@ mod tests {
             "joiner.int8.onnx",
             "tokens.txt",
         ];
+        // Created new, so a link left at a name is refused, never followed.
         for name in names {
-            std::fs::write(dir.join(name), b"").unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.join(name))
+                .unwrap();
         }
         let paths = ModelPaths {
             parakeet_dir: dir.clone(),
@@ -804,10 +809,8 @@ mod tests {
     /// sherpa-onnx is asked to load anything.
     #[test]
     fn a_missing_vad_model_is_refused_by_name() {
-        let missing = std::env::temp_dir().join(format!(
-            "nota-no-vad-{}/silero_vad_v6.onnx",
-            std::process::id()
-        ));
+        // Inside a file, so nothing can ever be there.
+        let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml/silero_vad_v6.onnx");
         let paths = ModelPaths {
             parakeet_dir: missing.with_file_name("parakeet"),
             vad_model: missing.clone(),
@@ -976,7 +979,7 @@ mod tests {
     /// The detector is told the rate, threads and provider outright. With
     /// any of them left unset, sherpa-onnx's own default detects the same
     /// segments in the fixture, so only this test notices one going. It
-    /// checks Silero's own settings too, its model among them.
+    /// checks Silero's model, window and longest segment too.
     #[test]
     fn the_detector_is_configured_outright() {
         let Some((models, _)) = models_and_fixture() else {
@@ -985,7 +988,7 @@ mod tests {
         assert_eq!(models.vad.sample_rate, RATE_HZ);
         assert_eq!(models.vad.num_threads, 1);
         assert_eq!(models.vad.provider.as_deref(), Some("cpu"));
-        // Silero's own settings, with its model, are the ones given.
+        // Silero's model, window and longest segment are the ones given.
         let silero = &models.vad.silero_vad;
         assert!(
             silero
