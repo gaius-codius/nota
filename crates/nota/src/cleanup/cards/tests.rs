@@ -862,3 +862,36 @@ fn fixes_nothing_moved_are_written_as_the_gate_let_them_through() {
         proposals.iter().map(|p| p.id).collect::<Vec<_>>()
     );
 }
+
+/// A fix an earlier run wrote is no Review write: the text around it reads
+/// as the gate read it, so fixes not yet written beside it aren't put to
+/// rule 5 again, and both are written as the gate let them through.
+#[test]
+fn a_written_fix_does_not_move_the_text_around_it() {
+    let (_dir, mut store) = library("written-unmoved");
+    store
+        .add_proposals(SESSION, &[applied(10, 10, "written")])
+        .unwrap();
+    let written = store.proposals(SESSION).unwrap()[0].id;
+    let write = Placing {
+        changes: vec![Change {
+            chunk: chunk(),
+            words: WordSpan::new(10, 10).unwrap(),
+            text: "written".to_owned(),
+        }],
+        applied: vec![written],
+        ..Placing::default()
+    };
+    let newest = store.place_proposals(SESSION, &write).unwrap().unwrap();
+    store
+        .add_proposals(
+            SESSION,
+            &[applied(2, 2, "statins"), applied(3, 3, "statins daily")],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let lines = store.revision(SESSION, newest).unwrap();
+    let placing = placing(&proposals, CARD_EVERY, &lines);
+    assert_eq!(placing.dropped, []);
+    assert_eq!(placing.applied, [proposals[1].id, proposals[2].id]);
+}

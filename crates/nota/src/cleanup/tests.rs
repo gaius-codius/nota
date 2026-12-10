@@ -2924,3 +2924,40 @@ fn a_reviewed_proposal_on_an_unwritten_fixs_words_overrules_it() {
     assert_eq!(settled.dropped, []);
     assert_eq!(settled.in_place.len(), 1, "{settled:?}");
 }
+
+/// Rule 5 reads across a chunk's edge, so a Review write in the next chunk
+/// moves the text a fix not yet written reads: "type 2 diabetes" accepted
+/// at the start of the next chunk makes the fix "type" at the end of this
+/// one read twice, and the run's end drops it.
+#[test]
+fn a_review_accept_in_the_next_chunk_drops_a_fix_that_now_reads_twice() {
+    let fixture = Fixture::new(
+        "unwritten-next-chunk",
+        &["she has tyype", "two diabetes daily"],
+        &["amlodipine"],
+    );
+    learn(&fixture, "two diabetes", "type 2 diabetes");
+    run_to_its_end(&fixture);
+    assert_eq!(
+        outcome_of(&fixture, "two diabetes", "type 2 diabetes"),
+        Outcome::Rejected
+    );
+    learn(&fixture, "tyype", "type");
+    run_stopped_before_placing(&fixture, Fake::saying_yes([("tyype", "type")]));
+    assert_eq!(
+        outcome_of(&fixture, "tyype", "type"),
+        Outcome::Applied(None)
+    );
+    on_review(
+        &fixture,
+        "two diabetes",
+        "type 2 diabetes",
+        OnReview::Accept,
+    );
+    run_to_its_end(&fixture);
+    assert_eq!(fixture.shown(), ["she has tyype", "type 2 diabetes daily"]);
+    assert_eq!(
+        outcome_of(&fixture, "tyype", "type"),
+        Outcome::Dropped(Dropped::ReadsTwice)
+    );
+}
