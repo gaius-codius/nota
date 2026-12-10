@@ -672,6 +672,24 @@ mod tests {
         assert_eq!(entries(&fs), Vec::<PathBuf>::new());
     }
 
+    /// An entry a check can't try for any reason but its recording holding
+    /// it or its being gone is the check's error: it can't say whether that
+    /// recording runs.
+    #[test]
+    fn an_entry_a_check_cant_try_is_its_error() {
+        let fs = Meddling::new();
+        let recordings = Recordings::new(fs.clone(), Path::new("/data"));
+        drop(recordings.record().unwrap());
+        fs.inner.create_dir(&lock_dir().join("1-0-0")).unwrap();
+        fs.with(|m| m.untried = Some(io::ErrorKind::PermissionDenied));
+        assert_eq!(
+            recordings.running(&[]).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        // Only a check's try failed: the entry is still there.
+        assert_eq!(entries(&fs), [lock_dir().join("1-0-0")]);
+    }
+
     /// Entries' names differ within a process, and carry its id.
     #[test]
     fn entry_names_differ_and_carry_the_process_id() {
@@ -901,6 +919,8 @@ mod tests {
         refused: Option<io::ErrorKind>,
         /// Whether an entry is removed just before a check tries it.
         vanish: bool,
+        /// The error a check's try of an entry fails with, if any.
+        untried: Option<io::ErrorKind>,
         /// How many of the next entries another start's clean-up removes
         /// just before they're locked exclusively.
         removed: usize,
@@ -1037,10 +1057,15 @@ mod tests {
         }
 
         fn lock_dir_shared(&self, dir: &Path) -> io::Result<FakeLock> {
-            if self.with(|m| {
+            let (vanish, untried) = self.with(|m| {
                 m.locks.push((dir.to_path_buf(), true));
-                m.vanish && is_entry(dir)
-            }) {
+                let entry = is_entry(dir);
+                (m.vanish && entry, m.untried.filter(|_| entry))
+            });
+            if let Some(kind) = untried {
+                return Err(kind.into());
+            }
+            if vanish {
                 self.inner.remove_dir(dir)?;
             }
             self.inner.lock_dir_shared(dir)
