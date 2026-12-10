@@ -20,16 +20,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use nota_core::{SessionId, SessionTime, TrackId};
-#[cfg(not(target_os = "linux"))]
-use nota_recorder::playback::OutputError;
-use nota_recorder::playback::PlaybackError;
-#[cfg(target_os = "linux")]
-use nota_recorder::{
-    fs::StdFs,
-    playback::{Output, Playback, play_moment},
-    session::SessionDir,
-};
-#[cfg(target_os = "linux")]
+use nota_recorder::fs::StdFs;
+use nota_recorder::playback::{Output, Playback, PlaybackError, play_moment};
+use nota_recorder::session::SessionDir;
 use nota_store::Store;
 
 use crate::library::Library;
@@ -176,28 +169,14 @@ impl Drop for Moments {
 /// The playback thread of session `id` in `library`: plays each moment
 /// asked for on `asks` on the default output, and sends each refusal to
 /// `told`.
-#[cfg(target_os = "linux")]
 fn run(library: &Library, id: SessionId, asks: &Receiver<Ask>, told: &Sender<String>) {
-    let output = nota_recorder::playback::CpalOutput::detect();
+    let output = output();
     serve(
         asks,
         told,
         |moment| play(library, id, moment, &output),
         Playback::finished,
     );
-}
-
-/// The playback thread where nothing plays: playing works on Linux only,
-/// so each moment asked for on `asks` is refused to `told` as having no
-/// output device.
-#[cfg(not(target_os = "linux"))]
-fn run(_library: &Library, _id: SessionId, asks: &Receiver<Ask>, told: &Sender<String>) {
-    let refusal = PlaybackError::Output(OutputError::NoDevice).to_string();
-    for ask in asks {
-        if let Ask::Play(_) = ask {
-            let _ = told.send(refusal.clone());
-        }
-    }
 }
 
 /// Serves `asks`: plays each moment asked for with `play`, keeping what it
@@ -267,7 +246,6 @@ fn newest<T>(asks: &Receiver<T>, mut ask: T) -> Option<T> {
 /// library through a connection of its own so the screen's reads don't
 /// wait for the decoding. The connection is opened as the library is,
 /// never creating or upgrading it: playing only reads.
-#[cfg(target_os = "linux")]
 fn play<O: Output>(
     library: &Library,
     id: SessionId,
@@ -284,6 +262,53 @@ fn play<O: Output>(
         moment.at,
         output,
     )
+}
+
+/// The default output device.
+#[cfg(target_os = "linux")]
+fn output() -> nota_recorder::playback::CpalOutput {
+    nota_recorder::playback::CpalOutput::detect()
+}
+
+/// No output: playing works on Linux only, so every moment is refused as
+/// having no output device, once its audio has been read.
+#[cfg(not(target_os = "linux"))]
+const fn output() -> NoOutput {
+    NoOutput
+}
+
+/// An output with no device, for where nothing plays.
+#[cfg(not(target_os = "linux"))]
+struct NoOutput;
+
+/// What [`NoOutput`] would play: nothing ever does.
+#[cfg(not(target_os = "linux"))]
+enum NoStream {}
+
+// Each method carries its own cfg as well as its impl's, so the mutants
+// they make, which no Linux build has, can be pinned in
+// .cargo/mutants.toml (scripts/check-mutants-pins.sh reads a function's
+// own attributes).
+#[cfg(not(target_os = "linux"))]
+impl Output for NoOutput {
+    type Stream = NoStream;
+
+    #[cfg(not(target_os = "linux"))]
+    fn start(
+        &self,
+        _samples: &[i16],
+        _rate: nota_core::SampleRate,
+    ) -> Result<NoStream, nota_recorder::playback::OutputError> {
+        Err(nota_recorder::playback::OutputError::NoDevice)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl nota_recorder::playback::OutputStream for NoStream {
+    #[cfg(not(target_os = "linux"))]
+    fn finished(&self) -> bool {
+        match *self {}
+    }
 }
 
 #[cfg(test)]
@@ -495,8 +520,9 @@ mod tests {
         moments.play(MIC, secs(5));
         until(&events, Seen::Asked, 1);
         moments.stop();
-        let seen = until(&events, Seen::Dropped, 1);
-        assert_eq!(seen.last(), Some(&Seen::Dropped), "{seen:?}");
+        // The wait is the check: unfinished, the moment is dropped only
+        // because it was told to stop, and `until` fails if it never is.
+        until(&events, Seen::Dropped, 1);
     }
 
     /// Dropping the player (Review closing) returns only once the moment
@@ -504,11 +530,11 @@ mod tests {
     /// refused.
     #[test]
     fn closing_waits_for_the_moment_to_be_let_go() {
-        let (mut moments, events) = fakes(false, Some(Duration::from_millis(200)));
+        let (mut moments, events) = fakes(false, Some(Duration::from_secs(1)));
         moments.play(MIC, secs(5));
         until(&events, Seen::Asked, 1);
         drop(moments);
-        // The moment's drop takes a while: had the player not waited for
+        // The moment's drop takes a second: had the player not waited for
         // it, it wouldn't be done yet.
         let left: Vec<Seen> = events.try_iter().collect();
         assert_eq!(left.last(), Some(&Seen::Dropped), "{left:?}");

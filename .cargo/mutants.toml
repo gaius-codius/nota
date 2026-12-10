@@ -62,8 +62,8 @@ exclude_globs = [
 # there can catch it: the other platforms' monotonic_now in nota-core's
 # clock.rs, sync_dir in fs/real.rs, exec in nota-llm's lifeline.rs,
 # protocol_output in nota-engine's lib.rs, the bench's engines in the
-# nota crate's bench/command.rs, and Review's playback thread (run) in its
-# app/review/play.rs.
+# nota crate's bench/command.rs, and Review's stand-in output (output,
+# NoOutput's start and NoStream's finished) in its app/review/play.rs.
 # Each is named by its line, since its Linux twin has the same name and the
 # same mutants; if the function moves, move the line here too.
 # scripts/check-mutants-pins.sh fails when a pinned line matches no mutant,
@@ -116,7 +116,9 @@ exclude_re = [
   "nota-llm/src/lifeline\\.rs:46:5: replace exec -> ",
   "nota-engine/src/lib\\.rs:143:5: replace protocol_output -> ",
   "nota/src/bench/command\\.rs:269:5: replace engines -> ",
-  "nota/src/app/review/play\\.rs:195:5: replace run with \\(\\)$",
+  "nota/src/app/review/play\\.rs:277:5: replace output -> ",
+  "nota/src/app/review/play\\.rs:302:9: replace <impl Output for NoOutput>::start -> ",
+  "nota/src/app/review/play\\.rs:310:9: replace <impl nota_recorder::playback::OutputStream for NoStream>::finished -> ",
   "nota-engine/src/lib\\.rs:.* (replace run_asr -> |in run_asr$)",
   "replace <impl Drop for Spawner>::drop with \\(\\)$",
   "replace <impl Visitor<'de> for StrictVisitor>::expecting -> fmt::Result with Ok\\(Default::default\\(\\)\\)$",
