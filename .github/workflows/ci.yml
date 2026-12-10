@@ -77,6 +77,9 @@ jobs:
       - run: scripts/check-clippy-bans.sh
       # The mutation-pin check's own tests, against a stand-in cargo.
       - run: scripts/check-mutants-pins.test.sh
+      # The build-dependency installer's retry when apt can't locate a
+      # package, against stand-ins for apt-get.
+      - run: scripts/install-linux-build-deps.test.sh
       - run: rustup toolchain install
       # Keep this version equal to the mutation jobs' (mutants-shard below,
       # and mutants.yml): the check matches pins as that version names its
