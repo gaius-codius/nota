@@ -7,6 +7,7 @@ use nota_core::recorder::Level;
 use nota_core::{FakeClock, SessionTime};
 use nota_recorder::capture::{CaptureError, CaptureSender, Device};
 use nota_recorder::disk::BALLAST_LEN;
+use nota_recorder::fs::fake::FakeFs;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -466,36 +467,35 @@ fn r_repeats_the_choice_made_in_this_run_over_a_stale_file() {
 }
 
 /// The space shown is all the disk has free: a recording makes its ballast
-/// when it ends, so it doesn't take the room first. Other work may write to
-/// the disk while the test runs, so the figure is judged against the free
-/// space read on either side of it, not against one exact reading. On a disk
-/// with room for a ballast twice over, the figure the old code showed (less
-/// the ballast) falls below that range.
+/// when it ends, so it doesn't take the room first. The fake disk holds its
+/// free space still, so the figure is judged against one exact reading;
+/// other tests writing to the real disk can't move it.
 #[test]
 fn the_space_shown_is_all_the_free_space() {
-    /// The most the disk may move between the two reads for them to count:
-    /// well under the ballast, so the two cases stay apart.
-    const DRIFT: u64 = BALLAST_LEN / 4;
-    let tmp = TestDir::new("space-ballast");
+    const DATA: &str = "/data";
+    // Room for the reserve and a ballast many times over, so neither figure
+    // below runs down to nothing and the two stay apart.
+    let free = BALLAST_LEN.saturating_mul(10);
+    let fs = FakeFs::with_dirs([DATA]);
+    fs.set_capacity(Some(free));
     let usage = Usage::new(2, RATE, segment_length());
-    let bracketed = (0..50).find_map(|_| {
-        let before = StdFs.free_space(&tmp.0).unwrap();
-        let shown = room(&tmp.0, 2).unwrap();
-        let after = StdFs.free_space(&tmp.0).unwrap();
-        (before.abs_diff(after) <= DRIFT).then(|| (before.min(after), before.max(after), shown))
-    });
-    let (low, high, shown) = bracketed.expect("the disk's free space never held near still");
-    assert!(
-        usage.time_left(low) <= shown && shown <= usage.time_left(high),
-        "{shown:?} is outside what {low}..={high} bytes free allow"
+    let all = usage.time_left(free);
+    let less_ballast = usage.time_left(free - BALLAST_LEN);
+    let shown = room(&fs, Path::new(DATA), 2);
+    assert_eq!(
+        shown,
+        Some(all),
+        "{free} bytes free give {all:?}; less the ballast, {less_ballast:?}"
     );
-    // Only a disk with room for a ballast twice over tells the two apart.
-    if low >= BALLAST_LEN.saturating_mul(2) {
-        assert!(
-            shown > usage.time_left(high - BALLAST_LEN),
-            "{shown:?} is no more than the free space less the ballast"
-        );
-    }
+    // The figure the old code showed, the free space less the ballast, is
+    // short of it.
+    assert!(
+        less_ballast < all,
+        "{less_ballast:?} isn't short of {all:?}"
+    );
+    // On the real disk the figure is read the same way.
+    let tmp = TestDir::new("space-real");
+    assert!(room(&StdFs, &tmp.0, 2).is_some());
 }
 
 /// A glossary pack named `name`, version 1.
