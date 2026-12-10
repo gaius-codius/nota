@@ -24,7 +24,7 @@
 //! yes that would read words twice beside one, or make one read words
 //! twice, is refused as reading twice, as beside a fix of the same run.
 //! What's in place is the text the newest revision shows, with the fixes
-//! not yet written to one (#360, [`super::in_place`]): a word the user
+//! not yet written to one (#360, [`super::settle`]): a word the user
 //! accepted or typed on Review is in place, and a fix they undid isn't.
 //!
 //! **So are the chunks beside it** (#331). The gate reads a chunk between

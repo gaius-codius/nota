@@ -949,8 +949,10 @@ pub(crate) fn fold(c: char) -> char {
 /// Whether `c` counts as part of a word for the boundary test: an ASCII
 /// letter or digit, `'`, or one of the four other characters the bench's
 /// `[A-Za-z0-9']` matches under `re.IGNORECASE` (`İ`, `ı`, `ſ` and the
-/// Kelvin sign, which Python folds into its ASCII letters).
-fn in_word(c: char) -> bool {
+/// Kelvin sign, which Python folds into its ASCII letters). A span the
+/// gate checks starts and ends next to a character that isn't one.
+#[must_use]
+pub fn in_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '\'' | '\u{130}' | '\u{131}' | '\u{17F}' | '\u{212A}')
 }
 

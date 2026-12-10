@@ -20,10 +20,13 @@
 //! placed by the next. **A card moves once more** if a later run's end
 //! finds a fix applied over its words, or finds its reading would read
 //! words twice with the applied fixes in place, before the user reviewed
-//! it: it is superseded ([`Outcome::Superseded`]). A review, by the user,
-//! is set once ([`Store::review_proposal`]). The schema's triggers
-//! (versions 12 and 13, made again by 14, 16 and 17) refuse anything
-//! else.
+//! it: it is superseded ([`Outcome::Superseded`]). **An applied fix not
+//! yet written moves once** if a later run's end finds the user changed or
+//! reviewed its words on Review since, or finds it would read words twice
+//! with the text Review left: it is dropped ([`Outcome::Dropped`]) and
+//! never written, so Review's word wins (#367). A review, by the user, is
+//! set once ([`Store::review_proposal`]). The schema's triggers (versions
+//! 12 and 13, made again by 14, 16, 17 and 18) refuse anything else.
 //!
 //! **What the user does on Review** ([`Store::correct`]) is a new revision
 //! on the session's newest, the reviews of the proposals it answers, and
@@ -309,6 +312,30 @@ pub enum Outcome {
     /// way, so it is no longer shown as a card and takes no place under the
     /// cap. Kept, and listed with the rest.
     Superseded,
+    /// An applied fix a run's end found not yet written and didn't write,
+    /// for the reason given: logged as rejected, and never in a revision.
+    Dropped(Dropped),
+}
+
+/// Why a run's end dropped an applied fix not yet written to a revision
+/// (a run stopped before its end left it), rather than write it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dropped {
+    /// The user changed or reviewed its words on Review after it was
+    /// applied: their word wins.
+    Overruled,
+    /// With the text Review left, it would make the text read words twice.
+    ReadsTwice,
+}
+
+impl Dropped {
+    /// The outcome's name, as a proposal row stores it (`overruled`).
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Overruled => "overruled",
+            Self::ReadsTwice => "doubled",
+        }
+    }
 }
 
 /// The user's review of a proposal.
@@ -379,6 +406,9 @@ pub struct Placing {
     /// their words, or their reading would read words twice with the
     /// applied fixes in place.
     pub superseded: Vec<ProposalId>,
+    /// Applied fixes not yet written that are dropped, each with why: they
+    /// are never written.
+    pub dropped: Vec<(ProposalId, Dropped)>,
     /// The changes the applied proposals make, none sharing a word.
     pub changes: Vec<Change>,
     /// The applied proposals those changes come from.
@@ -781,6 +811,8 @@ impl RawDecision {
             (Decided::Refused { .. }, "card") => Outcome::Card,
             (Decided::Refused { .. }, "over-cap") => Outcome::OverCap,
             (Decided::Refused { .. }, "superseded") => Outcome::Superseded,
+            (Decided::Applied { .. }, "overruled") => Outcome::Dropped(Dropped::Overruled),
+            (Decided::Applied { .. }, "doubled") => Outcome::Dropped(Dropped::ReadsTwice),
             (_, "rejected") => Outcome::Rejected,
             _ => return None,
         };
@@ -797,6 +829,27 @@ fn read_all(conn: &Connection, key: i64) -> Result<Vec<Proposal>, StoreError> {
         .query_map([key], parse_row)?
         .collect::<Result<Vec<_>, _>>()?;
     rows.into_iter().collect()
+}
+
+/// Drops proposal `id` of session `key`, an applied fix no revision has
+/// applied yet, for `why`, or fails with [`StoreError::NoProposal`] if it
+/// isn't such a fix of the session's.
+fn drop_unwritten(
+    conn: &Connection,
+    key: i64,
+    id: ProposalId,
+    why: Dropped,
+) -> Result<(), StoreError> {
+    let changed = conn.execute(
+        "UPDATE proposal SET outcome = ?3 WHERE id = ?1 AND session_id = ?2 \
+         AND outcome = 'applied' AND applied_in IS NULL",
+        params![id.0, key, why.as_str()],
+    )?;
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::NoProposal(id.0))
+    }
 }
 
 /// Moves proposal `id` of session `key` from `from` to `to`, or fails with
@@ -945,16 +998,18 @@ impl Store {
     /// Writes the end of a clean-up run, in one transaction committed
     /// before returning: `placing`'s cards and over-cap proposals take
     /// those outcomes, its superseded cards not reviewed since become
-    /// superseded (a reviewed one stays a card), and its changes become a
-    /// new revision whose parent is the session's newest, which applies
-    /// its applied proposals. With no changes, no revision is made. Gives
+    /// superseded (a reviewed one stays a card), its dropped fixes take
+    /// their [`Outcome::Dropped`] and are never written, and its changes
+    /// become a new revision whose parent is the session's newest, which
+    /// applies its applied proposals. With no changes, no revision is made. Gives
     /// the new revision, if any.
     ///
     /// # Errors
     ///
     /// [`StoreError::NoProposal`] if a card or over-cap proposal isn't the
-    /// session's to rank, a superseded one isn't the session's card, or an
-    /// applied one isn't the session's, applied and not yet written;
+    /// session's to rank, a superseded one isn't the session's card, or a
+    /// dropped or applied one isn't the session's, applied and not yet
+    /// written;
     /// [`StoreError::NoRevision`] if the session has no revision to be the
     /// parent; [`StoreError::NoWords`] if a change names words its chunk
     /// doesn't have; and [`StoreError::Sqlite`] for any SQLite failure,
@@ -976,6 +1031,9 @@ impl Store {
         }
         for &id in &placing.superseded {
             supersede(&tx, key, id)?;
+        }
+        for &(id, why) in &placing.dropped {
+            drop_unwritten(&tx, key, id, why)?;
         }
         let revision = if placing.changes.is_empty() {
             None

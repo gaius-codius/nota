@@ -35,9 +35,9 @@ use std::time::Duration;
 use nota_core::SessionTime;
 use nota_store::learned::match_key;
 use nota_store::{
-    Annotation, Applied, ChunkKey, Decided, FinalLine, Found, Happened, Job, JobKind, JobState,
-    Learned, Origin, Outcome, Proposal, Refusal, Reviewed, SessionTerms, Store, StoreError,
-    StoredUtterance, TimelineEvent, WordSpan,
+    Annotation, Applied, ChunkKey, Decided, Dropped, FinalLine, Found, Happened, Job, JobKind,
+    JobState, Learned, Origin, Outcome, Proposal, Refusal, Reviewed, SessionTerms, Store,
+    StoreError, StoredUtterance, TimelineEvent, WordSpan,
 };
 use nota_tui::{
     BandItem, Candidate, Card, CorrectionId, Counts, Marker, NoteLine, Piece, ReviewBand,
@@ -642,18 +642,25 @@ pub(super) const fn outcome(proposal: &Proposal, in_text: bool) -> TermOutcome {
         Outcome::Applied(Some(_)) if in_text => TermOutcome::Fixed,
         Outcome::Applied(Some(_)) => TermOutcome::Undone,
         Outcome::Applied(None) | Outcome::ToRank => TermOutcome::Placing,
-        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded if in_text => {
+        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded | Outcome::Dropped(_)
+            if in_text =>
+        {
             TermOutcome::Accepted
         }
         // Accepted from Terms, then undone: the review stays accepted,
         // and the decider's outcome would read as if nobody had acted.
-        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded if accepted => {
+        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded | Outcome::Dropped(_)
+            if accepted =>
+        {
             TermOutcome::Undone
         }
-        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded if rejected => {
+        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded | Outcome::Dropped(_)
+            if rejected =>
+        {
             TermOutcome::KeptAsHeard
         }
-        Outcome::Rejected => TermOutcome::Rejected,
+        // Logged as rejected: the run's end didn't write it.
+        Outcome::Rejected | Outcome::Dropped(_) => TermOutcome::Rejected,
         Outcome::OverCap => TermOutcome::OverCap,
         Outcome::Superseded => TermOutcome::Superseded,
     }
@@ -678,6 +685,9 @@ pub(super) fn why(
         }
         _ => {}
     }
+    if let Outcome::Dropped(dropped) = proposal.outcome {
+        return dropped_why(dropped).to_owned();
+    }
     match &proposal.decided {
         Decided::Applied { .. } => "the decider said yes, and the checks agreed".to_owned(),
         Decided::Unchanged { .. } => "the text already reads that way".to_owned(),
@@ -687,6 +697,15 @@ pub(super) fn why(
         Decided::NoAnswer(reason) => format!("no answer: {reason}"),
         Decided::GaveUp(reason) => format!("clean-up gave up: {reason}"),
         Decided::Skipped { .. } => "not asked: it doesn't sound close enough".to_owned(),
+    }
+}
+
+/// Why a fix the decider and the checks let through was dropped, not
+/// written: the outcome says more than the decision.
+const fn dropped_why(dropped: Dropped) -> &'static str {
+    match dropped {
+        Dropped::Overruled => "you answered these words on Review first, so your word was kept",
+        Dropped::ReadsTwice => "with your changes it would read words twice",
     }
 }
 
