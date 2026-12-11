@@ -1912,12 +1912,13 @@ fn the_notes_list_holds_the_notes_alone() {
     );
 }
 
-/// Adds an event to `fixture`'s timeline at `secs` seconds, on the
-/// microphone.
-fn add_event(fixture: &Fixture, secs_in: u64, happened: Happened) {
+/// Adds `happened` to `fixture`'s timeline at `at` seconds into the
+/// session, about `track` (`None` for an event about no track, such as
+/// the transcriber's state).
+fn add_event(fixture: &Fixture, at: u64, track: Option<TrackId>, happened: Happened) {
     let event = TimelineEvent {
-        at: secs(secs_in),
-        track: Some(MIC),
+        at: secs(at),
+        track,
         happened,
     };
     fixture
@@ -1925,6 +1926,14 @@ fn add_event(fixture: &Fixture, secs_in: u64, happened: Happened) {
         .db()
         .with(|db| db.add_event(fixture.id, &event))
         .unwrap();
+}
+
+/// `items` in one fixed order, so two lists holding the same items compare
+/// equal whatever order the band put them in.
+fn sorted(items: &[BandItem]) -> Vec<BandItem> {
+    let mut items = items.to_vec();
+    items.sort_by_key(|item| format!("{item:?}"));
+    items
 }
 
 /// The band shows the session's marks, notes, gaps and changes (a device
@@ -1947,29 +1956,37 @@ fn the_band_holds_the_marks_notes_gaps_and_changes() {
             db.add_annotation(fixture.id, &Annotation::Note(note))
         })
         .unwrap();
+    let mic = Some(MIC);
+    let gap = Happened::Gap {
+        until: secs(START + 4),
+    };
+    add_event(&fixture, START + 3, mic, gap);
     add_event(
         &fixture,
-        START + 3,
-        Happened::Gap {
-            until: secs(START + 4),
-        },
+        START + 5,
+        mic,
+        Happened::Device(DeviceChange::Lost),
     );
-    add_event(&fixture, START + 5, Happened::Device(DeviceChange::Lost));
-    add_event(&fixture, START + 6, Happened::Raised(Cause::Stalled));
-    add_event(&fixture, START + 7, Happened::Cleared(Cause::Stalled));
-    add_event(&fixture, START + 8, Happened::Engine(EngineState::Online));
+    add_event(&fixture, START + 6, mic, Happened::Raised(Cause::Stalled));
+    add_event(&fixture, START + 7, mic, Happened::Cleared(Cause::Stalled));
+    // The recorder stores the transcriber's state about no track.
+    add_event(
+        &fixture,
+        START + 8,
+        None,
+        Happened::Engine(EngineState::Online),
+    );
     let view = fixture.data(FakePlayer::default()).read().unwrap();
-    // The marks and notes come first, then the timeline's events, each in
-    // time order; the band draws them in any order.
+    // The band draws its items in any order, so both lists are sorted.
     assert_eq!(
-        view.band.items,
-        [
+        sorted(&view.band.items),
+        sorted(&[
             BandItem::Mark(secs(START + 1)),
             BandItem::Note(secs(START + 2)),
             BandItem::Gap(secs(START + 3), secs(START + 4)),
             BandItem::Change(secs(START + 5)),
             BandItem::Change(secs(START + 6)),
-        ]
+        ])
     );
 }
 
