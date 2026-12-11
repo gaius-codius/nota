@@ -759,6 +759,69 @@ mod tests {
         assert_eq!(path_text(path).unwrap(), "/run/nota/hotword-vocab-é.txt");
     }
 
+    /// Parakeet's config names each of its files in the folder, and asks
+    /// for the transducer, the CPU, greedy search and the threads given.
+    /// The files here are empty stand-ins: the config only checks they
+    /// exist, and nothing here hands them to sherpa-onnx.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test scaffolding: a scratch directory, not a recording or the database"
+    )]
+    fn the_parakeet_config_names_its_files() {
+        let dir = std::env::temp_dir().join(format!("nota-parakeet-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let names = [
+            "encoder.int8.onnx",
+            "decoder.int8.onnx",
+            "joiner.int8.onnx",
+            "tokens.txt",
+        ];
+        // Created new, so a link left at a name is refused, never followed.
+        for name in names {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(dir.join(name))
+                .unwrap();
+        }
+        let paths = ModelPaths {
+            parakeet_dir: dir.clone(),
+            vad_model: dir.join("silero_vad_v6.onnx"),
+            threads: 3,
+        };
+        let config = parakeet_config(&paths).unwrap();
+        let in_dir = |name: &str| Some(dir.join(name).to_str().unwrap().to_owned());
+        let model = &config.model_config;
+        assert_eq!(model.transducer.encoder, in_dir(names[0]));
+        assert_eq!(model.transducer.decoder, in_dir(names[1]));
+        assert_eq!(model.transducer.joiner, in_dir(names[2]));
+        assert_eq!(model.tokens, in_dir(names[3]));
+        assert_eq!(model.model_type.as_deref(), Some("nemo_transducer"));
+        assert_eq!(model.num_threads, 3);
+        assert_eq!(model.provider.as_deref(), Some("cpu"));
+        assert_eq!(config.decoding_method.as_deref(), Some("greedy_search"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A VAD model that isn't there is refused, naming its path, before
+    /// sherpa-onnx is asked to load anything.
+    #[test]
+    fn a_missing_vad_model_is_refused_by_name() {
+        // Inside a file, so nothing can ever be there.
+        let missing = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml/silero_vad_v6.onnx");
+        let paths = ModelPaths {
+            parakeet_dir: missing.with_file_name("parakeet"),
+            vad_model: missing.clone(),
+            threads: 1,
+        };
+        let Err(EngineError::Model(why)) = vad_config(&paths) else {
+            panic!("a missing VAD model gave a config");
+        };
+        assert_eq!(why, format!("model file missing: {}", missing.display()));
+    }
+
     /// The model files in the test models' folder, or `None` (said on
     /// stderr) if they, or the `extra` files there, are absent. Fails
     /// instead when `NOTA_REQUIRE_TEST_MODELS=1`.
@@ -915,7 +978,8 @@ mod tests {
 
     /// The detector is told the rate, threads and provider outright. With
     /// any of them left unset, sherpa-onnx's own default detects the same
-    /// segments in the fixture, so only this test notices one going.
+    /// segments in the fixture, so only this test notices one going. It
+    /// checks Silero's model, window and longest segment too.
     #[test]
     fn the_detector_is_configured_outright() {
         let Some((models, _)) = models_and_fixture() else {
@@ -924,6 +988,18 @@ mod tests {
         assert_eq!(models.vad.sample_rate, RATE_HZ);
         assert_eq!(models.vad.num_threads, 1);
         assert_eq!(models.vad.provider.as_deref(), Some("cpu"));
+        // Silero's model, window and longest segment are the ones given.
+        let silero = &models.vad.silero_vad;
+        assert!(
+            silero
+                .model
+                .as_deref()
+                .is_some_and(|m| m.ends_with("silero_vad_v6.onnx")),
+            "{:?}",
+            silero.model
+        );
+        assert_eq!(silero.window_size, 512);
+        assert!((silero.max_speech_duration - 30.0).abs() < f32::EPSILON);
     }
 
     /// With the real model, every word comes with a log-probability: the
