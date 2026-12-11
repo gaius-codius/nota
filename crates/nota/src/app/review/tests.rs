@@ -17,8 +17,8 @@ use nota_store::{
     RevisionNumber, SegmentRow, Sha256Digest, Timed, TimelineEvent, Verdict, WordSpan,
 };
 use nota_tui::{
-    BandItem, CorrectionId, Counts, NoteLine, Piece, ReviewBand, ReviewText, TermOutcome, TextLine,
-    TextSource,
+    BandItem, CorrectionId, Counts, Marker, NoteLine, Piece, ReviewBand, ReviewText, TermOutcome,
+    TextLine, TextSource,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -2013,4 +2013,32 @@ fn the_band_is_as_long_as_home_says_else_as_the_text() {
             },
         ]
     );
+}
+
+/// Each line shows a mark when one falls in its time, though a note does
+/// too, and a note when only a note does.
+#[test]
+fn a_line_shows_its_mark_else_its_note() {
+    let fixture = Fixture::placed("markers");
+    let early = Note::new(secs(START + 1), "a word on the dose").unwrap();
+    let late = Note::new(secs(START + 7), "check the label").unwrap();
+    fixture
+        .library
+        .db()
+        .with(|db| {
+            // The first line holds only a note; the second a note and a
+            // mark, so the mark has to win over it.
+            db.add_annotation(fixture.id, &Annotation::Note(early))?;
+            db.add_annotation(fixture.id, &Annotation::Note(late))?;
+            db.add_annotation(
+                fixture.id,
+                &Annotation::Mark(Mark {
+                    at: secs(START + 8),
+                }),
+            )
+        })
+        .unwrap();
+    let view = fixture.data(FakePlayer::default()).read().unwrap();
+    let markers: Vec<Option<Marker>> = view.text.lines.iter().map(|l| l.marker).collect();
+    assert_eq!(markers, [Some(Marker::Note), Some(Marker::Mark)]);
 }
