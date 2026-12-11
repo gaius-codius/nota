@@ -5,25 +5,26 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use nota_core::recorder::{Mark, Note};
+use nota_core::recorder::{Cause, DeviceChange, EngineState, Mark, Note};
 use nota_core::{
     Drift, EpochAnchor, EpochId, FakeClock, SampleIndex, SampleRange, SampleRate, TrackId,
 };
 use nota_recorder::playback::PlaybackError;
 use nota_store::{
     Annotation, Applied, Change, ChunkKey, Decided, DecidedBy, Dropped, FinalLine, FinalText,
-    FinalWord, Found, HeardBy, Job, JobKind, JobState, NewProposal, NewSession, Origin, Outcome,
-    PackDigest, Placing, Proposal, ProposalId, Proposed, Refusal, Reviewed, RevisionNumber,
-    SegmentRow, Sha256Digest, Timed, Verdict, WordSpan,
+    FinalWord, Found, Happened, HeardBy, Job, JobKind, JobState, NewProposal, NewSession, Origin,
+    Outcome, PackDigest, Placing, Proposal, ProposalId, Proposed, Refusal, Reviewed,
+    RevisionNumber, SegmentRow, Sha256Digest, Timed, TimelineEvent, Verdict, WordSpan,
 };
 use nota_tui::{
-    CorrectionId, Counts, NoteLine, Piece, ReviewText, TermOutcome, TextLine, TextSource,
+    BandItem, CorrectionId, Counts, Marker, NoteLine, Piece, ReviewBand, ReviewText, TermOutcome,
+    TextLine, TextSource,
 };
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::view::{Stored, in_text, outcome, pieces, runs_now, why, word_time};
+use super::view::{Stored, fix_id, in_text, outcome, pieces, runs_now, why, word_time};
 use super::*;
 use crate::app::tests::TestDir;
 use crate::pack::{GlossaryAbout, glossary};
@@ -810,6 +811,70 @@ fn a_change_no_proposal_names_is_plain() {
     let text = "take the metformin daily";
     let line = line_with(vec![applied_change(span(2, 3), "metformin")], text);
     assert_eq!(pieces(&line, &[], &[]), [Piece::Plain(text.into())]);
+}
+
+/// The change the fix on "met forming" makes, as a line of the newest
+/// revision holds it.
+fn fix_applied() -> Applied {
+    applied_change(span(2, 3), "metformin")
+}
+
+/// A fix names a proposal only if it's on the fix's chunk and on its
+/// words: one on other words of the chunk, or on the same words of
+/// another chunk, isn't the fix's.
+#[test]
+fn a_fix_names_only_a_proposal_on_its_chunk_and_its_words() {
+    let fixture = Fixture::new("fix-id-elsewhere");
+    fixture.add(&[
+        proposal(chunk(0), span(0, 1), ("take the", "metformin"), applied()),
+        proposal(
+            chunk(5),
+            span(2, 3),
+            ("glycate today", "metformin"),
+            applied(),
+        ),
+    ]);
+    let proposals = fixture.proposals();
+    // Each proposal matches the fix on one of chunk and words and reads
+    // as it does, so only both checks together leave it out.
+    let named: Vec<Option<CorrectionId>> = proposals
+        .chunks(1)
+        .map(|one| fix_id(one, chunk(0), &fix_applied()))
+        .collect();
+    assert_eq!(named, [None, None]);
+}
+
+/// Of the proposals on a fix's words, the fix names the one whose term
+/// it reads, though another came first, and the first when none does.
+#[test]
+fn a_fix_names_the_proposal_whose_term_it_reads() {
+    let fixture = Fixture::new("fix-id-reads");
+    fixture.add(&[
+        proposal(
+            chunk(0),
+            span(2, 3),
+            ("met forming", "metoprolol"),
+            refused(),
+        ),
+        proposal(
+            chunk(0),
+            span(2, 3),
+            ("met forming", "metformin"),
+            applied(),
+        ),
+    ]);
+    let proposals = fixture.proposals();
+    // The proposal reading as the fix comes second, so taking the first
+    // proposal, or the first not reading as the fix, would name the other.
+    assert_eq!(
+        fix_id(&proposals, chunk(0), &fix_applied()),
+        Some(fixture.correction(1))
+    );
+    let typed = applied_change(span(2, 3), "metformine");
+    assert_eq!(
+        fix_id(&proposals, chunk(0), &typed),
+        Some(fixture.correction(0))
+    );
 }
 
 /// A chunk with text but no words is one plain piece.
@@ -1845,4 +1910,156 @@ fn the_notes_list_holds_the_notes_alone() {
             text: "ask about the dose".to_owned(),
         }]
     );
+}
+
+/// Adds `happened` to `fixture`'s timeline at `at` seconds into the
+/// session, about `track` (`None` for an event about no track, such as
+/// the transcriber's state).
+fn add_event(fixture: &Fixture, at: u64, track: Option<TrackId>, happened: Happened) {
+    let event = TimelineEvent {
+        at: secs(at),
+        track,
+        happened,
+    };
+    fixture
+        .library
+        .db()
+        .with(|db| db.add_event(fixture.id, &event))
+        .unwrap();
+}
+
+/// `items` in one fixed order, so two lists holding the same items compare
+/// equal whatever order the band put them in.
+fn sorted(items: &[BandItem]) -> Vec<BandItem> {
+    let mut items = items.to_vec();
+    items.sort_by_key(|item| format!("{item:?}"));
+    items
+}
+
+/// The band shows the session's marks, notes, gaps and changes (a device
+/// change, a warning raised), and leaves out a warning cleared and the
+/// transcriber's state.
+#[test]
+fn the_band_holds_the_marks_notes_gaps_and_changes() {
+    let fixture = Fixture::placed("band-items");
+    let note = Note::new(secs(START + 2), "ask about the dose").unwrap();
+    fixture
+        .library
+        .db()
+        .with(|db| {
+            db.add_annotation(
+                fixture.id,
+                &Annotation::Mark(Mark {
+                    at: secs(START + 1),
+                }),
+            )?;
+            db.add_annotation(fixture.id, &Annotation::Note(note))
+        })
+        .unwrap();
+    let mic = Some(MIC);
+    let gap = Happened::Gap {
+        until: secs(START + 4),
+    };
+    add_event(&fixture, START + 3, mic, gap);
+    add_event(
+        &fixture,
+        START + 5,
+        mic,
+        Happened::Device(DeviceChange::Lost),
+    );
+    add_event(&fixture, START + 6, mic, Happened::Raised(Cause::Stalled));
+    add_event(&fixture, START + 7, mic, Happened::Cleared(Cause::Stalled));
+    // The recorder stores the transcriber's state about no track.
+    add_event(
+        &fixture,
+        START + 8,
+        None,
+        Happened::Engine(EngineState::Online),
+    );
+    let view = fixture.data(FakePlayer::default()).read().unwrap();
+    // The band draws its items in any order, so both lists are sorted.
+    assert_eq!(
+        sorted(&view.band.items),
+        sorted(&[
+            BandItem::Mark(secs(START + 1)),
+            BandItem::Note(secs(START + 2)),
+            BandItem::Gap(secs(START + 3), secs(START + 4)),
+            BandItem::Change(secs(START + 5)),
+            BandItem::Change(secs(START + 6)),
+        ])
+    );
+}
+
+/// The band is as long as Home says the session is, and without that as
+/// far as the text reaches.
+#[test]
+fn the_band_is_as_long_as_home_says_else_as_the_text() {
+    let fixture = Fixture::placed("band-length");
+    let mut data = fixture.data(FakePlayer::default());
+    // The text's last word ends nine seconds after the audio starts.
+    let from_text = data.read().unwrap().band;
+    data.length = Some(Duration::from_secs(60));
+    let from_home = data.read().unwrap().band;
+    assert_eq!(
+        [from_text, from_home],
+        [
+            ReviewBand {
+                length: secs(START + 9),
+                items: Vec::new(),
+            },
+            ReviewBand {
+                length: secs(60),
+                items: Vec::new(),
+            },
+        ]
+    );
+}
+
+/// Each line shows a mark when one falls in its time, though a note does
+/// too, and a note when only a note does.
+#[test]
+fn a_line_shows_its_mark_else_its_note() {
+    let fixture = Fixture::placed("markers");
+    let early = Note::new(secs(START + 1), "a word on the dose").unwrap();
+    let late = Note::new(secs(START + 7), "check the label").unwrap();
+    fixture
+        .library
+        .db()
+        .with(|db| {
+            // The first line holds only a note; the second a note and a
+            // mark, so the mark has to win over it.
+            db.add_annotation(fixture.id, &Annotation::Note(early))?;
+            db.add_annotation(fixture.id, &Annotation::Note(late))?;
+            db.add_annotation(
+                fixture.id,
+                &Annotation::Mark(Mark {
+                    at: secs(START + 8),
+                }),
+            )
+        })
+        .unwrap();
+    let view = fixture.data(FakePlayer::default()).read().unwrap();
+    let markers: Vec<Option<Marker>> = view.text.lines.iter().map(|l| l.marker).collect();
+    assert_eq!(markers, [Some(Marker::Note), Some(Marker::Mark)]);
+}
+
+/// A card offers only the proposals on its own words of its own chunk:
+/// not one on other words of the chunk, nor one on the same words of
+/// another chunk.
+#[test]
+fn a_card_offers_only_proposals_on_its_chunk_and_its_words() {
+    let fixture = Fixture::placed("card-candidates-elsewhere");
+    // Each matches the card on one of chunk and words, so only both checks
+    // together leave it out.
+    fixture.add(&[
+        proposal(chunk(5), span(1, 1), ("the", "glyburide"), refused()),
+        proposal(chunk(0), span(2, 2), ("met", "glycol"), refused()),
+    ]);
+    let view = fixture.data(FakePlayer::default()).read().unwrap();
+    let terms: Vec<&str> = view.cards[0]
+        .candidates
+        .iter()
+        .map(|c| c.term.as_str())
+        .collect();
+    assert_eq!(terms, ["glycated", "glycerin"]);
 }
