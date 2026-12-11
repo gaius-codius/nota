@@ -2042,3 +2042,24 @@ fn a_line_shows_its_mark_else_its_note() {
     let markers: Vec<Option<Marker>> = view.text.lines.iter().map(|l| l.marker).collect();
     assert_eq!(markers, [Some(Marker::Note), Some(Marker::Mark)]);
 }
+
+/// A card offers only the proposals on its own words of its own chunk:
+/// not one on other words of the chunk, nor one on the same words of
+/// another chunk.
+#[test]
+fn a_card_offers_only_proposals_on_its_chunk_and_its_words() {
+    let fixture = Fixture::placed("card-candidates-elsewhere");
+    // Each matches the card on one of chunk and words, so only both checks
+    // together leave it out.
+    fixture.add(&[
+        proposal(chunk(5), span(1, 1), ("the", "glyburide"), refused()),
+        proposal(chunk(0), span(2, 2), ("met", "glycol"), refused()),
+    ]);
+    let view = fixture.data(FakePlayer::default()).read().unwrap();
+    let terms: Vec<&str> = view.cards[0]
+        .candidates
+        .iter()
+        .map(|c| c.term.as_str())
+        .collect();
+    assert_eq!(terms, ["glycated", "glycerin"]);
+}
