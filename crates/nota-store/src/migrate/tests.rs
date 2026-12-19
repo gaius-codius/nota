@@ -41,7 +41,7 @@ fn a_new_file_gets_the_current_schema() {
     let dir = TestDir::new("fresh");
     let store = Store::open(&dir.db()).unwrap();
     assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
-    assert_eq!(STEPS.len(), 16);
+    assert_eq!(STEPS.len(), 17);
     assert_eq!(STEPS.len(), usize::try_from(VERSION - FIRST + 1).unwrap());
     // Opening again changes nothing.
     drop(store);
@@ -1464,6 +1464,69 @@ fn version_16_upgrades_to_17_superseding_cards_on_fixed_words() {
     ] {
         assert!(refused(&conn, sql), "{sql}");
     }
+    let index: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'proposal_by_session'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(index, 1);
+}
+
+/// A version 17 library keeps every proposal row as it was when the
+/// proposal table is rebuilt to take a dropped fix, a fix not yet written
+/// among them. The new move is open to that fix alone: an applied fix a
+/// revision wrote, a dropped fix, and every other outcome stay where they
+/// are. The rebuilt table's keys and guards hold.
+#[test]
+fn version_17_upgrades_to_18_letting_only_an_unwritten_fix_be_dropped() {
+    let dir = TestDir::new("v17");
+    old_library_with_proposals(&dir.db(), 17);
+    // Row 100: row 3's fix as a run stopped before its end leaves it.
+    raw(&dir.db())
+        .execute_batch(
+            "CREATE TEMP TABLE copied AS SELECT * FROM proposal WHERE id = 3;
+             UPDATE copied SET id = 100, applied_in = NULL, review = NULL;
+             INSERT INTO proposal SELECT * FROM copied;",
+        )
+        .unwrap();
+    let before = proposal_rows(&dir.db());
+    let store = Store::open(&dir.db()).unwrap();
+    assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
+    assert_eq!(proposal_rows(&dir.db()), before);
+    drop(store);
+    let conn = raw(&dir.db());
+    for sql in [
+        "DELETE FROM proposal",
+        "UPDATE proposal SET outcome = 'overruled' WHERE id = 3",
+        "UPDATE proposal SET outcome = 'doubled' WHERE outcome = 'to-rank'",
+        "UPDATE proposal SET outcome = 'overruled' WHERE outcome = 'rejected'",
+        "UPDATE proposal SET outcome = 'overruled', applied_in = 0 WHERE id = 100",
+        "INSERT INTO proposal SELECT * FROM proposal WHERE id = 1",
+    ] {
+        assert!(refused(&conn, sql), "{sql}");
+    }
+    // The one move V18 adds, and then it's settled: never applied again.
+    conn.execute("UPDATE proposal SET outcome = 'doubled' WHERE id = 100", [])
+        .unwrap();
+    for sql in [
+        "UPDATE proposal SET outcome = 'applied' WHERE id = 100",
+        "UPDATE proposal SET outcome = 'overruled' WHERE id = 100",
+    ] {
+        assert!(refused(&conn, sql), "{sql}");
+    }
+    // The table's check, not a trigger, keeps a revision off a dropped fix.
+    assert!(
+        conn.execute("UPDATE proposal SET applied_in = 0 WHERE id = 100", [])
+            .is_err()
+    );
+    let broken: i64 = conn
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(broken, 0);
     let index: i64 = conn
         .query_row(
             "SELECT count(*) FROM sqlite_schema WHERE name = 'proposal_by_session'",

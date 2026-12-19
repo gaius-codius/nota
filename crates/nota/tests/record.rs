@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use nota_core::{Clock, SampleRate, SessionId, SessionTime, SystemClock, TrackId};
+use nota_core::{Clock, SampleRate, SessionId, SessionTime, SystemClock, TrackId, TrackTimeline};
 use nota_recorder::fs::{Fs, StdFs};
 use nota_recorder::journal::read_journal;
 use nota_recorder::playback::{Output, OutputError, OutputStream, PlaybackError, play_moment};
@@ -1970,10 +1970,10 @@ impl Output for Silent {
     }
 }
 
-/// Plays a moment one second into the microphone track of `session` in
-/// the library in `data`, as the correction card would: from outside the
+/// Plays the moment at `at` of the microphone track of `session` in the
+/// library in `data`, as the correction card would: from outside the
 /// recording nota, so the lock is seen across processes.
-fn play(data: &Path, session: u64) -> Result<Duration, PlaybackError> {
+fn play(data: &Path, session: u64, at: SessionTime) -> Result<Duration, PlaybackError> {
     let id = SessionId::new(session);
     let audio = data
         .join("sessions")
@@ -1985,10 +1985,40 @@ fn play(data: &Path, session: u64) -> Result<Duration, PlaybackError> {
         &SessionDir::new(id, StdFs, &audio),
         &store,
         TrackId::new(0),
-        SessionTime::from_nanos(1_000_000_000),
+        at,
         &Silent,
     )?;
     Ok(playing.length())
+}
+
+/// When the microphone track's published audio of `session` begins, timed
+/// by its epochs as playback times it. The session clock starts before the
+/// microphone does, and on a loaded machine its first sample can come well
+/// after the session's first second.
+fn mic_begins(data: &Path, session: u64) -> SessionTime {
+    let id = SessionId::new(session);
+    let mic = TrackId::new(0);
+    let store = Store::open(&data.join("library.db")).unwrap();
+    let first = store
+        .segments(id)
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.track() == mic)
+        .map(|row| row.range().start())
+        .min()
+        .expect("the microphone track has no published audio");
+    let anchors = store.epochs(id).unwrap();
+    let timeline = TrackTimeline::rebuild(
+        mic,
+        anchors
+            .into_iter()
+            .filter(|(track, _)| *track == mic)
+            .map(|(_, anchor)| anchor),
+    )
+    .unwrap();
+    timeline
+        .time_of(first)
+        .expect("the microphone's first sample has no time")
 }
 
 /// The sample where the microphone track's audio in the session's
@@ -2029,8 +2059,9 @@ fn journaled_until(data: &Path, session: u64) -> u64 {
 fn a_moment_of_another_session_cant_play_while_one_records() {
     let tmp = TestDir::new("play-while-recording");
     let mut first = recording(&tmp.0);
-    // The moment is at 1 s: wait until the microphone's journal holds
-    // audio well past it, not a pause a slow machine can outrun.
+    // The moment is a second into the microphone's audio: wait until its
+    // journal holds three seconds, well past it, not a pause a slow machine
+    // can outrun.
     assert!(
         wait_until(Duration::from_secs(20), || journaled_until(&tmp.0, 1)
             >= 3 * u64::from(SampleRate::SPEECH.hz())),
@@ -2038,12 +2069,21 @@ fn a_moment_of_another_session_cant_play_while_one_records() {
         first.output()
     );
     stop_with_keys(&mut first);
+    // The moment is a second into the microphone's audio, not the
+    // session's: the microphone starts after the session clock does, late
+    // on a loaded machine, and a moment before its first sample is
+    // outside the recording however long the test waits.
+    let moment = mic_begins(&tmp.0, 1)
+        .checked_add(Duration::from_secs(1))
+        .unwrap();
     // The first session plays while nothing records: the moment is clamped
     // to its short recording, but it is heard.
-    assert!(play(&tmp.0, 1).unwrap() > Duration::from_secs(1));
+    let heard = play(&tmp.0, 1, moment)
+        .unwrap_or_else(|e| panic!("the stopped session didn't play: {e} ({e:?})"));
+    assert!(heard > Duration::from_secs(1), "{heard:?}");
 
     let mut second = recording(&tmp.0);
-    let refused = play(&tmp.0, 1).unwrap_err();
+    let refused = play(&tmp.0, 1, moment).unwrap_err();
     assert!(matches!(refused, PlaybackError::Recording), "{refused}");
     assert_eq!(
         refused.to_string(),
@@ -2051,7 +2091,10 @@ fn a_moment_of_another_session_cant_play_while_one_records() {
     );
 
     stop_with_keys(&mut second);
-    assert!(play(&tmp.0, 1).unwrap() > Duration::from_secs(1));
+    let heard = play(&tmp.0, 1, moment).unwrap_or_else(|e| {
+        panic!("the session didn't play once the other had stopped: {e} ({e:?})")
+    });
+    assert!(heard > Duration::from_secs(1), "{heard:?}");
 }
 
 /// While a moment plays, a recording into the library doesn't start: it

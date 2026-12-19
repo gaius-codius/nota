@@ -17,7 +17,12 @@
 //! hasn't answered is open until a change reading other than the heard
 //! words overlaps its words (another fix accepted there, say). It's then
 //! superseded: not a card, not counted, and listed so on Terms. Undo that
-//! change and the card is open again.
+//! change and the card is open again. A card clean-up stored as
+//! superseded (its run, or the V17 upgrade, found a fix on its words, or
+//! its reading would read words twice beside a fix) stays superseded once
+//! that fix is undone. Terms says why: a fix that changed its words and
+//! has since been undone, or one beside it; the user can still accept it
+//! there.
 //!
 //! **Whether a fix is in the text is what the revision shows.** A
 //! proposal's outcome and review say what clean-up and the user did
@@ -30,9 +35,9 @@ use std::time::Duration;
 use nota_core::SessionTime;
 use nota_store::learned::match_key;
 use nota_store::{
-    Annotation, Applied, ChunkKey, Decided, FinalLine, Found, Happened, Job, JobKind, JobState,
-    Learned, Origin, Outcome, Proposal, Refusal, Reviewed, SessionTerms, Store, StoreError,
-    StoredUtterance, TimelineEvent, WordSpan,
+    Annotation, Applied, ChunkKey, Decided, Dropped, FinalLine, Found, Happened, Job, JobKind,
+    JobState, Learned, Origin, Outcome, Proposal, Refusal, Reviewed, SessionTerms, Store,
+    StoreError, StoredUtterance, TimelineEvent, WordSpan,
 };
 use nota_tui::{
     BandItem, Candidate, Card, CorrectionId, Counts, Marker, NoteLine, Piece, ReviewBand,
@@ -230,20 +235,9 @@ pub(super) fn word_time(line: &FinalLine, position: u32) -> Option<SessionTime> 
 
 /// `line`'s words from `words.first()` to `words.last()`, as heard, joined
 /// by single spaces, leaving out any with no text as the revision's text
-/// does. `None` if the chunk hasn't those words.
-pub(super) fn original(line: &FinalLine, words: WordSpan) -> Option<String> {
-    let first = usize::try_from(words.first()).ok()?;
-    let last = usize::try_from(words.last()).ok()?;
-    let heard = line.heard.words.get(first..=last)?;
-    Some(
-        heard
-            .iter()
-            .map(|word| word.text.as_str())
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
-}
+/// does. `None` if the chunk hasn't those words. Clean-up reads an undone
+/// fix by the same words, so the two share it.
+pub(super) use crate::cleanup::heard as original;
 
 /// The change `line` shows on exactly `words`, if any.
 pub(super) fn change_on(line: &FinalLine, words: WordSpan) -> Option<&Applied> {
@@ -399,7 +393,8 @@ pub(super) fn pieces(line: &FinalLine, proposals: &[Proposal], open: &[&Proposal
 /// other than the words as heard, then the open cards on its chunk that
 /// none of those overlaps, none overlapping. A change that reads as the
 /// heard words (an undo) is left out: those words are drawn as they are,
-/// and a card on them is open again.
+/// and a card on them the user hasn't answered is open again, unless
+/// clean-up stored it as superseded.
 fn runs<'a>(
     line: &'a FinalLine,
     proposals: &[Proposal],
@@ -623,7 +618,7 @@ fn terms(proposals: &[Proposal], chunks: &BTreeMap<ChunkKey, Placed<'_>>) -> Vec
                     .unwrap_or(&p.proposed.term)
                     .to_owned(),
                 outcome,
-                why: why(p, outcome),
+                why: why(p, outcome, line, proposals),
                 line: placed.and_then(|placed| placed.index),
             }
         })
@@ -647,32 +642,51 @@ pub(super) const fn outcome(proposal: &Proposal, in_text: bool) -> TermOutcome {
         Outcome::Applied(Some(_)) if in_text => TermOutcome::Fixed,
         Outcome::Applied(Some(_)) => TermOutcome::Undone,
         Outcome::Applied(None) | Outcome::ToRank => TermOutcome::Placing,
-        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded if in_text => {
+        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded | Outcome::Dropped(_)
+            if in_text =>
+        {
             TermOutcome::Accepted
         }
         // Accepted from Terms, then undone: the review stays accepted,
         // and the decider's outcome would read as if nobody had acted.
-        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded if accepted => {
+        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded | Outcome::Dropped(_)
+            if accepted =>
+        {
             TermOutcome::Undone
         }
-        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded if rejected => {
+        Outcome::Rejected | Outcome::OverCap | Outcome::Superseded | Outcome::Dropped(_)
+            if rejected =>
+        {
             TermOutcome::KeptAsHeard
         }
-        Outcome::Rejected => TermOutcome::Rejected,
+        // Logged as rejected: the run's end didn't write it.
+        Outcome::Rejected | Outcome::Dropped(_) => TermOutcome::Rejected,
         Outcome::OverCap => TermOutcome::OverCap,
         Outcome::Superseded => TermOutcome::Superseded,
     }
 }
 
 /// Why `proposal` stands at `outcome`, in plain words: what the user did,
-/// where they did something, else what was decided.
-pub(super) fn why(proposal: &Proposal, outcome: TermOutcome) -> String {
+/// where they did something, else what was decided. `line` is its chunk
+/// in the newest revision, if the revision has it, and `proposals` are
+/// the session's.
+pub(super) fn why(
+    proposal: &Proposal,
+    outcome: TermOutcome,
+    line: Option<&FinalLine>,
+    proposals: &[Proposal],
+) -> String {
     match outcome {
         TermOutcome::Undone => return "you undid it, or chose another term".to_owned(),
         TermOutcome::Accepted => return "you chose it".to_owned(),
         TermOutcome::KeptAsHeard => return "you kept what was heard".to_owned(),
-        TermOutcome::Superseded => return "a later fix changed these words".to_owned(),
+        TermOutcome::Superseded => {
+            return superseded_why(proposal, line, proposals).to_owned();
+        }
         _ => {}
+    }
+    if let Outcome::Dropped(dropped) = proposal.outcome {
+        return dropped_why(dropped).to_owned();
     }
     match &proposal.decided {
         Decided::Applied { .. } => "the decider said yes, and the checks agreed".to_owned(),
@@ -684,6 +698,47 @@ pub(super) fn why(proposal: &Proposal, outcome: TermOutcome) -> String {
         Decided::GaveUp(reason) => format!("clean-up gave up: {reason}"),
         Decided::Skipped { .. } => "not asked: it doesn't sound close enough".to_owned(),
     }
+}
+
+/// Why a fix the decider and the checks let through was dropped, not
+/// written: the outcome says more than the decision.
+const fn dropped_why(dropped: Dropped) -> &'static str {
+    match dropped {
+        Dropped::Overruled => "you answered these words on Review first, so your word was kept",
+        Dropped::ReadsTwice => "with your changes it would read words twice",
+    }
+}
+
+/// Why `proposal` is superseded. Clean-up stores a card as superseded for
+/// one of two reasons: a fix it applied overlaps the card's words, or the
+/// card would read words twice beside one. A stored card stays so when
+/// that fix is undone, so a fix the text shows on `line` over its words
+/// says a fix changed them; failing that, an applied fix among
+/// `proposals` over its words says that fix was undone; failing both, the
+/// fix was beside it.
+fn superseded_why(
+    proposal: &Proposal,
+    line: Option<&FinalLine>,
+    proposals: &[Proposal],
+) -> &'static str {
+    if covered(proposal, line) {
+        "a later fix changed these words"
+    } else if fixed_once(proposal, proposals) {
+        "a fix changed these words; it has since been undone"
+    } else {
+        "a later fix beside it made it read words twice"
+    }
+}
+
+/// Whether a proposal clean-up applied among `proposals`, in the text now
+/// or not, overlaps `proposal`'s words in its chunk: what clean-up checks
+/// when it supersedes a card for a fix on its words.
+fn fixed_once(proposal: &Proposal, proposals: &[Proposal]) -> bool {
+    proposals.iter().any(|fix| {
+        matches!(fix.outcome, Outcome::Applied(_))
+            && fix.proposed.chunk == proposal.proposed.chunk
+            && fix.proposed.words.overlaps(proposal.proposed.words)
+    })
 }
 
 /// Why a yes the gate refused by `rule` stands at `outcome`: past the card

@@ -172,9 +172,11 @@ impl Reading {
                     self.scroll = into_view(self.scroll, rows, page);
                 }
             }
+            // Revealing a line drops the selection, so no card is open
+            // above it to count.
             Some(Reveal::Line(line)) => {
                 if let Some(rows) = layout.wrapped.lines.get(line) {
-                    self.scroll = layout.place_of(rows.start);
+                    self.scroll = rows.start;
                 }
             }
             None => {}
@@ -183,14 +185,12 @@ impl Reading {
     }
 
     /// The rows, among `layout`'s, from the selection's first to its last,
-    /// or to its card's last if it has one.
+    /// or to its card's last if it has one. The card follows the
+    /// selection's last row, so its rows come after the selection's.
     fn selection_rows(&self, layout: &Layout<'_>) -> Option<Range<usize>> {
         let (first, last) = self.rows_of(layout.wrapped)?;
-        let end = match layout.card {
-            Some((after, rows)) => after + rows,
-            None => layout.place_of(last),
-        };
-        Some(layout.place_of(first)..end + 1)
+        let end = layout.card.map_or(last, |(after, rows)| after + rows);
+        Some(first..end + 1)
     }
 
     /// The first and last wrapped rows of the selection: its words', or
@@ -207,14 +207,10 @@ impl Reading {
 
 /// The scroll that brings `rows` into a page of `page` rows from `scroll`,
 /// moving as little as it can; their top if they don't all fit.
-fn into_view(scroll: usize, rows: Range<usize>, page: usize) -> usize {
-    if rows.start < scroll || rows.len() > page {
-        rows.start
-    } else if rows.end > scroll + page {
-        rows.end - page
-    } else {
-        scroll
-    }
+pub(super) fn into_view(scroll: usize, rows: Range<usize>, page: usize) -> usize {
+    // At least the scroll that shows their end, and at most their start,
+    // which wins when they don't all fit.
+    scroll.max(rows.end.saturating_sub(page)).min(rows.start)
 }
 
 /// The text's lines wrapped to a width.
@@ -293,14 +289,6 @@ impl Layout<'_> {
             Some((after, rows)) if place <= after + rows => Slot::Card(place - after - 1),
             Some((_, rows)) => Slot::Text(place - rows),
             None => Slot::Text(place),
-        }
-    }
-
-    /// Where wrapped row `row` is, among all the rows.
-    fn place_of(&self, row: usize) -> usize {
-        match self.card {
-            Some((after, rows)) if row > after => row + rows,
-            _ => row,
         }
     }
 }
@@ -430,7 +418,7 @@ fn fill(words: Vec<Vec<Glyph>>, width: usize) -> Vec<Vec<Glyph>> {
             row.push(glyph);
         }
     }
-    if used > 0 || rows.is_empty() {
+    if !row.is_empty() || rows.is_empty() {
         rows.push(row);
     }
     rows
@@ -667,5 +655,54 @@ mod tests {
         assert_eq!(into_view(10, 4..6, 5), 4);
         assert_eq!(into_view(10, 14..17, 5), 12);
         assert_eq!(into_view(10, 20..30, 5), 20);
+    }
+
+    /// A grapheme wider than the row takes a row of its own, with no empty
+    /// row before it.
+    #[test]
+    fn a_glyph_wider_than_the_row_takes_one_row() {
+        assert_eq!(rows(&[plain("木")], 1), ["木"]);
+    }
+
+    /// A character that isn't drawn makes no word, and so no second space.
+    #[test]
+    fn an_undrawn_character_makes_no_word() {
+        assert_eq!(rows(&[plain("a \u{200e} b")], 40), ["a b"]);
+    }
+
+    /// The wrapped rows are kept while the width stays, and wrapped again
+    /// for a new width: a row changed in the kept rows is drawn as changed
+    /// until the width moves.
+    #[test]
+    fn the_wrapped_rows_are_kept_until_the_width_changes() {
+        let mut review = Review::new(super::super::ReviewHeader::default(), Theme::default());
+        review.set_text(ReviewText {
+            source: TextSource::Final,
+            lines: vec![TextLine {
+                at: None,
+                end: None,
+                marker: None,
+                pieces: vec![plain("mortise")],
+            }],
+        });
+        let drawn_at = |review: &mut Review, width: u16| {
+            let panel = Rect::new(0, 0, width, 1);
+            let mut buf = Buffer::empty(panel);
+            review.draw_transcript(panel, &mut buf);
+            (0..width).map(|x| buf[(x, 0)].symbol()).collect::<String>()
+        };
+        drawn_at(&mut review, 40);
+        let cached = review
+            .reading
+            .wrapped
+            .as_mut()
+            .and_then(|w| w.rows.first_mut());
+        cached.and_then(|row| row.runs.first_mut()).unwrap().text = "tenon".into();
+        let same = drawn_at(&mut review, 40);
+        let wider = drawn_at(&mut review, 50);
+        assert_eq!(
+            [same.trim_end(), wider.trim_end()],
+            ["          tenon", "          mortise"]
+        );
     }
 }
