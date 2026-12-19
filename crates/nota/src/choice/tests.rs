@@ -227,3 +227,25 @@ fn a_crash_while_writing_leaves_the_whole_choice_or_none() {
     .unwrap_or_else(|failure| panic!("{failure}"));
     summary.scenario().interrupted_at_least(5); // check-bound
 }
+
+/// The most packs, each with the longest name and version in the widest
+/// characters, write a file that still reads back whole: the read limit
+/// holds every choice a session can make.
+#[test]
+fn the_largest_choice_reads_back() {
+    let longest = "𝄞".repeat(MAX_TEXT);
+    let packs = (0..MAX_PACKS)
+        .map(|n| {
+            let mut digest = [0; 32];
+            digest[..8].copy_from_slice(&(n as u64).to_be_bytes());
+            parse_pack(&format!("{} {longest} {longest}", hex(&digest))).unwrap()
+        })
+        .collect();
+    let choice = SessionChoice {
+        packs,
+        ..SessionChoice::default()
+    };
+    let fs = FakeFs::with_dirs([DIR]);
+    write(&fs, dir(), &choice).unwrap();
+    assert_eq!(read(&fs, dir()), Ok(Some(choice)));
+}

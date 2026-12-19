@@ -3,12 +3,12 @@
 //! place of them. Its keys come back as the [`ReviewAction`]s that answer
 //! it.
 
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::frame::{edge, fit, pad};
-use super::{Card, CorrectionId, ReviewAction, clock, drawn};
+use super::{CONTROL_OR_ALT, Card, CorrectionId, ReviewAction, clock, drawn};
 use crate::Theme;
 use crate::render::tail_within;
 use crate::text::{has_visible_text, is_drawn};
@@ -108,12 +108,7 @@ impl CardState {
                     .map_or(0, |(at, _)| at);
                 typing.truncate(keep);
             }
-            KeyCode::Char(c)
-                if is_drawn(c)
-                    && !key
-                        .modifiers
-                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
+            KeyCode::Char(c) if is_drawn(c) && !key.modifiers.intersects(CONTROL_OR_ALT) => {
                 typing.push(c);
             }
             _ => {}

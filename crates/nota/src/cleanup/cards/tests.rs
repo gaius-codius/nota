@@ -125,11 +125,15 @@ fn applied(first: u32, last: u32, text: &str) -> NewProposal {
 
 /// Each to-rank proposal's term that can be a card, best first.
 fn terms(proposals: &[Proposal]) -> Vec<String> {
-    to_rank(proposals, &applied_fixes(proposals), &Text::new(&[], &[]))
-        .0
-        .iter()
-        .map(|p| p.proposed.term.clone())
-        .collect()
+    to_rank(
+        proposals,
+        &applied_fixes(proposals, &Settled::default()),
+        &Text::new(&[], &[]),
+    )
+    .0
+    .iter()
+    .map(|p| p.proposed.term.clone())
+    .collect()
 }
 
 /// One card per ten minutes of recording, rounded up.
@@ -743,7 +747,7 @@ fn a_card_rule_5_cannot_place_reads_twice() {
         .unwrap();
     let proposals = store.proposals(SESSION).unwrap();
     let chunks: Vec<Chunk> = chunks.iter().filter_map(chunk_of).collect();
-    let fixes: Vec<Change> = applied_fixes(&proposals)
+    let fixes: Vec<Change> = applied_fixes(&proposals, &Settled::default())
         .iter()
         .map(|fix| Change {
             chunk: fix.proposed.chunk,
@@ -758,4 +762,136 @@ fn a_card_rule_5_cannot_place_reads_twice() {
     let over = Text::new(&chunks, &fixes[..1]);
     assert!(over.reads_twice(&proposals[1]));
     assert!(!over.reads_twice(&proposals[3]));
+}
+
+/// The session's text as revision 0 shows it, in `store`.
+fn heard_lines(store: &Store) -> Vec<FinalLine> {
+    store.revision(SESSION, RevisionNumber::FINAL).unwrap()
+}
+
+/// Stores a card on word `word` and answers it "keep as heard", as Review
+/// does: a review, and no change to the text.
+fn card_kept_as_heard(store: &mut Store, word: u32) {
+    store
+        .add_proposals(SESSION, &[refused(word, "kept", None, None, None)])
+        .unwrap();
+    let card = store.proposals(SESSION).unwrap().last().unwrap().id;
+    let shown = Placing {
+        cards: vec![card],
+        ..Placing::default()
+    };
+    store.place_proposals(SESSION, &shown).unwrap();
+    store.review_proposal(card, Reviewed::Rejected).unwrap();
+}
+
+/// A fix not yet written that the user's "keep as heard" overrules is
+/// dropped, and a refused yes on its words stays off the cards: the user
+/// answered those words on Review, though the text shows no change there.
+#[test]
+fn a_yes_on_an_overruled_fixs_words_is_not_a_card() {
+    let (_dir, mut store) = library("overruled-yes");
+    card_kept_as_heard(&mut store, 3);
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                applied(3, 3, "fix"),
+                refused(3, "yes", Some(0.9), None, Some(0.8)),
+            ],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let (fix, yes) = (proposals[1].id, proposals[2].id);
+    let placing = placing(&proposals, CARD_EVERY * 2, &heard_lines(&store));
+    assert_eq!(placing.dropped, [(fix, Dropped::Overruled)]);
+    assert_eq!(placing.cards, []);
+    assert_eq!(placing.over_cap, [yes]);
+    assert_eq!(placing.applied, []);
+    assert_eq!(placing.changes, []);
+}
+
+/// Where Review moved the text, the fixes not yet written are put to rule
+/// 5 again with real text: two fixes merged into one change share its
+/// fate and are both written, and a fix kept is in place for the next, so
+/// one that would read "statins" twice after it is dropped.
+#[test]
+fn fixes_rechecked_after_a_review_read_the_fixes_kept_before_them() {
+    let (_dir, mut store) = library("rechecked");
+    // A review in the chunk: its text may have moved since the gate.
+    card_kept_as_heard(&mut store, 15);
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                applied(2, 2, "statins"),
+                applied(2, 2, "statins"),
+                applied(3, 3, "statins daily"),
+            ],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let (first, second, beside) = (proposals[1].id, proposals[2].id, proposals[3].id);
+    let placing = placing(&proposals, CARD_EVERY, &heard_lines(&store));
+    assert_eq!(placing.dropped, [(beside, Dropped::ReadsTwice)]);
+    assert_eq!(placing.applied, [first, second]);
+    let changes: Vec<(WordSpan, &str)> = placing
+        .changes
+        .iter()
+        .map(|c| (c.words, c.text.as_str()))
+        .collect();
+    assert_eq!(changes, [(WordSpan::new(2, 2).unwrap(), "statins")]);
+}
+
+/// Where nothing moved the text since the gate let its fixes through,
+/// its verdict stands: the same two fixes are both written, as a run
+/// with no Review write between it and its end writes what it applied.
+#[test]
+fn fixes_nothing_moved_are_written_as_the_gate_let_them_through() {
+    let (_dir, mut store) = library("unmoved");
+    store
+        .add_proposals(
+            SESSION,
+            &[applied(2, 2, "statins"), applied(3, 3, "statins daily")],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let placing = placing(&proposals, CARD_EVERY, &heard_lines(&store));
+    assert_eq!(placing.dropped, []);
+    assert_eq!(
+        placing.applied,
+        proposals.iter().map(|p| p.id).collect::<Vec<_>>()
+    );
+}
+
+/// A fix an earlier run wrote is no Review write: the text around it reads
+/// as the gate read it, so fixes not yet written beside it aren't put to
+/// rule 5 again, and both are written as the gate let them through.
+#[test]
+fn a_written_fix_does_not_move_the_text_around_it() {
+    let (_dir, mut store) = library("written-unmoved");
+    store
+        .add_proposals(SESSION, &[applied(10, 10, "written")])
+        .unwrap();
+    let written = store.proposals(SESSION).unwrap()[0].id;
+    let write = Placing {
+        changes: vec![Change {
+            chunk: chunk(),
+            words: WordSpan::new(10, 10).unwrap(),
+            text: "written".to_owned(),
+        }],
+        applied: vec![written],
+        ..Placing::default()
+    };
+    let newest = store.place_proposals(SESSION, &write).unwrap().unwrap();
+    store
+        .add_proposals(
+            SESSION,
+            &[applied(2, 2, "statins"), applied(3, 3, "statins daily")],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let lines = store.revision(SESSION, newest).unwrap();
+    let placing = placing(&proposals, CARD_EVERY, &lines);
+    assert_eq!(placing.dropped, []);
+    assert_eq!(placing.applied, [proposals[1].id, proposals[2].id]);
 }

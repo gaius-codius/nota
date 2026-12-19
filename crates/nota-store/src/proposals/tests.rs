@@ -230,6 +230,7 @@ fn placing_ranks_cards_and_writes_one_revision() {
         }],
         applied: vec![read[0].id],
         superseded: vec![],
+        dropped: vec![],
     };
     let made = store.place_proposals(S1, &placing).unwrap();
     assert_eq!(made, Some(RevisionNumber::stored(1)));
@@ -377,6 +378,96 @@ fn only_a_card_not_reviewed_is_superseded() {
         store.proposals(S1).unwrap()[1].review,
         Some(Reviewed::Rejected)
     );
+}
+
+/// An applied fix not yet written can be dropped once, at a run's end,
+/// with no revision made and what it records kept; a proposal that isn't
+/// such a fix, another session's fix, and a fix a revision wrote can't be,
+/// and a failed placing changes nothing.
+#[test]
+fn only_an_unwritten_fix_is_dropped() {
+    let (_dir, mut store, chunk) = store("proposals-dropped");
+    store.add_proposals(S1, &every_decision(chunk)).unwrap();
+    let before = store.proposals(S1).unwrap();
+    let (fix, ranked) = (before[0].id, before[1].id);
+    let drop_them = |ids: &[ProposalId], why: Dropped| Placing {
+        dropped: ids.iter().map(|&id| (id, why)).collect(),
+        ..Placing::default()
+    };
+    for (ids, session) in [(vec![fix, ranked], S1), (vec![fix], S2)] {
+        let placing = drop_them(&ids, Dropped::Overruled);
+        assert!(
+            matches!(
+                store.place_proposals(session, &placing),
+                Err(StoreError::NoProposal(_))
+            ),
+            "{placing:?}"
+        );
+        assert_eq!(store.proposals(S1).unwrap(), before, "{placing:?}");
+    }
+    let made = store
+        .place_proposals(S1, &drop_them(&[fix], Dropped::ReadsTwice))
+        .unwrap();
+    // Nothing is written for it: no revision past the final text.
+    assert_eq!(made, None);
+    assert_eq!(store.revisions(S1).unwrap(), [RevisionNumber::FINAL]);
+    let after = store.proposals(S1).unwrap();
+    let mut was = before[0].clone();
+    was.outcome = Outcome::Dropped(Dropped::ReadsTwice);
+    assert_eq!(after[0], was);
+    assert_eq!(after[1..], before[1..]);
+    // Dropped once: it isn't an unwritten fix to drop again.
+    assert!(
+        store
+            .place_proposals(S1, &drop_them(&[fix], Dropped::Overruled))
+            .is_err()
+    );
+}
+
+/// A fix the user overruled reads back as overruled: each reason is
+/// stored as its own outcome.
+#[test]
+fn an_overruled_fix_reads_back_as_overruled() {
+    let (_dir, mut store, chunk) = store("proposals-overruled");
+    store.add_proposals(S1, &every_decision(chunk)).unwrap();
+    let fix = store.proposals(S1).unwrap()[0].id;
+    let dropping = Placing {
+        dropped: vec![(fix, Dropped::Overruled)],
+        ..Placing::default()
+    };
+    store.place_proposals(S1, &dropping).unwrap();
+    assert_eq!(
+        store.proposals(S1).unwrap()[0].outcome,
+        Outcome::Dropped(Dropped::Overruled)
+    );
+}
+
+/// A fix a revision wrote is in the text, so it can't be dropped.
+#[test]
+fn a_written_fix_is_never_dropped() {
+    let (_dir, mut store, chunk) = store("proposals-written-kept");
+    store.add_proposals(S1, &every_decision(chunk)).unwrap();
+    let fix = store.proposals(S1).unwrap()[0].id;
+    let write = Placing {
+        changes: vec![Change {
+            chunk,
+            words: span(1, 2),
+            text: "amlodipine".to_owned(),
+        }],
+        applied: vec![fix],
+        ..Placing::default()
+    };
+    store.place_proposals(S1, &write).unwrap();
+    let before = store.proposals(S1).unwrap();
+    let dropping = Placing {
+        dropped: vec![(fix, Dropped::Overruled)],
+        ..Placing::default()
+    };
+    assert!(matches!(
+        store.place_proposals(S1, &dropping),
+        Err(StoreError::NoProposal(_))
+    ));
+    assert_eq!(store.proposals(S1).unwrap(), before);
 }
 
 /// A review is recorded once, and only on a proposal that exists.

@@ -52,6 +52,11 @@ const PANEL_GAP: u16 = 2;
 /// keys and counts fit beside the summary panel.
 const WIDE_MAIN_MIN_WIDTH: u16 = 66;
 
+/// The modifiers that make a character key a command rather than text: a
+/// character held with either is never typed on a card, and of them only
+/// Ctrl+C acts on the screen.
+const CONTROL_OR_ALT: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT);
+
 /// A correction as the app names it: the number of the proposal it comes
 /// from. The screen only hands it back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -497,10 +502,7 @@ impl Review {
             let card = shown_card(&self.text, &self.reading, &self.cards)?;
             return self.card.typing_key(card, key);
         }
-        if key
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
+        if key.modifiers.intersects(CONTROL_OR_ALT) {
             return None;
         }
         match key.code {
@@ -720,5 +722,11 @@ mod tests {
         assert_eq!(length_words(Duration::from_secs(45)), "45s");
         assert_eq!(length_words(Duration::from_secs(12 * 60 + 5)), "12m");
         assert_eq!(length_words(Duration::from_mins(2 * 60 + 42)), "2h 42m");
+    }
+
+    /// A correction gives back the number it was made with.
+    #[test]
+    fn a_correction_id_gives_back_its_number() {
+        assert_eq!(CorrectionId::new(42).get(), 42);
     }
 }

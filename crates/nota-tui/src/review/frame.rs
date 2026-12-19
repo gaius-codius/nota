@@ -63,7 +63,7 @@ impl Review {
         };
         let right = right.map(|text| Span::styled(text, self.theme.text_secondary));
         border_row(
-            Rect { height: 1, ..area },
+            Rect::new(area.x, area.y, area.width, 1),
             ('╭', '╮'),
             left,
             right.into_iter().collect(),
@@ -330,9 +330,7 @@ pub(super) fn edge(
 pub(super) fn fit(spans: Vec<Span<'_>>, width: usize) -> Vec<Span<'_>> {
     let mut spans = truncate(spans, width);
     let used = spans_width(&spans);
-    if used < width {
-        spans.push(Span::raw(" ".repeat(width - used)));
-    }
+    spans.push(Span::raw(" ".repeat(width.saturating_sub(used))));
     spans
 }
 

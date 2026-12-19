@@ -1009,3 +1009,342 @@ fn every_state_draws_at_every_size() {
         }
     }
 }
+
+/// A text of 52 one-row lines, `Line 00` to `Line 51`: `first` ends line
+/// 0 and `last` ends line 41, both out of each other's view at 80 × 24,
+/// where the panel shows 17 rows (6 to 22).
+fn long_text(mut first: Option<Piece>, mut last: Option<Piece>) -> ReviewText {
+    let lines = (0..52u64)
+        .map(|n| {
+            let mut pieces = vec![plain(&format!("Line {n:02} "))];
+            pieces.extend(match n {
+                0 => first.take(),
+                41 => last.take(),
+                _ => None,
+            });
+            line(n * 10, n * 10 + 5, None, pieces)
+        })
+        .collect();
+    ReviewText {
+        source: TextSource::Final,
+        lines,
+    }
+}
+
+/// An unresolved "dove tale", the card's words.
+fn open_word() -> Piece {
+    Piece::Open {
+        text: "dove tale".into(),
+        id: DOVETAIL,
+    }
+}
+
+/// Review of `text`, with the card for "dove tale".
+fn reading(text: ReviewText) -> Review {
+    let mut review = review();
+    review.set_text(text);
+    review.set_cards(cards());
+    review
+}
+
+/// The panel's top row at 80 × 24, after drawing.
+fn top_row(review: &mut Review) -> String {
+    row(&draw_buffer(review, 80, 24), 6)
+}
+
+/// A key pressed with `modifiers`.
+fn press_with(review: &mut Review, code: KeyCode, modifiers: KeyModifiers) -> Option<ReviewAction> {
+    review.key(KeyEvent::new(code, modifiers))
+}
+
+/// The arrows, `j` and `k`, the page keys and Home scroll the text when no
+/// card is open.
+#[test]
+fn the_scroll_keys_move_the_text() {
+    let mut review = reading(long_text(None, None));
+    let mut tops = vec![top_row(&mut review)];
+    for code in [
+        KeyCode::Down,
+        KeyCode::Char('j'),
+        KeyCode::Up,
+        KeyCode::Char('k'),
+        KeyCode::PageDown,
+        KeyCode::PageUp,
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Home,
+    ] {
+        press(&mut review, code);
+        let top = top_row(&mut review);
+        tops.push(top[top.find("Line").unwrap()..][..7].to_owned());
+    }
+    tops[0] = tops[0][tops[0].find("Line").unwrap()..][..7].to_owned();
+    assert_eq!(
+        tops,
+        [
+            "Line 00", "Line 01", "Line 02", "Line 01", "Line 00", "Line 17", "Line 00", "Line 01",
+            "Line 02", "Line 00"
+        ]
+    );
+}
+
+/// With a card open, a page key leaves the text where it is: the card
+/// would scroll away from its word.
+#[test]
+fn a_page_key_doesn_t_scroll_away_from_an_open_card() {
+    let mut review = with_card();
+    let before = draw(&mut review, 62, 20);
+    press(&mut review, KeyCode::PageDown);
+    assert_eq!(draw(&mut review, 62, 20), before);
+    assert_eq!(review.shown_card(), Some(DOVETAIL));
+}
+
+/// With nothing selected, `[` selects the last fix up to the bottom of the
+/// view, not one below it.
+#[test]
+fn bracket_back_with_nothing_selected_stays_in_view() {
+    let mut review = reading(long_text(
+        Some(fix("mortise", MORTISE)),
+        Some(fix("chamfer", CHAMFER)),
+    ));
+    draw(&mut review, 80, 24);
+    press(&mut review, KeyCode::Char('['));
+    assert_eq!(
+        press(&mut review, KeyCode::Char('u')),
+        Some(ReviewAction::Undo(MORTISE))
+    );
+}
+
+/// `]` to a fix below the view scrolls as little as it can: the fix's row
+/// becomes the panel's last.
+#[test]
+fn a_fix_selected_below_the_view_comes_up_to_its_bottom() {
+    let mut review = reading(long_text(
+        Some(fix("mortise", MORTISE)),
+        Some(fix("chamfer", CHAMFER)),
+    ));
+    draw(&mut review, 80, 24);
+    press(&mut review, KeyCode::Char(']'));
+    press(&mut review, KeyCode::Char(']'));
+    let buf = draw_buffer(&mut review, 80, 24);
+    assert!(
+        row(&buf, 22).contains("Line 41 chamfer"),
+        "{}",
+        row(&buf, 22)
+    );
+    assert!(row(&buf, 21).contains("Line 40"), "{}", row(&buf, 21));
+}
+
+/// A card opened under a word below the view comes into view whole: its
+/// bottom border is the panel's last row.
+#[test]
+fn a_card_below_the_view_comes_up_whole() {
+    let mut review = reading(long_text(None, Some(open_word())));
+    draw(&mut review, 80, 24);
+    press(&mut review, KeyCode::Char(']'));
+    let buf = draw_buffer(&mut review, 80, 24);
+    assert_eq!(review.shown_card(), Some(DOVETAIL));
+    assert!(row(&buf, 22).contains("space play 5s"), "{}", row(&buf, 22));
+    assert!(
+        (6..22).any(|y| row(&buf, y).contains("Line 41 dove tale")),
+        "the word is in view"
+    );
+}
+
+/// `[` back to a word above the view shows its first row at the top, its
+/// card under it: for a word on one row, and for one wrapped over two.
+#[test]
+fn a_card_above_the_view_comes_down_from_its_word() {
+    let wrapped = vec![plain(&"saw ".repeat(15)), open_word()];
+    for (first, top) in [
+        (vec![plain("Line 00 "), open_word()], "Line 00 dove tale"),
+        (wrapped, "saw saw"),
+    ] {
+        let mut text = long_text(None, Some(fix("chamfer", CHAMFER)));
+        text.lines[0].pieces = first;
+        let mut review = reading(text);
+        press(&mut review, KeyCode::Char(']'));
+        press(&mut review, KeyCode::Char(']'));
+        draw(&mut review, 80, 24);
+        press(&mut review, KeyCode::Char('['));
+        let buf = draw_buffer(&mut review, 80, 24);
+        assert_eq!(review.shown_card(), Some(DOVETAIL));
+        assert!(row(&buf, 6).contains(top), "{}", row(&buf, 6));
+    }
+}
+
+/// With the card open and room for everything, every line is drawn, the
+/// card's rows as well as the text's.
+#[test]
+fn an_open_card_pushes_no_line_out_of_a_tall_panel() {
+    let mut review = with_card();
+    let screen = draw(&mut review, 80, 60);
+    assert_eq!(screen.matches("Then glue up").count(), 8, "{screen}");
+    assert!(screen.contains("space play 5s"));
+}
+
+/// Moving off a card and back starts it on its first row again.
+#[test]
+fn a_card_left_and_come_back_to_starts_on_its_first_row() {
+    let mut review = with_card();
+    press(&mut review, KeyCode::Char('j'));
+    press(&mut review, KeyCode::Char(']'));
+    press(&mut review, KeyCode::Char('['));
+    assert_eq!(
+        press(&mut review, KeyCode::Enter),
+        Some(ReviewAction::Choose {
+            card: DOVETAIL,
+            chosen: DOVETAIL
+        })
+    );
+}
+
+/// A live text has no selection, even if it came with a fix in it: `[`
+/// and `]` select nothing, so `u` undoes nothing.
+#[test]
+fn a_live_text_selects_nothing_even_with_a_fix() {
+    let mut review = review();
+    review.set_text(ReviewText {
+        source: TextSource::Live,
+        ..text()
+    });
+    let mut asked = Vec::new();
+    for key in [']', '['] {
+        press(&mut review, KeyCode::Char(key));
+        asked.push(press(&mut review, KeyCode::Char('u')));
+    }
+    assert_eq!(asked, [None, None]);
+}
+
+/// Only Ctrl+C quits of the `c` keys; Alt or Ctrl with another character
+/// does nothing, on the text or while a word is typed.
+#[test]
+fn ctrl_and_alt_keys_do_nothing_but_ctrl_c() {
+    let mut review = review();
+    press(&mut review, KeyCode::Char(']'));
+    assert_eq!(
+        [
+            press(&mut review, KeyCode::Char('c')),
+            press_with(&mut review, KeyCode::Char('u'), KeyModifiers::ALT),
+            press_with(&mut review, KeyCode::Char('u'), KeyModifiers::CONTROL),
+            press_with(&mut review, KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ],
+        [None, None, None, Some(ReviewAction::Quit)]
+    );
+    let mut typing = with_card();
+    press(&mut typing, KeyCode::Char('e'));
+    type_text(&mut typing, "ab");
+    press_with(&mut typing, KeyCode::Char('x'), KeyModifiers::ALT);
+    press_with(&mut typing, KeyCode::Char('w'), KeyModifiers::CONTROL);
+    assert_eq!(
+        press(&mut typing, KeyCode::Enter),
+        Some(ReviewAction::Edit {
+            card: DOVETAIL,
+            text: "ab".into()
+        })
+    );
+}
+
+/// On a screen too small, only a bare `q` quits: Alt+Q does nothing.
+#[test]
+fn a_screen_too_small_quits_on_a_bare_q_only() {
+    let mut review = review();
+    let screen = draw(&mut review, 59, 20);
+    assert!(screen.contains("nota needs"), "{screen}");
+    assert_eq!(
+        [
+            press_with(&mut review, KeyCode::Char('q'), KeyModifiers::ALT),
+            press(&mut review, KeyCode::Char('q')),
+        ],
+        [None, Some(ReviewAction::Quit)]
+    );
+}
+
+/// The smallest screen, 60 × 20, draws Review, not the ask for a larger
+/// window.
+#[test]
+fn the_smallest_screen_draws_review() {
+    let screen = draw(&mut review(), 60, 20);
+    assert!(screen.contains("Woodwork workshop"), "{screen}");
+}
+
+/// A notice is drawn on the row above the panel, two columns in.
+#[test]
+fn a_notice_is_drawn_above_the_panel() {
+    let mut review = review();
+    review.set_notice(Some("playback waits for the recording".into()));
+    let buf = draw_buffer(&mut review, 80, 24);
+    assert!(
+        row(&buf, 5).starts_with("│  ! playback waits for the recording"),
+        "{}",
+        row(&buf, 5)
+    );
+    review.set_notice(None);
+    let buf = draw_buffer(&mut review, 80, 24);
+    assert!(!row(&buf, 5).contains('!'), "{}", row(&buf, 5));
+}
+
+/// The tab shown is bold in the accent colour; the other isn't.
+#[test]
+fn the_tab_shown_is_bold() {
+    let mut review = review();
+    let bold = |buf: &Buffer, word: &str| cell_of(buf, word).modifier.contains(Modifier::BOLD);
+    let buf = draw_buffer(&mut review, 80, 24);
+    let transcript = (bold(&buf, "Transcript"), bold(&buf, "Terms 11"));
+    press(&mut review, KeyCode::Tab);
+    let buf = draw_buffer(&mut review, 80, 24);
+    let terms = (bold(&buf, "Transcript"), bold(&buf, "Terms 11"));
+    assert_eq!([transcript, terms], [(true, false), (false, true)]);
+}
+
+/// The words to check are gold in the bottom border while there are any.
+#[test]
+fn words_to_check_are_gold_only_while_there_are_any() {
+    let mut review = review();
+    let mut colours = Vec::new();
+    for to_check in [1, 0] {
+        review.set_counts(Counts { fixed: 4, to_check });
+        let buf = draw_buffer(&mut review, 80, 24);
+        colours.push(cell_of(&buf, &format!("{to_check} to check")).fg == GOLD);
+    }
+    assert_eq!(colours, [true, false]);
+}
+
+/// A long word typed on the card shows its end, with the cursor after it
+/// inside the card's border.
+#[test]
+fn a_long_typed_word_shows_its_end_and_the_cursor() {
+    let mut review = with_card();
+    press(&mut review, KeyCode::Char('e'));
+    let word = "0123456789".repeat(6);
+    type_text(&mut review, &word);
+    let screen = draw(&mut review, 80, 24);
+    assert!(
+        screen.contains(&format!("type the word: {}▏│", &word[word.len() - 46..])),
+        "{screen}"
+    );
+}
+
+/// In the wide layout, a note that just fits its first row beside its
+/// time stays on that row.
+#[test]
+fn a_note_that_fits_beside_its_time_stays_on_one_row() {
+    let mut review = review();
+    review.set_notes(vec![NoteLine {
+        at: secs(300),
+        text: "sharpen the chisel".into(),
+    }]);
+    let screen = draw(&mut review, 100, 24);
+    assert!(screen.contains("◇ sharpen the chisel  0:05"), "{screen}");
+}
+
+/// A window made wider wraps the text again to its new width.
+#[test]
+fn the_text_wraps_again_when_the_window_widens() {
+    let mut review = review();
+    let sentence = "Cut the mortise first, then pare the walls square with a sharp chisel.";
+    let narrow = draw(&mut review, 62, 20);
+    let wide = draw(&mut review, 99, 20);
+    assert!(!narrow.contains(sentence), "{narrow}");
+    assert!(wide.contains(sentence), "{wide}");
+}

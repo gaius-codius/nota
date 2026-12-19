@@ -35,7 +35,7 @@ use std::process::ExitCode;
 
 use nota_core::SessionId;
 use nota_store::{
-    FinalLine, JobEnd, JobKind, JobState, Outcome, Pack, Proposal, RevisionNumber, Store,
+    Dropped, FinalLine, JobEnd, JobKind, JobState, Outcome, Pack, Proposal, RevisionNumber, Store,
     StoreError,
 };
 use serde_json::{Value, json};
@@ -225,6 +225,8 @@ fn proposal_json(p: &Proposal) -> Value {
         Outcome::Card => "card",
         Outcome::OverCap => "over_cap",
         Outcome::Superseded => "superseded",
+        Outcome::Dropped(Dropped::Overruled) => "overruled",
+        Outcome::Dropped(Dropped::ReadsTwice) => "doubled",
     };
     json!({
         "track": p.proposed.chunk.track.get(),

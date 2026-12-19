@@ -1,5 +1,7 @@
 use ratatui::crossterm::event::KeyModifiers;
 
+use ratatui::style::Modifier;
+
 use super::*;
 
 fn press(setup: &mut Setup, code: KeyCode) -> Option<SetupAction> {
@@ -295,15 +297,17 @@ fn m3_screen() -> Setup {
         .with_subjects(
             vec![
                 Subject {
+                    name: "pharmacy".to_owned(),
                     label: "pharmacy v1".to_owned(),
                     title: "Pharmacy · 9 Oct".to_owned(),
                 },
                 Subject {
+                    name: "chemistry".to_owned(),
                     label: "chemistry v2".to_owned(),
                     title: "Chemistry · 9 Oct".to_owned(),
                 },
             ],
-            Some(0),
+            &[0],
         )
         .with_engines(Engines {
             transcriber: engine("parakeet", None),
@@ -340,21 +344,21 @@ fn tab_goes_round_the_three_fields() {
 #[test]
 fn the_subject_is_chosen_and_the_title_follows_it() {
     let mut setup = m3_screen();
-    assert_eq!(setup.chosen().subject, Some(0));
+    assert_eq!(setup.chosen().subjects, [0]);
     assert_eq!(setup.chosen().title, "Pharmacy · 9 Oct");
     press(&mut setup, KeyCode::BackTab);
     assert_eq!(setup.field, Field::Subject);
     press(&mut setup, KeyCode::Right);
-    assert_eq!(setup.chosen().subject, Some(1));
+    assert_eq!(setup.chosen().subjects, [1]);
     assert_eq!(setup.chosen().title, "Chemistry · 9 Oct");
     press(&mut setup, KeyCode::Right);
-    assert_eq!(setup.chosen().subject, None);
+    assert!(setup.chosen().subjects.is_empty());
     assert_eq!(setup.chosen().title, "9 Oct, 14:05");
     // Past none it wraps to the first pack; back from it is none again.
     press(&mut setup, KeyCode::Right);
-    assert_eq!(setup.chosen().subject, Some(0));
+    assert_eq!(setup.chosen().subjects, [0]);
     press(&mut setup, KeyCode::Left);
-    assert_eq!(setup.chosen().subject, None);
+    assert!(setup.chosen().subjects.is_empty());
 }
 
 /// Once the title is typed in, choosing another subject leaves it as
@@ -367,7 +371,7 @@ fn a_typed_title_stays_when_the_subject_changes() {
     assert_eq!(setup.chosen().title, "Pharmacy · 9 Oct!");
     press(&mut setup, KeyCode::Tab);
     press(&mut setup, KeyCode::Right);
-    assert_eq!(setup.chosen().subject, Some(1));
+    assert_eq!(setup.chosen().subjects, [1]);
     assert_eq!(setup.chosen().title, "Pharmacy · 9 Oct!");
 }
 
@@ -473,21 +477,23 @@ fn subject_text(setup: &Setup, width: usize) -> String {
 #[test]
 fn the_chosen_subject_shows_on_a_narrow_row() {
     let long = Subject {
+        name: "pharmacology".to_owned(),
         label: format!("pharmacology {}", "x".repeat(40)),
         title: "Pharmacology".to_owned(),
     };
     let short = Subject {
+        name: "chemistry".to_owned(),
         label: "chemistry v2".to_owned(),
         title: "Chemistry".to_owned(),
     };
     let subjects = vec![long, short];
-    for (chosen, shown) in [(Some(1), "● chemistry v2"), (None, "● none")] {
+    for (chosen, shown) in [(&[1][..], "● chemistry v2"), (&[], "● none")] {
         let setup = screen().with_subjects(subjects.clone(), chosen);
         let row = subject_text(&setup, 60);
         assert!(row.contains(shown), "{row:?}");
     }
     // The first, chosen, starts the row as before.
-    let setup = screen().with_subjects(subjects, Some(0));
+    let setup = screen().with_subjects(subjects, &[0]);
     assert!(subject_text(&setup, 60).contains("● pharmacology"));
 }
 
@@ -521,4 +527,247 @@ fn the_engines_row_names_what_will_run() {
         default: 0,
     });
     assert!(engines_text(&setup).ends_with("no live text → qwen"));
+}
+
+/// The screen with three packs offered (pharmacy chosen), the cursor on
+/// the Subject row.
+fn three_packs() -> Setup {
+    let subject = |label: &str, title: &str| Subject {
+        name: label.split(' ').next().unwrap_or_default().to_owned(),
+        label: label.to_owned(),
+        title: title.to_owned(),
+    };
+    let mut setup = screen().with_subjects(
+        vec![
+            subject("pharmacy v1", "Pharmacy · 9 Oct"),
+            subject("chemistry v2", "Chemistry · 9 Oct"),
+            subject("law v1", "Law · 9 Oct"),
+        ],
+        &[0],
+    );
+    press(&mut setup, KeyCode::Tab);
+    press(&mut setup, KeyCode::Tab);
+    assert_eq!(setup.field, Field::Subject);
+    setup
+}
+
+/// The footer's words, on a frame `width` columns wide.
+fn footer_text(setup: &mut Setup, width: u16) -> String {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+    terminal.draw(|frame| setup.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area.width)
+        .map(|x| buffer[(x, buffer.area.height - 1)].symbol())
+        .collect()
+}
+
+/// Acceptance (#347): with more than one pack installed, `+` on Subject
+/// chooses the next pack besides the chosen one, so the session has both,
+/// in the order chosen; the title stays the first pack's.
+#[test]
+fn plus_adds_another_pack_to_the_session() {
+    let mut setup = three_packs();
+    press(&mut setup, KeyCode::Char('+'));
+    assert_eq!(setup.chosen().subjects, [0, 1]);
+    assert_eq!(setup.chosen().title, "Pharmacy · 9 Oct");
+    // `+` again chooses the next one, law; then every pack is chosen.
+    press(&mut setup, KeyCode::Char('+'));
+    assert_eq!(setup.chosen().subjects, [0, 1, 2]);
+    press(&mut setup, KeyCode::Char('+'));
+    assert_eq!(setup.chosen().subjects, [0, 1, 2]);
+}
+
+/// While several packs are chosen, `←→` only moves: no pack is chosen or
+/// dropped by moving, onto none included, and `+` on a pack not chosen
+/// chooses that one.
+#[test]
+fn arrows_only_move_while_several_are_chosen() {
+    let mut setup = three_packs();
+    press(&mut setup, KeyCode::Char('+'));
+    for code in [KeyCode::Left, KeyCode::Left, KeyCode::Left, KeyCode::Right] {
+        press(&mut setup, code);
+        assert_eq!(setup.chosen().subjects, [0, 1], "after {code:?}");
+    }
+    // `←→` is on none; `→` goes to pharmacy, `→→` to law, not chosen.
+    press(&mut setup, KeyCode::Right);
+    press(&mut setup, KeyCode::Right);
+    press(&mut setup, KeyCode::Right);
+    assert_eq!(setup.subject, Some(2));
+    press(&mut setup, KeyCode::Char('+'));
+    assert_eq!(setup.chosen().subjects, [0, 1, 2]);
+}
+
+/// `-` drops the chosen pack `←→` is on; once one is left, `←→` moves to
+/// it and picks again, so none can be chosen with `←→` once more.
+#[test]
+fn minus_drops_the_pack_it_is_on() {
+    let mut setup = three_packs();
+    press(&mut setup, KeyCode::Char('+'));
+    press(&mut setup, KeyCode::Char('+'));
+    // Back to pharmacy, the first chosen: only it goes.
+    press(&mut setup, KeyCode::Left);
+    press(&mut setup, KeyCode::Left);
+    press(&mut setup, KeyCode::Char('-'));
+    assert_eq!(setup.chosen().subjects, [1, 2]);
+    assert_eq!(setup.chosen().title, "Chemistry · 9 Oct");
+    // `-` on pharmacy, no longer chosen, does nothing.
+    press(&mut setup, KeyCode::Char('-'));
+    assert_eq!(setup.chosen().subjects, [1, 2]);
+    press(&mut setup, KeyCode::Right);
+    press(&mut setup, KeyCode::Char('-'));
+    assert_eq!(setup.chosen().subjects, [2]);
+    assert_eq!(setup.subject, Some(2));
+    // With one chosen, `-` does nothing and `←→` picks.
+    press(&mut setup, KeyCode::Char('-'));
+    assert_eq!(setup.chosen().subjects, [2]);
+    press(&mut setup, KeyCode::Right);
+    assert!(setup.chosen().subjects.is_empty());
+}
+
+/// `+` from none chooses the first pack, as `←→` would.
+#[test]
+fn plus_from_none_chooses_the_first_pack() {
+    let mut setup = three_packs();
+    press(&mut setup, KeyCode::Left);
+    assert!(setup.chosen().subjects.is_empty());
+    press(&mut setup, KeyCode::Char('+'));
+    assert_eq!(setup.chosen().subjects, [0]);
+}
+
+/// Two versions of one pack are never chosen together: `+` passes over
+/// the other version, and Setup opening on both keeps the first.
+#[test]
+fn two_versions_of_a_pack_are_never_chosen_together() {
+    let subject = |name: &str, label: &str| Subject {
+        name: name.to_owned(),
+        label: label.to_owned(),
+        title: name.to_owned(),
+    };
+    let subjects = vec![
+        subject("pharmacy", "pharmacy v1"),
+        subject("pharmacy", "pharmacy v2"),
+        subject("law", "law v1"),
+    ];
+    let mut setup = screen().with_subjects(subjects.clone(), &[0]);
+    press(&mut setup, KeyCode::Tab);
+    press(&mut setup, KeyCode::Tab);
+    press(&mut setup, KeyCode::Char('+'));
+    assert_eq!(setup.chosen().subjects, [0, 2]);
+    press(&mut setup, KeyCode::Char('+'));
+    assert_eq!(setup.chosen().subjects, [0, 2]);
+    let setup = screen().with_subjects(subjects, &[1, 0, 2]);
+    assert_eq!(setup.chosen().subjects, [1, 2]);
+}
+
+/// With one pack installed, `+` adds nothing and the footer doesn't
+/// offer it: there's no other pack to add.
+#[test]
+fn plus_does_nothing_with_one_pack() {
+    let mut setup = screen().with_subjects(
+        vec![Subject {
+            name: "pharmacy".to_owned(),
+            label: "pharmacy v1".to_owned(),
+            title: "Pharmacy · 9 Oct".to_owned(),
+        }],
+        &[0],
+    );
+    press(&mut setup, KeyCode::Tab);
+    press(&mut setup, KeyCode::Tab);
+    press(&mut setup, KeyCode::Char('+'));
+    assert_eq!(setup.chosen().subjects, [0]);
+    assert!(!footer_text(&mut setup, 110).contains("+ add"));
+}
+
+/// The footer offers `+ add` while a pack can be added and `- drop` while
+/// `←→` is on one of several chosen, and neither off the Subject row.
+#[test]
+fn the_footer_offers_add_and_drop_when_they_work() {
+    let mut setup = three_packs();
+    let footer = footer_text(&mut setup, 110);
+    assert!(
+        footer.contains("+ add") && !footer.contains("- drop"),
+        "{footer:?}"
+    );
+    press(&mut setup, KeyCode::Char('+'));
+    press(&mut setup, KeyCode::Char('+'));
+    let footer = footer_text(&mut setup, 110);
+    assert!(
+        !footer.contains("+ add") && footer.contains("- drop"),
+        "{footer:?}"
+    );
+    press(&mut setup, KeyCode::Tab);
+    let footer = footer_text(&mut setup, 110);
+    assert!(
+        !footer.contains("+ add") && !footer.contains("- drop"),
+        "{footer:?}"
+    );
+}
+
+/// On the narrowest frame, `+ add` and `- drop` give way rather than push
+/// `esc back` off the footer.
+#[test]
+fn a_narrow_footer_keeps_esc_back() {
+    let mut setup = three_packs();
+    press(&mut setup, KeyCode::Char('+'));
+    press(&mut setup, KeyCode::Left);
+    let footer = footer_text(&mut setup, MIN_WIDTH);
+    assert!(
+        footer.contains("esc back") && !footer.contains("- drop"),
+        "{footer:?}"
+    );
+}
+
+/// Every chosen pack has `●` on the row, and none has `○` while a pack is
+/// chosen; the pack `←→` is on is underlined while several are chosen.
+#[test]
+fn the_row_marks_every_chosen_pack_and_underlines_the_cursor() {
+    let mut setup = three_packs();
+    let line = setup.subject_line(80);
+    assert!(
+        line.spans
+            .iter()
+            .all(|s| !s.style.add_modifier.contains(Modifier::UNDERLINED))
+    );
+    press(&mut setup, KeyCode::Char('+'));
+    assert_eq!(
+        subject_text(&setup, 80),
+        " ▸ Subject    ● pharmacy v1   ● chemistry v2   ○ law v1   ○ none"
+    );
+    let line = setup.subject_line(80);
+    let underlined: Vec<_> = line
+        .spans
+        .iter()
+        .filter(|s| s.style.add_modifier.contains(Modifier::UNDERLINED))
+        .map(|s| s.content.as_ref())
+        .collect();
+    assert_eq!(underlined, ["● chemistry v2"]);
+}
+
+/// On a narrow row, chosen packs scrolled off the left are counted at its
+/// start.
+#[test]
+fn chosen_packs_off_a_narrow_row_are_counted() {
+    let subject = |name: &str| Subject {
+        name: name.to_owned(),
+        label: format!("{name} {}", "x".repeat(20)),
+        title: name.to_owned(),
+    };
+    let subjects = ["pharmacy", "chemistry", "law"].map(subject).to_vec();
+    let setup = screen().with_subjects(subjects, &[0, 2]);
+    let row = subject_text(&setup, 60);
+    assert!(row.contains("+1 ‹ ") && row.contains("● law"), "{row:?}");
+}
+
+/// Setup opens on several packs in the order given, starting `←→` on the
+/// last; a place given twice or past the list is left out.
+#[test]
+fn several_subjects_can_be_chosen_from_the_start() {
+    let subjects = three_packs().subjects;
+    let setup = screen().with_subjects(subjects.clone(), &[2, 0]);
+    assert_eq!(setup.chosen().subjects, [2, 0]);
+    assert_eq!(setup.chosen().title, "Law · 9 Oct");
+    assert_eq!(setup.subject, Some(0));
+    let setup = screen().with_subjects(subjects, &[1, 1, 7]);
+    assert_eq!(setup.chosen().subjects, [1]);
 }

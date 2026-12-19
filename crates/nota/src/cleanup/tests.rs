@@ -3,8 +3,8 @@ use std::sync::atomic::Ordering;
 
 use nota_core::{SampleRange, WallTime};
 use nota_store::{
-    Decided, FinalText, FinalWord, HeardBy, JobId, NewSession, Outcome, RecordedPack, Refusal,
-    Reviewed, RevisionNumber, Verdict,
+    Change, Decided, Dropped, FinalText, FinalWord, HeardBy, JobId, NewSession, Outcome,
+    RecordedPack, Refusal, Reviewed, RevisionNumber, Verdict,
 };
 
 use super::fake::{self, Fake, FakeSources, Gives, Trouble};
@@ -1773,7 +1773,7 @@ fn a_change_of_two_fixes_is_held_once() {
     let mut unwritten = fix.clone();
     unwritten.outcome = Outcome::Applied(None);
     let both = [unwritten.clone(), unwritten];
-    let held = Held::new(&both, &in_place(&[], &both));
+    let held = Held::new(&both, &settle::settle(&[], &both));
     assert_eq!(
         held.applied.of(fix.proposed.chunk),
         [chunk::Change {
@@ -2707,10 +2707,11 @@ fn a_card_a_fix_undone_on_review_would_make_read_twice_is_superseded() {
 }
 
 /// The changes in place (#360) are what the newest revision shows, a
-/// word typed on Review included, but a fix not yet written wins on its
-/// words, as the run's end writes it over them.
+/// word typed on Review included, and Review's word wins over a fix not
+/// yet written on the same words (#367): the gate of a later run reads
+/// the user's word, not the fix its end would drop.
 #[test]
-fn an_unwritten_fix_wins_over_the_text_shown_on_its_words() {
+fn a_word_typed_on_review_wins_over_an_unwritten_fix_on_its_words() {
     let fixture = Fixture::new("in-place", &[AMLODIPINE], &["amlodipine"]);
     run_saying_yes(&fixture, "amylo diping", "amlodipine");
     on_review(
@@ -2730,11 +2731,18 @@ fn an_unwritten_fix_wins_over_the_text_shown_on_its_words() {
         words: fix.proposed.words,
         text: text.to_owned(),
     };
-    assert_eq!(in_place(&lines, &proposals), [change("amlodipinum")]);
-    // The same fix as a run stopped before placing would leave it.
+    assert_eq!(
+        settle::settle(&lines, &proposals).in_place,
+        [change("amlodipinum")]
+    );
+    // The same fix as a run stopped before placing would leave it: the
+    // word typed on its words came after it, so the word stays in place.
     let mut unwritten = fix.clone();
     unwritten.outcome = Outcome::Applied(None);
-    assert_eq!(in_place(&lines, &[unwritten]), [change("amlodipine")]);
+    assert_eq!(
+        settle::settle(&lines, &[unwritten]).in_place,
+        [change("amlodipinum")]
+    );
 }
 
 /// Unwritten fixes count once per chunk and words (#360): fixes on the
@@ -2757,7 +2765,7 @@ fn unwritten_fixes_are_one_change_per_chunk_and_words() {
         changes.iter().map(|c| (c.chunk, c.words)).collect()
     };
     assert_eq!(
-        keys(in_place(&[], &proposals)),
+        keys(settle::settle(&[], &proposals).in_place),
         [
             (first.proposed.chunk, first.proposed.words),
             (second.proposed.chunk, second.proposed.words)
@@ -2768,10 +2776,188 @@ fn unwritten_fixes_are_one_change_per_chunk_and_words() {
     beside.proposed.chunk = first.proposed.chunk;
     beside.proposed.words = WordSpan::new(3, 3).unwrap();
     assert_eq!(
-        keys(in_place(&[], &[first.clone(), beside.clone()])),
+        keys(settle::settle(&[], &[first.clone(), beside.clone()]).in_place),
         [
             (first.proposed.chunk, first.proposed.words),
             (first.proposed.chunk, beside.proposed.words)
         ]
+    );
+}
+
+/// Runs clean-up on `fixture` with `fake` as the decider until the decider
+/// has answered one question, then stops it, as a recording starting
+/// would: the run ends waiting, before its end placed anything, so the
+/// fixes it applied are stored but not yet written.
+fn run_stopped_before_placing(fixture: &Fixture, fake: Fake) {
+    let fake = fake.flagging_after(1);
+    let log = Arc::clone(&fake.log);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    let stop = || log.flag.load(Ordering::SeqCst);
+    assert_eq!(
+        run_with(&mut clean_up, fixture, &stop),
+        JobEnd::Waiting(None)
+    );
+}
+
+/// Runs clean-up on `fixture` once more with nothing new to ask: its end
+/// places what earlier runs left, a stopped run's fixes among them.
+fn run_to_its_end(fixture: &Fixture) {
+    let mut clean_up = fixture.clean_up(Gives::Fake(Fake::saying_yes([])));
+    assert_eq!(run(&mut clean_up, fixture), JobEnd::Done);
+}
+
+/// A session whose first run the decider turned "amlodipine" down in,
+/// and whose second run, stopped before placing, applied the learned
+/// "amlodipinum" on the same words: a fix not yet written there.
+fn unwritten_fix_on_rejected_words(name: &str) -> Fixture {
+    let fixture = Fixture::new(name, &["take amylo diping daily"], &["amlodipine"]);
+    run_to_its_end(&fixture);
+    assert_eq!(
+        outcome_of(&fixture, "amylo diping", "amlodipine"),
+        Outcome::Rejected
+    );
+    learn(&fixture, "amylo diping", "amlodipinum");
+    run_stopped_before_placing(
+        &fixture,
+        Fake::saying_yes([("amylo diping", "amlodipinum")]),
+    );
+    assert_eq!(
+        outcome_of(&fixture, "amylo diping", "amlodipinum"),
+        Outcome::Applied(None)
+    );
+    fixture
+}
+
+/// Acceptance (#367): a term the user accepted on Review over the words
+/// of a fix not yet written wins. The next run's end doesn't write the
+/// fix over it, and logs the fix as overruled.
+#[test]
+fn a_review_accept_on_an_unwritten_fixs_words_is_kept() {
+    let fixture = unwritten_fix_on_rejected_words("unwritten-accept-on");
+    // Accepted from Terms: the word the decider turned down.
+    on_review(&fixture, "amylo diping", "amlodipine", OnReview::Accept);
+    run_to_its_end(&fixture);
+    assert_eq!(fixture.shown(), ["take amlodipine daily"]);
+    assert_eq!(
+        outcome_of(&fixture, "amylo diping", "amlodipinum"),
+        Outcome::Dropped(Dropped::Overruled)
+    );
+}
+
+/// Acceptance (#367): an undo on Review writes the words as heard over a
+/// fix not yet written's words, and it wins too: the heard words stay.
+#[test]
+fn a_review_undo_on_an_unwritten_fixs_words_is_kept() {
+    let fixture = unwritten_fix_on_rejected_words("unwritten-undo-on");
+    on_review(&fixture, "amylo diping", "amlodipine", OnReview::Accept);
+    on_review(&fixture, "amylo diping", "amlodipine", OnReview::Undo);
+    assert_eq!(fixture.shown(), ["take amylo diping daily"]);
+    run_to_its_end(&fixture);
+    assert_eq!(fixture.shown(), ["take amylo diping daily"]);
+    assert_eq!(
+        outcome_of(&fixture, "amylo diping", "amlodipinum"),
+        Outcome::Dropped(Dropped::Overruled)
+    );
+}
+
+/// Acceptance (#367): a term accepted on Review just before a fix not yet
+/// written, which would make it read "statins" twice, wins as well: the
+/// next run's end puts the fix to rule 5 with the text Review left, and
+/// drops it rather than write "statins statins daily".
+#[test]
+fn an_unwritten_fix_that_now_reads_twice_beside_a_review_accept_is_dropped() {
+    let fixture = Fixture::new(
+        "unwritten-accept-beside",
+        &["start tapir stat ins dealy today"],
+        &["amlodipine"],
+    );
+    learn(&fixture, "tapir", "statins");
+    run_to_its_end(&fixture);
+    learn(&fixture, STATIN.0, STATIN_TEXT);
+    run_stopped_before_placing(&fixture, Fake::saying_yes([(STATIN.0, STATIN_TEXT)]));
+    assert_eq!(
+        outcome_of(&fixture, STATIN.0, STATIN_TEXT),
+        Outcome::Applied(None)
+    );
+    on_review(&fixture, "tapir", "statins", OnReview::Accept);
+    run_to_its_end(&fixture);
+    assert_eq!(fixture.shown(), ["start statins stat ins dealy today"]);
+    assert_eq!(
+        outcome_of(&fixture, STATIN.0, STATIN_TEXT),
+        Outcome::Dropped(Dropped::ReadsTwice)
+    );
+}
+
+/// With no Review write between them, a stopped run's fix and the next
+/// run's end agree: nothing is dropped, and the fix is written.
+#[test]
+fn an_unwritten_fix_nobody_touched_is_written() {
+    let fixture = unwritten_fix_on_rejected_words("unwritten-untouched");
+    run_to_its_end(&fixture);
+    assert_eq!(fixture.shown(), ["take amlodipinum daily"]);
+    assert!(matches!(
+        outcome_of(&fixture, "amylo diping", "amlodipinum"),
+        Outcome::Applied(Some(_))
+    ));
+}
+
+/// A card answered "keep as heard" writes no change, but it is the user's
+/// word on those words: a fix not yet written on them is overruled, and
+/// the text keeps the words heard.
+#[test]
+fn a_reviewed_proposal_on_an_unwritten_fixs_words_overrules_it() {
+    let fixture = unwritten_fix_on_rejected_words("unwritten-kept");
+    let lines = fixture
+        .db
+        .with(|db| db.revision(SESSION, RevisionNumber::FINAL))
+        .unwrap();
+    let mut proposals = fixture.proposals();
+    let fix = proposals[1].id;
+    // As a card answered "keep as heard" stores it: a review, no change.
+    proposals[0].review = Some(Reviewed::Rejected);
+    let settled = settle::settle(&lines, &proposals);
+    assert_eq!(settled.dropped, [(fix, Dropped::Overruled)]);
+    assert_eq!(settled.in_place, []);
+    // Without the review, nothing touched it: it stays in place.
+    proposals[0].review = None;
+    let settled = settle::settle(&lines, &proposals);
+    assert_eq!(settled.dropped, []);
+    assert_eq!(settled.in_place.len(), 1, "{settled:?}");
+}
+
+/// Rule 5 reads across a chunk's edge, so a Review write in the next chunk
+/// moves the text a fix not yet written reads: "type 2 diabetes" accepted
+/// at the start of the next chunk makes the fix "type" at the end of this
+/// one read twice, and the run's end drops it.
+#[test]
+fn a_review_accept_in_the_next_chunk_drops_a_fix_that_now_reads_twice() {
+    let fixture = Fixture::new(
+        "unwritten-next-chunk",
+        &["she has tyype", "two diabetes daily"],
+        &["amlodipine"],
+    );
+    learn(&fixture, "two diabetes", "type 2 diabetes");
+    run_to_its_end(&fixture);
+    assert_eq!(
+        outcome_of(&fixture, "two diabetes", "type 2 diabetes"),
+        Outcome::Rejected
+    );
+    learn(&fixture, "tyype", "type");
+    run_stopped_before_placing(&fixture, Fake::saying_yes([("tyype", "type")]));
+    assert_eq!(
+        outcome_of(&fixture, "tyype", "type"),
+        Outcome::Applied(None)
+    );
+    on_review(
+        &fixture,
+        "two diabetes",
+        "type 2 diabetes",
+        OnReview::Accept,
+    );
+    run_to_its_end(&fixture);
+    assert_eq!(fixture.shown(), ["she has tyype", "type 2 diabetes daily"]);
+    assert_eq!(
+        outcome_of(&fixture, "tyype", "type"),
+        Outcome::Dropped(Dropped::ReadsTwice)
     );
 }

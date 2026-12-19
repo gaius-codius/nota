@@ -9,6 +9,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 
 use super::frame::fit;
+use super::transcript::into_view;
 use super::{CorrectionId, ReviewAction, TermOutcome, TermRow, clock, drawn};
 use crate::Theme;
 use crate::render::{spans_width, truncate};
@@ -237,12 +238,7 @@ impl Listing {
             let why = self
                 .selected_row(rows)
                 .map_or(0, |row| why_lines(row, width, theme).len());
-            let end = start + 1 + why;
-            if start < self.scroll || end - start > page {
-                self.scroll = start;
-            } else if end > self.scroll + page {
-                self.scroll = end - page;
-            }
+            self.scroll = into_view(self.scroll, start..start + 1 + why, page);
         }
         self.scroll = self.scroll.min(lines.len().saturating_sub(page));
         for (y, row) in (panel.y..panel.bottom()).zip(lines.iter().skip(self.scroll)) {
@@ -429,5 +425,97 @@ mod tests {
                 None
             ]
         );
+    }
+
+    /// Twelve fixed rows, each with a reason.
+    fn fixed_rows() -> Vec<TermRow> {
+        (0..12)
+            .map(|n| TermRow {
+                id: CorrectionId::new(n),
+                at: None,
+                heard: format!("heard {n:02}"),
+                term: format!("term {n:02}"),
+                outcome: TermOutcome::Fixed,
+                why: "the decider said yes".into(),
+                line: None,
+            })
+            .collect()
+    }
+
+    /// Draws `listing`'s `rows` in a panel 60 columns wide and `height`
+    /// high, and gives its rows as text.
+    fn shown(listing: &mut Listing, rows: &[TermRow], height: u16) -> Vec<String> {
+        let panel = Rect::new(0, 0, 60, height);
+        let mut buf = Buffer::empty(panel);
+        listing.draw(rows, false, panel, &Theme::default(), &mut buf);
+        (0..height)
+            .map(|y| (0..60).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    /// Going down, the view moves as little as it can and keeps the
+    /// selected row's `why:` line in it; going back up, the selected row
+    /// becomes the top one.
+    #[test]
+    fn the_selection_and_its_reason_stay_in_view() {
+        let rows = fixed_rows();
+        let mut listing = Listing::default();
+        listing.sync(&rows);
+        shown(&mut listing, &rows, 6);
+        for code in [
+            KeyCode::Down,
+            KeyCode::Char('j'),
+            KeyCode::Down,
+            KeyCode::Char('j'),
+            KeyCode::Down,
+        ] {
+            listing.key(&rows, code);
+            shown(&mut listing, &rows, 6);
+        }
+        let down = shown(&mut listing, &rows, 6);
+        for code in [
+            KeyCode::Up,
+            KeyCode::Char('k'),
+            KeyCode::Up,
+            KeyCode::Char('k'),
+            KeyCode::Up,
+        ] {
+            listing.key(&rows, code);
+            shown(&mut listing, &rows, 6);
+        }
+        let up = shown(&mut listing, &rows, 6);
+        assert!(down[0].contains("heard 01"), "{down:#?}");
+        assert!(
+            down[4].starts_with("▸") && down[4].contains("heard 05"),
+            "{down:#?}"
+        );
+        assert!(
+            down[5].trim_start().starts_with("why: the decider"),
+            "{down:#?}"
+        );
+        assert!(
+            up[0].starts_with("▸") && up[0].contains("heard 00"),
+            "{up:#?}"
+        );
+        assert!(
+            up[1].trim_start().starts_with("why: the decider"),
+            "{up:#?}"
+        );
+    }
+
+    /// A page too short for a row and its reason shows the row.
+    #[test]
+    fn a_page_too_short_for_the_reason_shows_the_row() {
+        let rows = fixed_rows();
+        let mut listing = Listing::default();
+        listing.sync(&rows);
+        for n in 0..4 {
+            let page = shown(&mut listing, &rows, 1);
+            assert!(
+                page[0].starts_with("▸") && page[0].contains(&format!("heard {n:02}")),
+                "{page:?}"
+            );
+            listing.key(&rows, KeyCode::Down);
+        }
     }
 }
