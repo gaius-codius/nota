@@ -1241,3 +1241,56 @@ fn enter_on_processing_opens_review() {
         (Next::Home, None)
     );
 }
+
+/// Marks the process running the child test below. Only on Linux: there
+/// the settings are found through `XDG_CONFIG_HOME`, which the parent sets;
+/// macOS looks elsewhere, and off unix there is no endpoint.
+#[cfg(target_os = "linux")]
+const ENDPOINT_CHILD: &str = "NOTA_TEST_ENDPOINT_NOW";
+
+/// The child of the test below, in a process whose settings name an
+/// endpoint on this machine: Home shows that endpoint. Run on its own,
+/// it does nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn endpoint_now_child() {
+    if std::env::var_os(ENDPOINT_CHILD).is_none() {
+        return;
+    }
+    assert_eq!(
+        endpoint_now(),
+        Some(engines::Shown {
+            address: "http://localhost:8080/v1".to_owned(),
+            place: Place::Local,
+        })
+    );
+}
+
+/// The endpoint Home shows is the one the user's settings file names. The
+/// settings are found through the process's environment, which a test
+/// can only set for a process of its own, so this runs the check above in
+/// one.
+#[cfg(target_os = "linux")]
+#[test]
+#[expect(clippy::disallowed_methods, reason = "test scaffolding")]
+fn home_shows_the_endpoint_the_settings_name() {
+    let tmp = TestDir::new("endpoint-now");
+    let config = tmp.0.join("config");
+    std::fs::create_dir_all(config.join("nota")).unwrap();
+    std::fs::write(
+        config.join("nota").join("settings.toml"),
+        "[endpoint]\nurl = 'http://localhost:8080/v1'\n",
+    )
+    .unwrap();
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "app::tests::endpoint_now_child", "--nocapture"])
+        .env(ENDPOINT_CHILD, "1")
+        .env("HOME", &tmp.0)
+        .env("XDG_CONFIG_HOME", &config)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&child.stdout);
+    assert!(child.status.success(), "{}\n{said}", child.status);
+    // Not vacuous: the child ran the check, and only it.
+    assert!(said.contains("1 passed"), "{said}");
+}

@@ -496,3 +496,37 @@ fn a_missing_executable_and_a_broken_model_are_stored_apart() {
         ]
     );
 }
+
+/// A clean-up job asks the decider its session chose (the local one for a
+/// session that kept no choice), so the runner spaces its retries by it;
+/// the passes ask none.
+#[test]
+fn a_clean_up_job_asks_its_sessions_decider_and_the_passes_none() {
+    let dir = TestDir::new("decider");
+    let library = Library::open(&dir.0).unwrap();
+    let pass = db(&dir)
+        .with(|db| {
+            db.finish_recording(SESSION, None)?;
+            db.jobs()
+        })
+        .unwrap()
+        .remove(0);
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock::start().unwrap());
+    let jobs = Jobs::new(
+        library,
+        None,
+        clock,
+        crate::cleanup::fake::idle(),
+        Box::new(|| Ok(Boost::DEFAULT)),
+    );
+    assert_eq!(jobs.decider(&pass), None);
+    // The same session's clean-up: the fake keeps no choice for it.
+    let clean_up = Job {
+        kind: JobKind::CleanUp,
+        ..pass
+    };
+    assert_eq!(
+        jobs.decider(&clean_up),
+        Some(Asks::new(crate::choice::Decider::Local, None))
+    );
+}

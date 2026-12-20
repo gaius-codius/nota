@@ -677,3 +677,220 @@ fn r_goes_without_a_pack_that_is_gone_and_keeps_the_rest() {
         )
     );
 }
+
+/// A subject's title starts with its pack's name in capitals.
+#[test]
+fn a_name_is_capitalised_by_its_first_letter() {
+    assert_eq!(capitalised("pharmacy"), "Pharmacy");
+    assert_eq!(capitalised("ägypten 2"), "Ägypten 2");
+    assert_eq!(capitalised(""), "");
+}
+
+/// Subject offers each installed pack by its name and version, titled
+/// with the pack's name and the day, or the name alone without a day.
+#[test]
+fn subject_offers_each_installed_pack_titled_with_the_day() {
+    let tmp = TestDir::new("subjects");
+    let args = RecordArgs {
+        data: tmp.0.clone(),
+        start: nota_core::recorder::Command::Stop,
+        models: None,
+        tone: false,
+        latency_log: None,
+        fake_engine: false,
+        choice: None,
+    };
+    let library = Library::open(&tmp.0).unwrap();
+    let clock = clock();
+    let quit = QuitSignals::listen().unwrap();
+    let packs = [pack("pharmacy"), pack("law")];
+    let mut page = Page {
+        args: &args,
+        library: &library,
+        theme: Theme::default(),
+        clock: &clock,
+        quit: &quit,
+        engines: "parakeet",
+        transcriber: None,
+        title: "9 Oct, 14:05".to_owned(),
+        day: Some("9 Oct".to_owned()),
+        packs: &packs,
+    };
+    let subject = |name: &str, title: &str| nota_tui::Subject {
+        name: name.to_owned(),
+        label: format!("{name} 1"),
+        title: title.to_owned(),
+    };
+    assert_eq!(
+        subjects(&page),
+        [
+            subject("pharmacy", "Pharmacy · 9 Oct"),
+            subject("law", "Law · 9 Oct")
+        ]
+    );
+    // The calendar can't be read: the pack's name alone.
+    page.day = None;
+    assert_eq!(
+        subjects(&page),
+        [subject("pharmacy", "Pharmacy"), subject("law", "Law")]
+    );
+}
+
+/// The decider `d` makes the default on the engines screen is kept in the
+/// data directory, for each new Setup to start with.
+#[test]
+fn the_decider_d_makes_the_default_is_kept() {
+    let tmp = TestDir::new("keep-default");
+    let engine = |name: &str| nota_tui::EngineOption {
+        name: name.to_owned(),
+        runs_on: "here".to_owned(),
+        status: nota_tui::EngineStatus::Ready,
+        sends_to: None,
+    };
+    let mut setup = screen().with_engines(nota_tui::Engines {
+        transcriber: engine("parakeet"),
+        deciders: vec![engine("qwen"), engine("claude")],
+        chosen: 0,
+        default: 0,
+    });
+    // `d` on the second decider, which is Claude in the app's order.
+    for code in [KeyCode::Char('m'), KeyCode::Down, KeyCode::Char('d')] {
+        setup.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+    let mut note = None;
+    keep_default(&mut setup, &tmp.0, &mut note);
+    assert_eq!(note, None);
+    assert_eq!(
+        remembered::read_default(&StdFs, &tmp.0).unwrap(),
+        Some(Decider::Claude)
+    );
+}
+
+/// The decider `R` would ask is the one chosen in this run, else the one
+/// Setup kept, not the local default.
+#[test]
+fn r_asks_the_last_chosen_decider() {
+    let tmp = TestDir::new("last-decider");
+    let chosen = Remembered {
+        decider: Decider::Claude,
+        ..Remembered::both()
+    };
+    assert_eq!(last_decider(&tmp.0, Some(&chosen)), Decider::Claude);
+    let kept = Remembered {
+        decider: Decider::Codex,
+        ..Remembered::both()
+    };
+    remembered::write(&StdFs, &tmp.0, &kept).unwrap();
+    assert_eq!(last_decider(&tmp.0, None), Decider::Codex);
+}
+
+/// What Setup chose last is the file it kept, when there is one.
+#[test]
+fn setup_last_chose_what_it_kept() {
+    let tmp = TestDir::new("last-choice-kept");
+    let library = Library::open(&tmp.0).unwrap();
+    let kept = Remembered {
+        listen: nota_tui::Listen::Microphone,
+        decider: Decider::Codex,
+        ..Remembered::both()
+    };
+    remembered::write(&StdFs, &tmp.0, &kept).unwrap();
+    assert_eq!(last_choice(&library, &tmp.0), Some(kept));
+}
+
+/// A library whose one recording had its microphone on `mic` and its
+/// system audio on `system`, as the tracks name their sources.
+fn library_recorded_on(dir: &Path, mic: &str, system: &str) -> Library {
+    let library = Library::open(dir).unwrap();
+    let id = library.create().unwrap().id;
+    library
+        .db()
+        .with(|db| {
+            db.create_session(&nota_store::NewSession {
+                id,
+                title: Some("Joinery".into()),
+                language: None,
+                started_at: None,
+                tracks: vec![
+                    nota_store::Track {
+                        track: MIC,
+                        kind: nota_store::TrackKind::Microphone,
+                        source: Some(mic.into()),
+                    },
+                    nota_store::Track {
+                        track: SYSTEM,
+                        kind: nota_store::TrackKind::System,
+                        source: Some(system.into()),
+                    },
+                ],
+            })
+        })
+        .unwrap();
+    library
+}
+
+/// With no file kept, what Setup chose last is the last recording's
+/// devices, each source on the device it recorded from.
+#[test]
+fn without_a_kept_file_setup_last_chose_the_last_recordings_devices() {
+    let tmp = TestDir::new("last-choice-tracks");
+    let library = library_recorded_on(&tmp.0, "usb.seiren", "bluez.headphones");
+    assert_eq!(
+        last_choice(&library, &tmp.0),
+        Some(Remembered {
+            system: Input::Device("bluez.headphones".to_owned()),
+            microphone: Input::Device("usb.seiren".to_owned()),
+            ..Remembered::both()
+        })
+    );
+}
+
+/// Meters on a preview that opens no stream, timed by `fake`.
+fn meters_on(data: &Path, fake: &Arc<FakeClock>) -> Meters {
+    let (opened, _sources) = channel();
+    let clock: Arc<dyn Clock> = Arc::<FakeClock>::clone(fake);
+    let (preview, heard) = Preview::start(Opened(opened), RATE, Arc::clone(&clock)).unwrap();
+    Meters::new(preview, heard, data.to_path_buf(), clock)
+}
+
+/// The space is measured when the screen is first drawn, then not again
+/// until [`CHECK_INTERVAL`] has passed with the same tracks.
+#[test]
+fn the_space_is_measured_first_and_then_every_check_interval() {
+    let tmp = TestDir::new("measure-interval");
+    let fake = Arc::new(FakeClock::new(SessionTime::ZERO));
+    let mut meters = meters_on(&tmp.0, &fake);
+    let mut setup = screen();
+    meters.measure(&mut setup);
+    assert_eq!(meters.measured, Some((SessionTime::ZERO, 1)));
+    // Just short of the interval, the same tracks: not measured again.
+    fake.advance(
+        CHECK_INTERVAL
+            .checked_sub(Duration::from_millis(1))
+            .unwrap(),
+    );
+    meters.measure(&mut setup);
+    assert_eq!(meters.measured, Some((SessionTime::ZERO, 1)));
+    fake.advance(Duration::from_millis(1));
+    meters.measure(&mut setup);
+    assert_eq!(meters.measured, Some((fake.now(), 1)));
+}
+
+/// The space is measured again at once when the number of tracks
+/// changes, as more tracks leave room for a shorter recording.
+#[test]
+fn the_space_is_measured_again_when_the_tracks_change() {
+    let tmp = TestDir::new("measure-tracks");
+    let fake = Arc::new(FakeClock::new(SessionTime::ZERO));
+    let mut meters = meters_on(&tmp.0, &fake);
+    let mut setup = screen();
+    meters.measure(&mut setup);
+    fake.advance(Duration::from_millis(1));
+    // From the system audio alone, Down twice listens to both: two
+    // tracks, well inside the interval.
+    for _ in 0..2 {
+        setup.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+    }
+    meters.measure(&mut setup);
+    assert_eq!(meters.measured, Some((fake.now(), 2)));
+}

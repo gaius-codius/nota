@@ -2017,6 +2017,23 @@ mod tests {
         assert_eq!(track_kind(MIC), TrackKind::Microphone);
         assert_eq!(track_kind(SYSTEM), TrackKind::System);
     }
+
+    /// A refused lock's error leads on to the error the lock gave, so the
+    /// whole chain reaches whoever reports it.
+    #[test]
+    fn a_refused_lock_s_source_is_the_lock_s_own_error() {
+        let refused = LockRefused {
+            dir: PathBuf::from("/data/lock"),
+            source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "not yours"),
+        };
+        let source = std::error::Error::source(&refused)
+            .and_then(|source| source.downcast_ref::<std::io::Error>())
+            .unwrap_or_else(|| panic!("no io::Error under {refused}"));
+        assert_eq!(
+            (source.kind(), source.to_string()),
+            (std::io::ErrorKind::PermissionDenied, "not yours".to_owned())
+        );
+    }
 }
 
 #[cfg(test)]

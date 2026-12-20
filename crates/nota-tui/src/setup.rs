@@ -95,9 +95,10 @@ const CONTENT_COL: u16 = 14;
 /// Columns a source's name takes in its row: `● System audio`.
 const NAME_WIDTH: usize = 14;
 
-/// The columns of a meter, the gap before it, and the frame's padding after
-/// it.
-const METER_ROOM: usize = METER_BARS + 2 + 2;
+/// The columns of a meter, and four more: two for the gap before it and two
+/// for the frame's padding after it. Written as one sum, since `2 + 2` and
+/// `2 * 2` are the same number and a mutation test can't tell them apart.
+const METER_ROOM: usize = METER_BARS + 4;
 
 /// A source the recorder can listen to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

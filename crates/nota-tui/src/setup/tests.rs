@@ -771,3 +771,409 @@ fn several_subjects_can_be_chosen_from_the_start() {
     let setup = screen().with_subjects(subjects, &[1, 1, 7]);
     assert_eq!(setup.chosen().subjects, [1]);
 }
+
+/// Every row of the screen drawn on a frame `width` by `height`, with
+/// trailing spaces left on.
+fn rows(setup: &mut Setup, width: u16, height: u16) -> Vec<String> {
+    let mut terminal =
+        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| setup.draw(frame)).unwrap();
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect()
+        })
+        .collect()
+}
+
+/// The Title row's words.
+fn title_text(setup: &Setup, width: usize) -> String {
+    setup
+        .title_line(width)
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect()
+}
+
+/// A plain `c` is a letter, not Ctrl+C: on the title it's typed, and
+/// nota stays open.
+#[test]
+fn a_plain_c_is_typed_rather_than_closing_nota() {
+    let mut setup = screen();
+    press(&mut setup, KeyCode::Tab);
+    // Only Ctrl with `c` closes nota; the letter alone must reach the title.
+    assert_eq!(press(&mut setup, KeyCode::Char('c')), None);
+    assert_eq!(setup.chosen().title, "9 Oct, 14:05c");
+}
+
+/// A key held with Alt alone is another key: Alt+⏎ doesn't start.
+#[test]
+fn alt_with_enter_does_not_start() {
+    let mut setup = screen();
+    // Alt without Ctrl still marks the key as not Setup's.
+    let alt_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT);
+    assert_eq!(setup.handle_key(alt_enter), None);
+}
+
+/// `shift+tab` on the title wraps round to the sources, the last field.
+#[test]
+fn shift_tab_from_the_title_wraps_to_the_sources() {
+    let mut setup = m3_screen();
+    press(&mut setup, KeyCode::Tab);
+    assert_eq!(setup.field, Field::Title);
+    // The title is the first field, so going back wraps past the start.
+    press(&mut setup, KeyCode::BackTab);
+    assert_eq!(setup.field, Field::Listen);
+}
+
+/// With exactly two packs installed, `+` chooses the other one.
+#[test]
+fn plus_adds_the_other_of_two_packs() {
+    let mut setup = m3_screen();
+    press(&mut setup, KeyCode::BackTab);
+    // Two packs are the fewest `+` has work with.
+    press(&mut setup, KeyCode::Char('+'));
+    assert_eq!(setup.chosen().subjects, [0, 1]);
+}
+
+/// With one pack installed and none chosen, `+` still adds nothing: `←→`
+/// is how that one pack is picked.
+#[test]
+fn plus_from_none_does_nothing_with_one_pack() {
+    let mut setup = screen().with_subjects(
+        vec![Subject {
+            name: "pharmacy".to_owned(),
+            label: "pharmacy v1".to_owned(),
+            title: "Pharmacy · 9 Oct".to_owned(),
+        }],
+        &[],
+    );
+    press(&mut setup, KeyCode::BackTab);
+    assert_eq!(setup.field, Field::Subject);
+    // The pack could be chosen, so only the one-pack rule holds `+` back.
+    press(&mut setup, KeyCode::Char('+'));
+    assert_eq!(setup.chosen().subjects, Vec::<usize>::new());
+}
+
+/// A bidirectional formatting character typed on the title is dropped.
+#[test]
+fn a_formatting_character_typed_on_the_title_is_dropped() {
+    let mut setup = screen();
+    press(&mut setup, KeyCode::Tab);
+    // A right-to-left override would reorder the rest of the row.
+    press(&mut setup, KeyCode::Char('\u{202e}'));
+    assert_eq!(setup.title, "9 Oct, 14:05");
+}
+
+/// `↑` on the sources goes back up: from the microphone to the system
+/// audio.
+#[test]
+fn up_goes_back_to_the_source_above() {
+    let mut setup = screen();
+    press(&mut setup, KeyCode::Down);
+    assert_eq!(setup.chosen().listen, Listen::Microphone);
+    // From the second row there's a row above to go to.
+    press(&mut setup, KeyCode::Up);
+    assert_eq!(setup.chosen().listen, Listen::System);
+}
+
+/// `←` from a device past the first goes to the one before it, without
+/// wrapping.
+#[test]
+fn left_from_the_second_device_goes_to_the_first() {
+    let mut setup = screen();
+    press(&mut setup, KeyCode::Right);
+    press(&mut setup, KeyCode::Right);
+    assert_eq!(
+        setup.chosen().system,
+        Input::Device("bluez.headphones".into())
+    );
+    // Headphones are third of three choices, so `←` lands on speakers.
+    press(&mut setup, KeyCode::Left);
+    assert_eq!(setup.chosen().system, Input::Device("alsa.speakers".into()));
+}
+
+/// A source following a default the audio server doesn't have is named
+/// `no output`, without `· default` after it.
+#[test]
+fn a_missing_default_is_not_called_default() {
+    let mut setup = screen();
+    // No default output: there's no device for "default" to describe.
+    setup.set_devices(Devices::default());
+    assert_eq!(setup.device_label(Source::System), "no output");
+}
+
+/// A frame too narrow, however tall, shows the "make the window larger"
+/// message instead of the screen.
+#[test]
+fn a_frame_too_narrow_asks_for_more_room() {
+    let mut setup = screen();
+    // Tall enough, one column short: the width alone must decide.
+    let shown: Vec<String> = rows(&mut setup, MIN_WIDTH - 1, 24)
+        .iter()
+        .map(|row| row.trim().to_owned())
+        .filter(|row| !row.is_empty())
+        .collect();
+    assert_eq!(shown, ["make the window larger", "nota needs 60×20"]);
+}
+
+/// While the title has the cursor, the row ends with it.
+#[test]
+fn the_title_row_shows_the_cursor_while_typing() {
+    let mut setup = screen();
+    // On the title it takes typing, so the cursor marks where.
+    press(&mut setup, KeyCode::Tab);
+    assert_eq!(title_text(&setup, 60), " ▸ Title      9 Oct, 14:05▏");
+}
+
+/// Off the title, a long title shows its start, cut short with `…` to
+/// the row's room.
+#[test]
+fn a_long_title_off_the_title_shows_its_start() {
+    let setup = Setup::new(
+        "Joinery · mortise and tenon by hand",
+        "parakeet",
+        Theme::default(),
+    );
+    // Forty columns leave 24 for the title, less than it needs.
+    assert_eq!(
+        title_text(&setup, 40),
+        "   Title      Joinery · mortise and t…"
+    );
+}
+
+/// The space line is gold with exactly an hour left.
+#[test]
+fn the_space_line_is_gold_at_an_hour() {
+    let mut setup = screen();
+    // The accent is for under an hour, so an hour itself isn't urgent.
+    setup.set_space(Some(Duration::from_hours(1)));
+    assert_eq!(
+        setup.space_line(),
+        Some(Setup::indented(
+            "⚠ space for about 1h 00m of recording".to_owned(),
+            Theme::default().gold
+        ))
+    );
+}
+
+/// The space line is in the accent colour under an hour.
+#[test]
+fn the_space_line_is_the_accent_under_an_hour() {
+    let mut setup = screen();
+    // A minute under the hour is the most an urgent line can show.
+    setup.set_space(Some(Duration::from_mins(59)));
+    assert_eq!(
+        setup.space_line(),
+        Some(Setup::indented(
+            "⚠ space for about 59m of recording".to_owned(),
+            Theme::default().accent
+        ))
+    );
+}
+
+/// `first_shown` takes in the option before the one `←→` is on when the
+/// two and their gap fill the room exactly.
+#[test]
+fn an_option_that_fits_exactly_is_shown() {
+    let options = [Span::raw("abcd"), Span::raw("efghi")];
+    // Five, the gap of three and four make twelve: a full row, not over.
+    assert_eq!(first_shown(&options, 1, 12), 0);
+}
+
+/// `first_shown` leaves out the option before when it and the gap would
+/// pass the room by one column.
+#[test]
+fn an_option_one_column_too_wide_is_left_out() {
+    let options = [Span::raw("abcd"), Span::raw("efghi")];
+    // Twelve columns are needed and eleven given.
+    assert_eq!(first_shown(&options, 1, 11), 1);
+}
+
+/// On a row too narrow for every pack, the options are cut at the row's
+/// room, after the field's name.
+#[test]
+fn a_narrow_subject_row_is_cut_at_its_room() {
+    let setup = three_packs();
+    // Sixty columns leave 44 for the options, which need 50.
+    assert_eq!(
+        subject_text(&setup, 60),
+        " ▸ Subject    ● pharmacy v1   ○ chemistry v2   ○ law v1  …"
+    );
+}
+
+/// With no pack chosen, only none has `●`, though `←→` is on it.
+#[test]
+fn with_none_chosen_only_none_is_marked() {
+    let mut setup = three_packs();
+    // From pharmacy, `←` wraps back to none and picks it.
+    press(&mut setup, KeyCode::Left);
+    assert_eq!(
+        subject_text(&setup, 80),
+        " ▸ Subject    ○ pharmacy v1   ○ chemistry v2   ○ law v1   ● none"
+    );
+}
+
+/// Nine chosen packs scrolled off the left are counted with the room
+/// `+10 ‹ ` would take, so the count never pushes the row past its room
+/// when one more scrolls off.
+#[test]
+fn the_count_of_hidden_packs_leaves_room_for_another_digit() {
+    let subjects = (0..=10)
+        .map(|n| Subject {
+            name: format!("p{n}"),
+            label: format!("p{n}"),
+            title: format!("P{n}"),
+        })
+        .collect();
+    let chosen: Vec<usize> = (0..=8).chain([10]).collect();
+    let setup = screen().with_subjects(subjects, &chosen);
+    // Seventeen columns of room: `○ p9` fits beside `+9 ‹ ` but not beside
+    // the six columns `+10 ‹ ` would take.
+    assert_eq!(subject_text(&setup, 33), "   Subject    +9 ‹ ● p10   ○ n…");
+}
+
+/// With the title, the subject, both sources' words at two rows each and
+/// the space line, a 20-row frame has no row to spare: the gap under the
+/// title goes, and the Subject row comes straight after it.
+#[test]
+fn a_full_frame_drops_the_gap_under_the_title() {
+    let device = |name: &str, description: &str| Device {
+        name: name.to_owned(),
+        description: description.to_owned(),
+    };
+    let mut setup = m3_screen().remembering(Listen::Both, Input::Default, Input::Default);
+    setup.set_devices(Devices {
+        outputs: vec![device(
+            "alsa.usb",
+            "USB Audio Interface with Surround Sound Speakers and Digital Output",
+        )],
+        inputs: vec![device(
+            "alsa.array",
+            "USB Conference Microphone Array with Echo Cancellation and Noise Gate",
+        )],
+        default_output: Some("alsa.usb".to_owned()),
+        default_input: Some("alsa.array".to_owned()),
+    });
+    setup.set_space(Some(Duration::from_hours(2)));
+    // Seventeen lines in seventeen rows: one more would cut the space line.
+    let shown = rows(&mut setup, 60, 20);
+    assert_eq!(
+        shown[3],
+        "│   Subject    ● pharmacy v1   ○ chemistry v2   ○ none     │"
+    );
+    assert_eq!(
+        shown[18],
+        "│              ⚠ space for about 2h 00m of recording       │"
+    );
+}
+
+/// On a footer one column too narrow for `+ add` and `- drop`, both give
+/// way and `R skips this` fits.
+#[test]
+fn the_footer_drops_add_and_drop_one_column_short() {
+    let mut setup = three_packs();
+    press(&mut setup, KeyCode::Char('+'));
+    // The keys with both take 54 columns; a 62-column frame has room for 53.
+    assert_eq!(
+        footer_text(&mut setup, 62),
+        "╰─ ⏎ start  tab next  ←→ subject  esc back ─── R skips this ─╯"
+    );
+}
+
+/// On a footer with exactly the room for `+ add` and `- drop`, both
+/// stay.
+#[test]
+fn the_footer_keeps_add_and_drop_that_fit_exactly() {
+    let mut setup = three_packs();
+    press(&mut setup, KeyCode::Char('+'));
+    // A 63-column frame has room for 54, just what the keys take.
+    assert_eq!(
+        footer_text(&mut setup, 63),
+        "╰─ ⏎ start  tab next  ←→ subject  + add  - drop  esc back ─  ─╯"
+    );
+}
+
+/// `R skips this` is dropped when it would only just fill the footer's
+/// room.
+#[test]
+fn the_footer_hint_needs_a_column_to_spare() {
+    let mut setup = screen();
+    // The source keys take 49 columns and the hint 12: 61, the room on a
+    // 70-column frame.
+    assert_eq!(
+        footer_text(&mut setup, 70),
+        "╰─ ⏎ start  tab next  ↑↓ source  ←→ device  esc back ─────────────  ─╯"
+    );
+}
+
+/// The engines with two deciders and `chosen` past them, as settings that
+/// lost a decider might give.
+fn engines_past_the_list() -> Setup {
+    let mut setup = screen().with_engines(Engines {
+        transcriber: engine("parakeet", None),
+        deciders: vec![engine("qwen", None), engine("claude", Some("Claude"))],
+        chosen: 3,
+        default: 3,
+    });
+    press(&mut setup, KeyCode::Char('m'));
+    setup
+}
+
+/// On the engines screen, `↑` moves the cursor up a decider, so `space`
+/// then chooses that one.
+#[test]
+fn up_on_the_engines_screen_moves_to_the_decider_above() {
+    let mut setup = m3_screen();
+    press(&mut setup, KeyCode::Char('m'));
+    press(&mut setup, KeyCode::Down);
+    // Back up from Claude to the local decider before choosing.
+    press(&mut setup, KeyCode::Up);
+    press(&mut setup, KeyCode::Char(' '));
+    assert_eq!(setup.chosen().decider, Some(0));
+}
+
+/// `space` with the cursor on no decider chooses nothing.
+#[test]
+fn space_past_the_deciders_chooses_nothing() {
+    let mut setup = engines_past_the_list();
+    // From place 3, `↑` puts the cursor on place 2: still past the list.
+    press(&mut setup, KeyCode::Up);
+    press(&mut setup, KeyCode::Char(' '));
+    assert_eq!(setup.chosen().decider, Some(3));
+}
+
+/// `d` with the cursor on no decider makes nothing the default.
+#[test]
+fn d_past_the_deciders_makes_no_default() {
+    let mut setup = engines_past_the_list();
+    // From place 3, `↑` puts the cursor on place 2: still past the list.
+    press(&mut setup, KeyCode::Up);
+    press(&mut setup, KeyCode::Char('d'));
+    assert_eq!(setup.take_new_default(), None);
+}
+
+/// A decider's long problem is cut to the room after its name, with one
+/// column to spare before the frame.
+#[test]
+fn a_long_problem_is_cut_before_the_frame() {
+    let mut problem = engine("codex", None);
+    problem.status = EngineStatus::Problem(
+        "the command was found but refused every request it was given".to_owned(),
+    );
+    let mut setup = screen().with_engines(Engines {
+        transcriber: engine("parakeet", None),
+        deciders: vec![problem],
+        chosen: 0,
+        default: 0,
+    });
+    press(&mut setup, KeyCode::Char('m'));
+    // The decider's row is the sixth from the top, under Fix terms.
+    assert_eq!(
+        rows(&mut setup, 62, 20)[6],
+        "│ ▸ ● codex           ! the command was found but refused e… │"
+    );
+}
