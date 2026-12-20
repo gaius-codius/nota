@@ -453,8 +453,9 @@ fn a_default_file_at_the_limit_is_read_and_one_byte_more_is_not() {
     assert_eq!(read_default(&fs, dir()).unwrap(), None);
 }
 
-/// A partial file that's there but can't be removed fails the write with
-/// that error, rather than writing over a name it couldn't clear.
+/// A partial file name that can't be cleared (its removal fails with an
+/// error other than not-found) fails the write with that error, rather
+/// than writing over a name it couldn't clear.
 #[test]
 fn a_partial_file_that_cannot_be_removed_fails_the_write() {
     let fs = FakeFs::with_dirs([DIR]);
