@@ -465,3 +465,17 @@ fn a_notice_not_yet_drawn_outlasts_a_key() {
     press(&mut home, KeyCode::Down);
     assert_eq!(home.notice(), None);
 }
+
+/// New engine names replace the old on the bottom border, cleaned as
+/// [`Home::new`] cleans them.
+#[test]
+fn set_engines_names_the_new_engines() {
+    let mut home = home_of(vec![session(1, Status::Ready)], Theme::no_color());
+    // A control character the border mustn't draw.
+    home.set_engines("whisper\u{7}");
+    assert_eq!(home.engines, "whisper");
+    let buf = draw(&mut home, 20);
+    let border = row(&buf, 19);
+    assert!(border.contains("whisper"), "{border}");
+    assert!(!border.contains("parakeet"), "{border}");
+}

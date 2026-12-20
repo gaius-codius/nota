@@ -399,3 +399,96 @@ fn a_subject_keeps_one_version_of_each_pack() {
         Err("pack pharmacy twice".to_owned())
     );
 }
+
+/// The longest file read, written out: 16 KiB for the few lines, and one
+/// line for each of [`MAX_PACKS`] packs, at most 1683 bytes each. A
+/// literal, so a limit computed wrongly can't move the test with it.
+const LIMIT: usize = 16 * 1024 + 256 * 1683;
+
+/// `head`, then a line this version doesn't know, padded so the whole is
+/// `len` bytes.
+fn padded(head: &str, len: usize) -> Vec<u8> {
+    let mut text = format!("{head}later ");
+    text.push_str(&"a".repeat(len - text.len() - 1));
+    text.push('\n');
+    text.into_bytes()
+}
+
+/// A data directory holding `bytes` at `name`.
+fn holding(name: &str, bytes: &[u8]) -> FakeFs {
+    let fs = FakeFs::with_dirs([DIR]);
+    let mut file = fs.create(&dir().join(name)).unwrap();
+    file.write_all(bytes).unwrap();
+    drop(file);
+    fs
+}
+
+/// A last choice exactly as long as the limit is read; a byte more is
+/// taken as none.
+#[test]
+fn a_choice_file_at_the_limit_is_read_and_one_byte_more_is_not() {
+    let head = "nota setup 1\nlisten microphone\n";
+    // Exactly at the limit: any shorter limit refuses it.
+    let fs = holding(FILE, &padded(head, LIMIT));
+    assert_eq!(
+        read(&fs, dir()).unwrap(),
+        Some(Remembered {
+            listen: Listen::Microphone,
+            ..Remembered::both()
+        })
+    );
+    let fs = holding(FILE, &padded(head, LIMIT + 1));
+    assert_eq!(read(&fs, dir()).unwrap(), None);
+}
+
+/// A default decider's file exactly as long as the limit is read; a byte
+/// more is taken as none, so the local decider stands in.
+#[test]
+fn a_default_file_at_the_limit_is_read_and_one_byte_more_is_not() {
+    let head = "nota engines 1\ndecider codex\n";
+    // Exactly at the limit: a limit one byte short refuses it.
+    let fs = holding(DEFAULT_FILE, &padded(head, LIMIT));
+    assert_eq!(read_default(&fs, dir()).unwrap(), Some(Decider::Codex));
+    let fs = holding(DEFAULT_FILE, &padded(head, LIMIT + 1));
+    assert_eq!(read_default(&fs, dir()).unwrap(), None);
+}
+
+/// A partial file that's there but can't be removed fails the write with
+/// that error, rather than writing over a name it couldn't clear.
+#[test]
+fn a_partial_file_that_cannot_be_removed_fails_the_write() {
+    let fs = FakeFs::with_dirs([DIR]);
+    // Only the removal fails: were the error let through, the rest of the
+    // write would succeed.
+    fs.fail_on(
+        &dir().join(partial_name(FILE)),
+        Fault::Remove,
+        io::ErrorKind::PermissionDenied,
+    );
+    let err = write(&fs, dir(), &Remembered::both()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(read(&fs, dir()).unwrap(), None);
+}
+
+/// A write is made under a name of this process's own, which a write that
+/// failed at the rename leaves behind.
+#[test]
+fn a_write_is_made_under_this_process_s_own_partial_name() {
+    let fs = FakeFs::with_dirs([DIR]);
+    // The rename fails, so the partial file stays where a test can see
+    // its name.
+    fs.fail_on(&dir().join(FILE), Fault::Rename, io::ErrorKind::Other);
+    assert!(write(&fs, dir(), &Remembered::both()).is_err());
+    let partial = format!("setup.txt.{}.partial", std::process::id());
+    assert_eq!(fs.paths(), [dir().join(partial)]);
+}
+
+/// A device line naming no device, only the word and its space, is
+/// refused rather than read as a device with an empty name.
+#[test]
+fn a_device_with_an_empty_name_is_refused() {
+    assert_eq!(
+        decode(b"nota setup 1\nsystem device \n"),
+        Err("not an input: \"device \"".to_owned())
+    );
+}

@@ -473,3 +473,51 @@ proptest! {
         prop_assert!(glossary(&text, &about()).is_err(), "{:?}", text);
     }
 }
+
+/// A glossary's `--version` and `--language` replace the defaults.
+#[test]
+fn a_glossarys_version_and_language_are_taken_from_its_options() {
+    assert_eq!(
+        parse(&args(&[
+            "glossary",
+            "my/cardio.txt",
+            "--out",
+            "c.pack",
+            "--author",
+            "Sam",
+            "--version",
+            "2",
+            "--language",
+            "fr",
+        ]))
+        .unwrap(),
+        PackCommand::Glossary {
+            file: PathBuf::from("my/cardio.txt"),
+            out: PathBuf::from("c.pack"),
+            about: GlossaryAbout {
+                version: "2".to_owned(),
+                language: "fr".to_owned(),
+                ..about()
+            },
+        }
+    );
+}
+
+/// `nota pack notice` takes one pack and nothing after it.
+#[test]
+fn notice_with_more_than_one_argument_is_refused() {
+    assert_eq!(
+        parse(&args(&["notice", "p.pack", "extra"])).unwrap_err(),
+        "pack takes build, glossary or notice"
+    );
+}
+
+/// A file exactly at the limit, 8 MiB, is read.
+#[test]
+fn a_file_at_the_limit_is_read() {
+    let dir = TestDir::new("at-limit");
+    // A literal, so a limit computed wrongly can't move the test with it.
+    let limit = 8 * 1024 * 1024;
+    let path = dir.file("limit.txt", "a".repeat(limit));
+    assert_eq!(read_text(&path).map(|text| text.len()), Ok(limit));
+}

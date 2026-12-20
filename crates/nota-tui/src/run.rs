@@ -1365,4 +1365,31 @@ mod tests {
         assert!(screen_text.contains("stop recording?"), "{screen_text}");
         drop(event_tx);
     }
+
+    /// Review draws again after each [`MAX_BATCH`] events, so a flood of
+    /// events can't hold its page still.
+    #[test]
+    fn review_draws_again_after_a_full_batch() {
+        let mut terminal = Terminal::new(TestBackend::new(62, 20)).unwrap();
+        let header = crate::ReviewHeader {
+            title: "Loop".into(),
+            date: None,
+            duration: None,
+        };
+        let mut review = crate::Review::new(header, Theme::no_color());
+        let (event_tx, event_rx) = mpsc::channel();
+        // One more than a batch, all waiting at once: the last comes in a
+        // batch of its own, with a draw before it.
+        for _ in 0..=MAX_BATCH {
+            event_tx.send(Event::Resize).unwrap();
+        }
+        drop(event_tx);
+        let mut refreshes = 0;
+        let action = run_review(&mut terminal, &mut review, &event_rx, &mut |_| {
+            refreshes += 1;
+        });
+        assert_eq!(action.unwrap(), crate::ReviewAction::Quit);
+        // A draw for each batch, then one more before the end is seen.
+        assert_eq!(refreshes, 3);
+    }
 }

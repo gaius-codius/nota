@@ -249,3 +249,81 @@ fn the_largest_choice_reads_back() {
     write(&fs, dir(), &choice).unwrap();
     assert_eq!(read(&fs, dir()), Ok(Some(choice)));
 }
+
+/// The longest file read, written out: 64 KiB for the few lines, and one
+/// line for each of 256 packs, at most 1683 bytes each (`also pack`, the
+/// digest, and a name and version of 200 four-byte characters). A
+/// literal, so a limit computed wrongly can't move the test with it.
+const LIMIT: usize = 64 * 1024 + 256 * (16 + 64 + 2 * 4 * 200 + 3);
+
+/// A choice that says only its decider, padded with a line this version
+/// doesn't know so the whole is `len` bytes.
+fn padded_choice(len: usize) -> Vec<u8> {
+    let mut text = format!("{HEADER}\ndecider claude\nlater ");
+    text.push_str(&"a".repeat(len - text.len() - 1));
+    text.push('\n');
+    text.into_bytes()
+}
+
+/// A session's directory holding `bytes` as its choice.
+fn holding(bytes: &[u8]) -> FakeFs {
+    let fs = FakeFs::with_dirs([DIR]);
+    let mut file = fs.create(&dir().join(FILE)).unwrap();
+    file.write_all(bytes).unwrap();
+    drop(file);
+    fs
+}
+
+/// A choice exactly as long as the limit is read; a byte more is refused
+/// as too big.
+#[test]
+fn a_choice_at_the_limit_is_read_and_one_byte_more_is_not() {
+    // Exactly at the limit: any shorter limit refuses it.
+    let fs = holding(&padded_choice(LIMIT));
+    assert_eq!(
+        read(&fs, dir()),
+        Ok(Some(SessionChoice {
+            decider: Decider::Claude,
+            ..SessionChoice::default()
+        }))
+    );
+    let fs = holding(&padded_choice(LIMIT + 1));
+    assert_eq!(
+        read(&fs, dir()),
+        Err("/sessions/1/choice.txt is too big: over 496384 bytes".to_owned())
+    );
+}
+
+/// A partial file that's there but can't be removed fails the write with
+/// that error, rather than writing over a name it couldn't clear.
+#[test]
+fn a_partial_file_that_cannot_be_removed_fails_the_write() {
+    let fs = FakeFs::with_dirs([DIR]);
+    // Only the removal fails: were the error let through, the rest of the
+    // write would succeed.
+    fs.fail_on(
+        &dir().join(PARTIAL),
+        Fault::Remove,
+        io::ErrorKind::PermissionDenied,
+    );
+    let err = write(&fs, dir(), &SessionChoice::default()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(read(&fs, dir()), Ok(None));
+}
+
+/// Clearing a choice that can't be removed is an error, so the session
+/// isn't taken to have kept none while its file is still there.
+#[test]
+fn a_choice_that_cannot_be_removed_fails_the_clear() {
+    let fs = FakeFs::with_dirs([DIR]);
+    write(&fs, dir(), &SessionChoice::default()).unwrap();
+    // The file is there; only its removal fails.
+    fs.fail_on(
+        &dir().join(FILE),
+        Fault::Remove,
+        io::ErrorKind::PermissionDenied,
+    );
+    let err = clear(&fs, dir()).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(read(&fs, dir()), Ok(Some(SessionChoice::default())));
+}

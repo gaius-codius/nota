@@ -969,3 +969,6 @@ fn spread(left: Vec<Span<'static>>, right: Vec<Span<'static>>, width: usize) -> 
 fn drawn(text: &str) -> String {
     text.chars().filter(|&c| is_drawn(c)).collect()
 }
+
+#[cfg(test)]
+mod tests;
