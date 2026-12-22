@@ -13,13 +13,16 @@ use super::transcript::into_view;
 use super::{CorrectionId, ReviewAction, TermOutcome, TermRow, clock, drawn};
 use crate::Theme;
 use crate::render::{spans_width, truncate};
-use crate::text::wrap;
+use crate::text::{display_width, wrap};
 
 /// The columns `▸ ` takes before a row's time.
 const POINTER: usize = 2;
 
 /// Where the heard words start, and the `why:` line under them.
 const HEARD_COLUMN: usize = 11;
+
+/// What comes before the text a row writes, on the lines under it.
+const ARROW: &str = "→ ";
 
 /// The most rows the `why:` line wraps to.
 const MAX_WHY_ROWS: usize = 2;
@@ -233,12 +236,12 @@ impl Listing {
         let width = usize::from(panel.width);
         let lines = self.panel_rows(rows, running, width, theme);
         let page = usize::from(panel.height);
-        // The selected row and its `why:` lines are the selection's rows.
+        // The selected row and the lines under it are the selection's rows.
         if let Some(start) = lines.iter().position(|row| row.selected) {
-            let why = self
+            let under = self
                 .selected_row(rows)
-                .map_or(0, |row| why_lines(row, width, theme).len());
-            self.scroll = into_view(self.scroll, start..start + 1 + why, page);
+                .map_or(0, |row| lines_under(row, width, theme).len());
+            self.scroll = into_view(self.scroll, start..start + 1 + under, page);
         }
         self.scroll = self.scroll.min(lines.len().saturating_sub(page));
         for (y, row) in (panel.y..panel.bottom()).zip(lines.iter().skip(self.scroll)) {
@@ -250,7 +253,7 @@ impl Listing {
     }
 
     /// Every row of the panel: the filter's label, then each group's
-    /// heading and rows, with the selected row's `why:` lines under it.
+    /// heading and rows, with the selected row's lines under it.
     fn panel_rows(
         &self,
         rows: &[TermRow],
@@ -275,8 +278,8 @@ impl Listing {
         out
     }
 
-    /// `group`'s heading and rows, with the selected row's `why:` lines
-    /// under it; nothing if it has no rows.
+    /// `group`'s heading and rows, with the selected row's lines under it
+    /// ([`lines_under`]); nothing if it has no rows.
     fn group_rows(
         &self,
         rows: &[TermRow],
@@ -302,7 +305,7 @@ impl Listing {
             });
             if is_selected {
                 out.extend(
-                    why_lines(row, width, theme)
+                    lines_under(row, width, theme)
                         .into_iter()
                         .map(PanelRow::plain),
                 );
@@ -313,7 +316,7 @@ impl Listing {
 }
 
 /// What `a` asks for on `row`: an open card is answered with its own
-/// term, and a correction not in the text is applied; a fix already in
+/// text, and a correction not in the text is applied; a fix already in
 /// the text, or one still being placed, has nothing to accept.
 fn accept(row: &TermRow) -> Option<ReviewAction> {
     match row.outcome {
@@ -340,29 +343,71 @@ fn undo(row: &TermRow) -> Option<ReviewAction> {
 /// `heard → term` cut short to fit, and the outcome at the right, never
 /// cut.
 fn row_line(row: &TermRow, selected: bool, width: usize, theme: &Theme) -> Line<'static> {
-    let outcome = outcome_span(row.outcome, theme);
+    let room = words_room(row, width, theme);
+    let mut spans = lead(row, selected, theme);
+    spans.extend(fit(truncate(words(row, theme), room), room + 1));
+    spans.push(outcome_span(row.outcome, theme));
+    Line::from(spans)
+}
+
+/// What comes before `row`'s words: the pointer and the time.
+fn lead(row: &TermRow, selected: bool, theme: &Theme) -> Vec<Span<'static>> {
     let pointer = if selected {
         Span::styled("▸ ", theme.accent)
     } else {
         Span::raw(" ".repeat(POINTER))
     };
     let time = row.at.map_or_else(String::new, clock);
-    let lead = vec![
+    vec![
         pointer,
         Span::styled(format!("{time:<7}  "), theme.text_secondary),
-    ];
-    let words = vec![
+    ]
+}
+
+/// `row`'s `heard → term`, uncut.
+fn words(row: &TermRow, theme: &Theme) -> Vec<Span<'static>> {
+    vec![
         Span::styled(drawn(&row.heard), theme.text),
         Span::styled(" → ", theme.text_hint),
         Span::styled(drawn(&row.term), theme.text),
-    ];
-    // At least a space between the words and the outcome.
-    let room =
-        width.saturating_sub(spans_width(&lead) + spans_width(std::slice::from_ref(&outcome)) + 1);
-    let mut spans = lead;
-    spans.extend(fit(truncate(words, room), room + 1));
-    spans.push(outcome);
-    Line::from(spans)
+    ]
+}
+
+/// The columns `row`'s words have, between what comes before them and at
+/// least a space before the outcome.
+fn words_room(row: &TermRow, width: usize, theme: &Theme) -> usize {
+    let lead = spans_width(&lead(row, false, theme));
+    let outcome = spans_width(&[outcome_span(row.outcome, theme)]);
+    width.saturating_sub(lead + outcome + 1)
+}
+
+/// The lines under the selected `row`: all of the text it writes, where the
+/// row cuts it, then its reason. `a` writes that text, so none of it may be
+/// hidden.
+fn lines_under(row: &TermRow, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    let mut lines = cut_lines(row, width, theme);
+    lines.extend(why_lines(row, width, theme));
+    lines
+}
+
+/// All of the text `row` writes after an arrow, wrapped under its heard
+/// words; none if the row has room for it.
+fn cut_lines(row: &TermRow, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    if spans_width(&words(row, theme)) <= words_room(row, width, theme) {
+        return Vec::new();
+    }
+    let hang = HEARD_COLUMN + display_width(ARROW);
+    wrap(&drawn(&row.term), width.saturating_sub(hang))
+        .into_iter()
+        .enumerate()
+        .map(|(n, text)| {
+            let arrow = if n == 0 { ARROW } else { "" };
+            Line::from(vec![
+                Span::styled(format!("{arrow:>hang$}"), theme.text_hint),
+                Span::styled(text, theme.text),
+            ])
+        })
+        .collect()
 }
 
 /// An outcome's glyph and words, in its colour.
