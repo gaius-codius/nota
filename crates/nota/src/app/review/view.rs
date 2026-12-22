@@ -44,6 +44,7 @@ use nota_tui::{
     ReviewText, TermOutcome, TermRow, TextLine, TextSource,
 };
 
+use super::act::term_written;
 use crate::record::RATE;
 
 /// What a read of the session gives, before it's put in words.
@@ -544,7 +545,7 @@ fn cards(
                 .enumerate()
                 .map(|(n, p)| Candidate {
                     id: CorrectionId::new(p.id.get()),
-                    term: p.proposed.term.clone(),
+                    term: term_written(&p.proposed).to_owned(),
                     why: (n == 0).then(|| best_why(p, aliases)),
                 })
                 .collect();
@@ -615,7 +616,7 @@ fn terms(proposals: &[Proposal], chunks: &BTreeMap<ChunkKey, Placed<'_>>) -> Vec
                 at: time_of(p, chunks),
                 heard: p.proposed.heard.clone(),
                 term: typed(p, line, proposals)
-                    .unwrap_or(&p.proposed.term)
+                    .unwrap_or_else(|| term_written(&p.proposed))
                     .to_owned(),
                 outcome,
                 why: why(p, outcome, line, proposals),

@@ -100,6 +100,11 @@ impl Language for Fake {
     fn may_open_on(&self, word: &str) -> bool {
         word == "a"
     }
+
+    /// The lookup never asks: a plural is for whoever writes the fix.
+    fn plural_for(&self, _: &str, _: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Every window and term `terms` offers in `text` in `language`, in order.

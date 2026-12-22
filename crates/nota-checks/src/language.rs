@@ -1,10 +1,11 @@
 //! What C4's lookup needs to know about a language: how common a word is,
 //! how a phrase sounds, and which common word a misheard term may start
-//! with. English is the one language so far; its rules are the bench's.
+//! with; and what a fix needs to know: a term's plural. English is the one language so far; its rules are the bench's.
 
 use std::fmt;
 
 use crate::phonetic::{Metaphone, Sounds};
+use crate::plural;
 use crate::words::{WordList, WordListError, Zipf};
 
 /// A language's rules for the term lookup. `Send` and `Sync`, so one
@@ -26,6 +27,11 @@ pub trait Language: fmt::Debug + Send + Sync {
     /// a misheard term often starts with one (English: "a", as in "a
     /// bloody pine").
     fn may_open_on(&self, word: &str) -> bool;
+
+    /// `term` in its plural, if the words `heard` in its place end as one
+    /// and the term has a regular plural that isn't in doubt: what a fix on
+    /// those words writes. With `None` it writes the term as listed.
+    fn plural_for(&self, heard: &str, term: &str) -> Option<String>;
 }
 
 /// English: wordfreq's English list and Double Metaphone.
@@ -67,6 +73,10 @@ impl Language for English {
 
     fn may_open_on(&self, word: &str) -> bool {
         word.eq_ignore_ascii_case("a")
+    }
+
+    fn plural_for(&self, heard: &str, term: &str) -> Option<String> {
+        plural::for_heard(&self.words, heard, term)
     }
 }
 

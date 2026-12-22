@@ -1229,12 +1229,12 @@ fn a_hotword_offer_of_one_word_of_a_term_passes_the_gate() {
 fn a_hotword_offer_the_gate_refuses_changes_nothing() {
     let fixture = Fixture::new("hotword-refused", &["check the samples now"], &["sampler"]);
     fixture.boosted(&[Some("check the sampler now")]);
-    let fake = Fake::saying_yes([("samples now", "sampler"), ("samples", "sampler")]);
+    let fake = Fake::saying_yes([("samples now", "sampler"), ("samples", "samplers")]);
     let mut clean_up = fixture.clean_up(Gives::Fake(fake.clone()));
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
     assert_eq!(
         asked(&fake),
-        [["samples now -> sampler", "samples -> sampler"]]
+        [["samples now -> sampler", "samples -> samplers"]]
     );
     let proposals = fixture.proposals();
     let [lookup, diff] = &proposals[..] else {
@@ -2960,4 +2960,134 @@ fn a_review_accept_in_the_next_chunk_drops_a_fix_that_now_reads_twice() {
         outcome_of(&fixture, "tyype", "type"),
         Outcome::Dropped(Dropped::ReadsTwice)
     );
+}
+
+/// A fix on words that end as a plural writes the term's plural (#393),
+/// whole-word or split, and keeps the punctuation after it. The question
+/// asks about the text a yes writes, and the proposal keeps the term as
+/// the pack lists it.
+#[test]
+fn a_fix_on_a_plural_writes_the_terms_plural() {
+    let fixture = Fixture::new(
+        "plural",
+        &["you saw the priopulids, near the angia sperms today"],
+        &["priapulid", "angiosperm"],
+    );
+    // A yes to either form, so only the written form is under test.
+    let fake = Fake::saying_yes([
+        ("priopulids", "priapulid"),
+        ("priopulids", "priapulids"),
+        ("angia sperms", "angiosperm"),
+        ("angia sperms", "angiosperms"),
+    ]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    assert_eq!(
+        fixture.shown(),
+        ["you saw the priapulids, near the angiosperms today"]
+    );
+    let mut terms: Vec<String> = fixture
+        .proposals()
+        .into_iter()
+        .filter(|p| matches!(p.outcome, Outcome::Applied(Some(_))))
+        .map(|p| p.proposed.term)
+        .collect();
+    terms.sort();
+    assert_eq!(terms, ["angiosperm", "priapulid"]);
+}
+
+/// What a clean-up of `chunk`, with `term` in the session's pack, leaves
+/// it as after a yes to `yes` alone (the heard words, and the text it was
+/// asked about putting there).
+fn text_after(name: &str, chunk: &str, term: &str, yes: (&str, &str)) -> String {
+    let fixture = Fixture::new(name, &[chunk], &[term]);
+    run_saying_yes(&fixture, yes.0, yes.1);
+    fixture.shown().remove(0)
+}
+
+/// Words that aren't a plural, a possessive among them, and a term that's
+/// plural already or whose plural is irregular, put the term in as it's
+/// listed.
+#[test]
+fn a_fix_on_other_words_writes_the_term_as_listed() {
+    let cases = [
+        ("one priopulid here", "priopulid", "priapulid"),
+        ("a priopulid\u{2019}s here", "priopulid", "priapulid"),
+        ("both cryterions here", "cryterions", "criterion"),
+        ("two tectites here", "tectites", "tektites"),
+    ];
+    let texts = cases
+        .map(|(chunk, heard, term)| text_after("plural-as-listed", chunk, term, (heard, term)));
+    assert_eq!(
+        texts,
+        [
+            "one priapulid here",
+            "a priapulid\u{2019}s here",
+            "both criterion here",
+            "two tektites here",
+        ]
+    );
+}
+
+/// A plural that changes the term's last letter is asked about, passes the
+/// gate and is written.
+#[test]
+fn a_plural_in_ies_passes_the_gate() {
+    let text = text_after(
+        "plural-ies",
+        "two filogenies here",
+        "phylogeny",
+        ("filogenies", "phylogenies"),
+    );
+    assert_eq!(text, "two phylogenies here");
+}
+
+/// The hotword diff's boosted words take the plural too when they end in
+/// the listed term, keeping the words and punctuation around it; boosted
+/// words that end in another word are written as the pass heard them.
+#[test]
+fn a_hotword_offer_on_a_plural_writes_the_terms_plural() {
+    let offered = |heard: &str, boosted: &str| {
+        boosted_text(&English::new().unwrap(), heard, boosted, "ankle splint")
+    };
+    assert_eq!(offered("uncle splints,", "ankle splint,"), "ankle splints,");
+    assert_eq!(offered("uncle splint,", "ankle splint,"), "ankle splint,");
+    assert_eq!(
+        offered("uncle splints", "ankle splint now"),
+        "ankle splint now"
+    );
+    assert_eq!(offered("uncle splints", "rankle splint"), "rankle splint");
+    assert_eq!(offered("uncle splints", "splint"), "splint");
+    assert_eq!(
+        offered("bad uncle splints", "bad Ankle Splint"),
+        "bad Ankle Splints"
+    );
+}
+
+/// A hotword offer on a plural is asked, gated and written in the plural.
+#[test]
+fn a_hotword_fix_on_a_plural_is_written_in_the_plural() {
+    let fixture = Fixture::new("plural-hotword", &["start the samples"], &["sampler"]);
+    fixture.boosted(&[Some("start the Sampler")]);
+    let fake = Fake::saying_yes([("samples", "Samplers")]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    assert_eq!(fixture.shown(), ["start the Samplers"]);
+}
+
+/// A word the user typed for some words is written as they typed it when
+/// those words come again; a pack's term they accepted takes its plural.
+#[test]
+fn a_learned_word_is_written_as_typed() {
+    let fixture = Fixture::new(
+        "plural-learned",
+        &["the narancos and the priopulids"],
+        &["priapulid"],
+    );
+    learn(&fixture, "narancos", "Naranjo");
+    learn(&fixture, "priopulids", "priapulid");
+    let fake = Fake::saying_yes([("narancos", "Naranjo"), ("priopulids", "priapulids")]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    assert_eq!(fixture.shown(), ["the Naranjo and the priapulids"]);
 }

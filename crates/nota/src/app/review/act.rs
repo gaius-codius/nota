@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use nota_checks::written_term;
 use nota_store::{
     Change, ChunkKey, Correction, FinalLine, Proposal, Proposed, Reviewed, StoreError, Verdict,
 };
@@ -199,6 +200,23 @@ fn undo(
     })
 }
 
+/// The text `proposed` writes, as what's before its term, the term as it's
+/// written there (in its plural, if a fix made it one), and what's after:
+/// `None` if the text hasn't the term.
+fn around_term<'a>(replacement: &'a str, term: &str) -> Option<(&'a str, &'a str, &'a str)> {
+    let at = written_term(replacement, term)?;
+    let (before, rest) = replacement.split_at_checked(at.start)?;
+    let (written, after) = rest.split_at_checked(at.len())?;
+    Some((before, written, after))
+}
+
+/// `proposed`'s term as its text writes it: in the plural, if the words it
+/// replaces were. The term as listed if its text hasn't it.
+pub(super) fn term_written(proposed: &Proposed) -> &str {
+    around_term(&proposed.replacement, &proposed.term)
+        .map_or(proposed.term.as_str(), |(_, written, _)| written)
+}
+
 /// The term the text `shown` on `proposed`'s words reads: its term where
 /// `shown` is its replacement, else the word the user typed there.
 fn shown_term<'a>(proposed: &'a Proposed, shown: &'a str) -> &'a str {
@@ -210,18 +228,13 @@ fn shown_term<'a>(proposed: &'a Proposed, shown: &'a str) -> &'a str {
 }
 
 /// The word typed in `shown`, which [`edit`] made from `replacement` by
-/// putting it in place of `term`'s first occurrence: what's left of
-/// `shown` between the replacement's text before and after the term, if
+/// putting it in place of `term`'s first occurrence, plural or not: what's
+/// left of `shown` between the replacement's text before and after the term, if
 /// `shown` starts and ends with those and has more; else all of `shown`,
 /// as a typed word replaces a replacement without the term.
 pub(super) fn typed_word<'a>(replacement: &str, term: &str, shown: &'a str) -> &'a str {
-    let around = replacement.find(term).and_then(|at| {
-        let before = replacement.get(..at)?;
-        let after = replacement.get(at + term.len()..)?;
-        Some((before, after))
-    });
-    around
-        .and_then(|(before, after)| shown.strip_prefix(before)?.strip_suffix(after))
+    around_term(replacement, term)
+        .and_then(|(before, _, after)| shown.strip_prefix(before)?.strip_suffix(after))
         .filter(|middle| !middle.is_empty())
         .unwrap_or(shown)
 }
@@ -256,7 +269,7 @@ fn choose(card: &Proposal, chosen: &Proposal) -> Correction {
 
 /// Answering the card `card` with the word `typed`, trimmed: its
 /// replacement with the typed word in place of its term's first
-/// occurrence (or the typed word alone, if the replacement hasn't the
+/// occurrence, in the plural if it's written so (or the typed word alone, if the replacement hasn't the
 /// term), the card accepted, and the typed word learned for its heard
 /// words. `None` for a blank word.
 fn edit(card: &Proposal, typed: &str) -> Option<Correction> {
@@ -265,10 +278,9 @@ fn edit(card: &Proposal, typed: &str) -> Option<Correction> {
         return None;
     }
     let proposed = &card.proposed;
-    let text = if proposed.replacement.contains(&proposed.term) {
-        proposed.replacement.replacen(&proposed.term, typed, 1)
-    } else {
-        typed.to_owned()
+    let text = match around_term(&proposed.replacement, &proposed.term) {
+        Some((before, _, after)) => format!("{before}{typed}{after}"),
+        None => typed.to_owned(),
     };
     Some(Correction {
         change: Some(change(card, text)),

@@ -4,7 +4,8 @@
 //! rather than the gate's helpers:
 //! - every proposal gets one decision, in order, and no input panics;
 //! - no applied fix holds a term that wasn't offered for its words: some
-//!   offered term with letters is inside the replacement's letters, and
+//!   offered term with letters is inside the replacement's letters, or its
+//!   words are among the replacement's with the last in its plural, and
 //!   that candidate's window shares a word with the replaced text;
 //! - an applied fix replaces its own span, on word boundaries, at the
 //!   proposal's place if it names one, and scores at least
@@ -322,14 +323,14 @@ fn plain_words(s: &str) -> BTreeSet<String> {
 }
 
 /// Whether some candidate in `offered` was offered for `fix`'s words and
-/// has its term in the replacement.
+/// has its term, or its plural, in the replacement.
 fn offered_for_its_words(offered: &[Offered], fix: &AppliedFix) -> bool {
     let replacement = plain_letters(fix.replacement());
     let heard = plain_words(fix.heard());
     offered.iter().any(|o| {
         let term = plain_letters(&o.term);
         !term.is_empty()
-            && replacement.contains(&term)
+            && (replacement.contains(&term) || plain_plural(fix.replacement(), &o.term))
             && !plain_words(&o.window).is_disjoint(&heard)
     })
 }
@@ -847,7 +848,19 @@ fn plain_spaced(s: &str) -> String {
 /// or has them with a plural's ending, or with "'s".
 pub(crate) fn plain_holds(heard: &str, term: &str) -> bool {
     let spoken = format!(" {} ", plain_repeat_words(heard).join(" "));
+    let plural = plain_plural(heard, term);
     let (heard, term) = (plain_spaced(heard), plain_spaced(term));
+    let stem = term.trim_end();
+    !stem.is_empty()
+        && ((heard != term && heard.contains(&term))
+            || plural
+            || spoken.contains(&format!("{stem}'s ")))
+}
+
+/// Whether `text` has `term`'s words with a regular plural's ending on the
+/// last, read the plain way, both as [`plain_spaced`] gives them.
+fn plain_plural(text: &str, term: &str) -> bool {
+    let (text, term) = (plain_spaced(text), plain_spaced(term));
     let stem = term.trim_end();
     if stem.is_empty() {
         return false;
@@ -870,9 +883,7 @@ pub(crate) fn plain_holds(heard: &str, term: &str) -> bool {
     {
         plurals.push(format!("{y}ies "));
     }
-    (heard != term && heard.contains(&term))
-        || plurals.iter().any(|p| heard.contains(p))
-        || spoken.contains(&format!("{stem}'s "))
+    plurals.iter().any(|p| text.contains(p))
 }
 
 /// The problems with `gated` as the gate's answer to `case`, by the
@@ -1372,4 +1383,35 @@ fn the_neighbour_cases_reach_refusals_and_fixes_at_the_edges() {
         "{after_refused} refused for the chunk after"
     ); // check-bound
     assert!(at_edge >= 60, "{at_edge} applied at an edge"); // check-bound
+}
+
+/// A term that ends in a consonant and "y", and a word like its plural.
+fn any_near_plural() -> impl Strategy<Value = (&'static str, String)> {
+    let stem = prop::sample::select(vec!["phylogeny", "orogeny", "molecular phylogeny"]);
+    let ending = prop::sample::select(vec![
+        "y", "ies", "ys", "ie", "iess", "iesy", "es", "ic", "yies", "",
+    ]);
+    (stem, ending).prop_map(|(term, ending)| {
+        let stem = term.trim_end_matches('y');
+        (term, format!("{stem}{ending}"))
+    })
+}
+
+proptest! {
+    /// Of the words like an offered term that changes in its plural, the
+    /// gate takes the term, words that hold it, and the plural, and refuses
+    /// any other as not offered.
+    #[test]
+    fn a_plural_is_let_in_only_as_its_terms((term, word) in any_near_plural()) {
+        let proposal = Proposal {
+            heard: word.replace("phyl", "fil"),
+            replacement: word.clone(),
+            at: None,
+        };
+        let offered = [Offered { window: proposal.heard.clone(), term: term.to_owned() }];
+        let gated = gate(&proposal.heard, &offered, std::slice::from_ref(&proposal));
+        let taken = word.contains(term) || plain_plural(&word, term);
+        let refused = gated.decisions()[0].rejection() == Some(Rejection::NotOffered);
+        prop_assert_eq!(refused, !taken, "{:?}", gated);
+    }
 }
