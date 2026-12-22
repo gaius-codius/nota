@@ -312,6 +312,32 @@ proptest! {
     }
 }
 
+/// Text like that gives scored candidates at both bars, so the property
+/// above compares known words and suspect ones.
+#[test]
+fn any_text_reaches_both_bars() {
+    let mut runner = TestRunner::deterministic();
+    let (mut usual, mut rare) = (0, 0);
+    for _ in 0..512 {
+        // Drawn as the property draws them.
+        let (terms, text) = (any_terms(), any_text())
+            .new_tree(&mut runner)
+            .unwrap()
+            .current();
+        for c in find(&terms, &text) {
+            if let Matched::Scored(score) = c.matched() {
+                match score.bar {
+                    Bar::Usual => usual += 1,
+                    Bar::Rare => rare += 1,
+                }
+            }
+        }
+    }
+    // 161 at the usual bar and 566 at the rare one with this seed.
+    assert!(usual >= 100, "{usual} at the usual bar"); // check-bound
+    assert!(rare >= 400, "{rare} at the rare bar"); // check-bound
+}
+
 /// The chunks planted with words heard right reach the rule: in many, a
 /// window holds a listed term already, so the property above meets terms
 /// the lookup must pass over.

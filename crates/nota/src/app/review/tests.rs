@@ -996,7 +996,29 @@ fn a_yes_on_known_words_says_why_it_is_or_isnt_a_card() {
     let fixes = [fix];
     assert_eq!(
         why(&known, TermOutcome::OverCap, None, &fixes),
-        "a fix changed these words"
+        "another fix took these words"
+    );
+    // A rule that keeps a yes off the cards by itself is still the reason.
+    let there = Proposal {
+        decided: Decided::Refused {
+            yes: None,
+            rule: Refusal::TermHeard,
+            similarity: Some(0.9),
+        },
+        ..known.clone()
+    };
+    assert_eq!(
+        why(&there, TermOutcome::OverCap, None, &fixes),
+        "the decider said yes, but the term is already there"
+    );
+    // One card asks about one place.
+    let card = Proposal {
+        outcome: Outcome::Card,
+        ..known.clone()
+    };
+    assert_eq!(
+        why(&known, TermOutcome::OverCap, None, &[card]),
+        "another card asks about these words"
     );
     // A card still waiting says the rule, whatever was fixed on its words.
     assert_eq!(

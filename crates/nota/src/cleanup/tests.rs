@@ -3174,18 +3174,24 @@ fn a_yes_with_one_unknown_word_is_applied() {
 }
 
 /// Acceptance (#396): a yes to a listed mishearing is applied though its
-/// words are all known: here a pair the user taught, which the lookup
-/// matches as it does a pack's alias.
+/// words are all known: a pair the user taught, or an alias in the pack.
 #[test]
 fn a_yes_on_a_listed_mishearing_of_known_words_is_applied() {
-    let fixture = Fixture::new("known-alias", &["use the nailer twice"], &["inhaler"]);
-    learn(&fixture, "nailer", "inhaler");
-    run_saying_yes(&fixture, "nailer", "inhaler");
-    assert_eq!(
-        fixture.proposals()[0].proposed.found,
-        nota_store::Found::Alias
+    let taught = Fixture::new("known-taught", &["use the nailer twice"], &["inhaler"]);
+    learn(&taught, "nailer", "inhaler");
+    let listed = Fixture::new(
+        "known-alias",
+        &["use the nailer twice"],
+        &["inhaler\tnailer"],
     );
-    assert_eq!(fixture.shown(), ["use the inhaler twice"]);
+    for fixture in [taught, listed] {
+        run_saying_yes(&fixture, "nailer", "inhaler");
+        assert_eq!(
+            fixture.proposals()[0].proposed.found,
+            nota_store::Found::Alias
+        );
+        assert_eq!(fixture.shown(), ["use the inhaler twice"]);
+    }
 }
 
 /// A learned term matched by its sound on other words than the pair's is a
@@ -3197,11 +3203,45 @@ fn a_learned_term_scored_on_other_known_words_is_a_card() {
     run_saying_yes(&fixture, "nailer", "inhaler");
     assert_eq!(fixture.proposals()[0].proposed.origin, Origin::Learned);
     assert_eq!(fixture.shown(), ["use the nailer twice"]);
+    assert_eq!(
+        refusals(&fixture),
+        [(
+            "nailer".to_owned(),
+            Some(Refusal::KnownWords),
+            Outcome::Card
+        )]
+    );
+}
+
+/// The lookup's yes and the hotword diff's on overlapping known words ask
+/// about one place: with room for two cards, the likelier is a card and the
+/// other isn't.
+#[test]
+fn two_yeses_on_the_same_known_words_make_one_card() {
+    // 6.5 minutes: room for two.
+    let mut chunks = vec!["check the samples now"];
+    chunks.extend(["the end"; 12]);
+    let fixture = Fixture::new("known-overlap", &chunks, &["sampler"]);
+    fixture.boosted(&[Some("check the sampler now")]);
+    let fake = Fake::with_probabilities([
+        ("samples now", "sampler", Some(0.8)),
+        ("samples", "samplers", Some(0.9)),
+    ]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    let known = Some(Refusal::KnownWords);
+    assert_eq!(
+        refusals(&fixture),
+        [
+            ("samples now".to_owned(), known, Outcome::OverCap),
+            ("samples".to_owned(), known, Outcome::Card),
+        ]
+    );
 }
 
 /// Acceptance (#396): cards for known words share the cap with the rest: a
-/// session with room for one shows the likelier yes and stores the other as
-/// over it, its reason kept.
+/// session with room for one shows the first of two equal yeses and stores
+/// the other as over it, its reason kept.
 #[test]
 fn cards_for_known_words_keep_to_the_cap() {
     let fixture = Fixture::new(

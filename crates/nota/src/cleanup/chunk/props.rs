@@ -59,29 +59,40 @@ fn any_chunk() -> impl Strategy<Value = Chunk> {
 /// term.
 fn any_offers(chunk: Chunk) -> impl Strategy<Value = Vec<Offer>> {
     let n = chunk.spans.len();
-    prop::collection::vec((0..n, 1..=3_usize, prop::sample::select(&TERMS[..])), 0..8).prop_map(
-        move |picks| {
-            picks
-                .into_iter()
-                .map(|(first, len, term)| {
-                    let last = (first + len - 1).min(chunk.spans.len() - 1);
-                    let words = span(position(first), position(last));
-                    let bytes = chunk.bytes(words);
-                    Offer {
-                        window: chunk.text()[bytes.clone()].to_owned(),
-                        span: bytes,
-                        words,
-                        term: term.to_owned(),
-                        replacement: term.to_owned(),
-                        inside: term.to_owned(),
-                        heard: HeardWords::Suspect,
-                        found: Found::Alias,
-                        origin: Origin::Learned,
-                    }
-                })
-                .collect()
-        },
+    prop::collection::vec(
+        (
+            0..n,
+            1..=3_usize,
+            prop::sample::select(&TERMS[..]),
+            any::<bool>(),
+        ),
+        0..8,
     )
+    .prop_map(move |picks| {
+        picks
+            .into_iter()
+            .map(|(first, len, term, known)| {
+                let last = (first + len - 1).min(chunk.spans.len() - 1);
+                let words = span(position(first), position(last));
+                let bytes = chunk.bytes(words);
+                Offer {
+                    window: chunk.text()[bytes.clone()].to_owned(),
+                    span: bytes,
+                    words,
+                    term: term.to_owned(),
+                    replacement: term.to_owned(),
+                    inside: term.to_owned(),
+                    heard: if known {
+                        HeardWords::AllKnown
+                    } else {
+                        HeardWords::Suspect
+                    },
+                    found: Found::Alias,
+                    origin: Origin::Learned,
+                }
+            })
+            .collect()
+    })
 }
 
 /// A decider's answers on `n` candidates: none at all, given up on, or a
@@ -183,6 +194,7 @@ proptest! {
                 prop_assert!(words.first() <= at.first() && at.last() <= words.last(), "{:?} offered at {:?}", words, at);
                 let was = &chunk.text()[chunk.bytes(words)];
                 prop_assert_ne!(was, p.proposed.replacement.as_str());
+                prop_assert_eq!(offer.heard, HeardWords::Suspect);
                 prop_assert!(p.proposed.replacement.contains(offer.term.as_str()));
                 // Fixes merged into one change agree on its text.
                 let text = changes.entry(words).or_insert(&p.proposed.replacement);
