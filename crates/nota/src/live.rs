@@ -156,9 +156,9 @@ impl Live {
     /// a stretch may be missing between them. Asked before the epoch is
     /// given to [`Self::recorder`]. The first epoch of a track that joins has
     /// no audio before it, and one that follows straight on (drift
-    /// corrected) misses none. One moved to the old audio's end (a reopened
-    /// stream whose stamps overlapped it) starts there too, but its audio
-    /// comes from another device or after a stretch missed.
+    /// corrected) shows none missing. One moved to the old audio's end (a
+    /// reopened stream whose stamps overlapped it) starts there too, but its
+    /// audio comes from another device or after a stretch missed.
     pub(crate) fn breaks_off(&self, track: TrackId, epoch: &Epoch) -> bool {
         self.followers.get(&track).is_some_and(|follower| {
             let old_end = follower

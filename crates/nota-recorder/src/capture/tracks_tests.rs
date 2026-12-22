@@ -744,7 +744,9 @@ fn the_first_epoch_opens_at_the_first_buffer() {
 
 /// Sends 1.7 s of unbroken buffers stamped as `PipeWire` stamps a healthy
 /// stream's: the first six with no delay, as it hasn't measured one yet,
-/// and the rest with a delay of one buffer.
+/// and the rest with a delay of one buffer. As the device's buffering
+/// settles, the cycles run late by 7 ms more each second, as measured on a
+/// USB microphone.
 struct Healthy;
 
 impl CaptureBackend for Healthy {
@@ -759,7 +761,8 @@ impl CaptureBackend for Healthy {
         Ok(Feeder(Some(thread::spawn(move || {
             // Buffers of 43 ms, the first delivered at 1 s.
             for n in 0..40 {
-                let cycle = Duration::from_millis(1_000 + n * 43);
+                let late = Duration::from_micros(n * 43 * 7);
+                let cycle = Duration::from_millis(1_000 + n * 43) + late;
                 let delay = Duration::from_millis(if n < 6 { 0 } else { 43 });
                 let capture = cycle.checked_sub(delay).unwrap();
                 let delivery = Some(Delivery { cycle, capture });

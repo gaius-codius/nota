@@ -146,7 +146,7 @@ impl Noted {
                 Self::Problem(Problem::Offline, None)
             }
             // Not a track's first epoch, nor one that only corrects drift:
-            // neither misses any audio.
+            // neither shows any audio missing.
             LiveInput::Recorder(Some(track), RecorderEvent::Epoch(epoch))
                 if live.breaks_off(*track, epoch) =>
             {

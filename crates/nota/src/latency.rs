@@ -14,7 +14,9 @@
 //! Anything that keeps text from the screen is logged too: a transcript that
 //! couldn't be placed, audio the engine skipped, the engine going offline, a
 //! stream that failed or broke off into a new epoch. A track's first epoch
-//! isn't logged, nor one that only corrects its drift: neither misses audio.
+//! isn't logged, nor one that only corrects its drift: neither shows audio
+//! missing. Losses too small and too far apart to tell from drift
+//! ([`LOSS_BUILT_UP`](nota_core::drift::LOSS_BUILT_UP)) so aren't logged.
 //!
 //! The log is kept in memory and written once the recording has stopped,
 //! so measuring adds no disk work while it runs.
