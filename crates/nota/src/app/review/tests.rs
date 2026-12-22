@@ -1011,15 +1011,25 @@ fn a_yes_on_known_words_says_why_it_is_or_isnt_a_card() {
         why(&there, TermOutcome::OverCap, None, &fixes),
         "the decider said yes, but the term is already there"
     );
-    // One card asks about one place.
-    let card = Proposal {
-        outcome: Outcome::Card,
-        ..known.clone()
+    // One card asks about one place, even once a later fix closed it.
+    let beside = |outcome: Outcome, chunk: ChunkKey| {
+        let mut other = Proposal {
+            outcome,
+            ..known.clone()
+        };
+        other.proposed.chunk = chunk;
+        why(&known, TermOutcome::OverCap, None, &[other])
     };
-    assert_eq!(
-        why(&known, TermOutcome::OverCap, None, &[card]),
-        "another card asks about these words"
-    );
+    let here = known.proposed.chunk;
+    let elsewhere = ChunkKey {
+        track: TrackId::new(7),
+        ..here
+    };
+    for card in [Outcome::Card, Outcome::Superseded] {
+        assert_eq!(beside(card, here), "another card asks about these words");
+        assert_eq!(beside(card, elsewhere), "past the card cap");
+    }
+    assert_eq!(beside(Outcome::OverCap, here), "past the card cap");
     // A card still waiting says the rule, whatever was fixed on its words.
     assert_eq!(
         why(&known, TermOutcome::ToCheck, None, &fixes),
