@@ -993,9 +993,15 @@ fn a_yes_on_known_words_says_why_it_is_or_isnt_a_card() {
         why(&known, TermOutcome::OverCap, None, &[]),
         "past the card cap"
     );
+    let fixes = [fix];
     assert_eq!(
-        why(&known, TermOutcome::OverCap, None, &[fix]),
+        why(&known, TermOutcome::OverCap, None, &fixes),
         "a fix changed these words"
+    );
+    // A card still waiting says the rule, whatever was fixed on its words.
+    assert_eq!(
+        why(&known, TermOutcome::ToCheck, None, &fixes),
+        "the decider said yes, but the words heard are all known words"
     );
 }
 
