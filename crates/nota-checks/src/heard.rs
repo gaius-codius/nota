@@ -34,7 +34,7 @@ impl Words {
         Self(
             repeat::words(text)
                 .into_iter()
-                .map(without_apostrophes)
+                .map(|word| without_apostrophes(&word))
                 .collect(),
         )
     }
@@ -43,11 +43,10 @@ impl Words {
 /// `word`, as [`Words`] keeps it. A possessive "'s" after a letter whose
 /// plural takes "es" becomes that plural ("virus's" is "viruses"), since
 /// "viruss" is neither.
-fn without_apostrophes(word: String) -> String {
+fn without_apostrophes(word: &str) -> String {
     match word.strip_suffix("'s") {
         Some(owner) if takes_only_es(owner) => format!("{}es", owner.replace('\'', "")),
-        _ if word.contains('\'') => word.replace('\'', ""),
-        _ => word,
+        _ => word.replace('\'', ""),
     }
 }
 
@@ -120,7 +119,7 @@ pub(crate) struct Place {
 pub(crate) fn places<'t>(text: &str, terms: impl Iterator<Item = &'t Words>) -> Vec<Place> {
     let (spans, heard): (Vec<Range<usize>>, Vec<String>) = repeat::spans(text)
         .into_iter()
-        .map(|(span, word)| (span, without_apostrophes(word)))
+        .map(|(span, word)| (span, without_apostrophes(&word)))
         .unzip();
     let mut out = Vec::new();
     for term in terms {
