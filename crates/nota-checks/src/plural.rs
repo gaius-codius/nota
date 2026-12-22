@@ -229,6 +229,7 @@ fn is_irregular(list: &WordList, singular: &str, regular: &str) -> bool {
         ("hedron", "hedra"),
         ("a", "ae"),
         ("us", "i"),
+        ("us", "era"),
         ("ex", "ices"),
         ("ix", "ices"),
         ("eaf", "eaves"),

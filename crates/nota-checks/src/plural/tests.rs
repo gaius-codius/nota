@@ -181,6 +181,8 @@ fn a_commoner_irregular_plural_leaves_the_term_as_listed() {
         "automaton",
         "polyhedron",
         "supernova",
+        "viscus",
+        "subgenus",
         "cortex",
         "knife",
         "fireman",
@@ -270,8 +272,9 @@ fn a_written_term_is_found_with_its_plural() {
 
 /// Words exactly on a limit, or tied, are read as the docs say: a plural
 /// at `RARE_ZIPF` ("codas") is known, as is a singular there ("tegu"); a
-/// singular rarer by `SINGULAR_GAP` (that of "jenkins") isn't far rarer, nor is one
-/// rarer by less ("footstep"); and a tie goes to the first regular plural.
+/// singular rarer by `SINGULAR_GAP` (that of "jenkins") isn't far rarer,
+/// nor is one rarer by less ("footstep"); and a tie goes to the first
+/// regular plural.
 #[test]
 fn a_word_on_a_limit_is_known() {
     assert_written(&[
