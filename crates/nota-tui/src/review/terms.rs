@@ -316,7 +316,7 @@ impl Listing {
 }
 
 /// What `a` asks for on `row`: an open card is answered with its own
-/// term, and a correction not in the text is applied; a fix already in
+/// text, and a correction not in the text is applied; a fix already in
 /// the text, or one still being placed, has nothing to accept.
 fn accept(row: &TermRow) -> Option<ReviewAction> {
     match row.outcome {

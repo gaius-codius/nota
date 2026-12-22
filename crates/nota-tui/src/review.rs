@@ -154,7 +154,7 @@ pub struct Candidate {
     /// The correction choosing it accepts.
     pub id: CorrectionId,
     /// What choosing it writes: the term, or all of the text where that
-    /// holds more than the term. Shown whole.
+    /// isn't the term alone. Shown whole.
     pub term: String,
     /// Why it matched, in words (`sounds like “en-said” · pharmacy`):
     /// shown under the best match only. `None` for the others.
@@ -209,7 +209,7 @@ pub struct TermRow {
     /// The words as heard.
     pub heard: String,
     /// What's written for them: the term offered, all of the fix's text
-    /// where that holds more than the term, or the words the user typed.
+    /// where that isn't the term alone, or the words the user typed.
     pub term: String,
     /// Where it stands.
     pub outcome: TermOutcome,

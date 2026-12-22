@@ -116,7 +116,7 @@ pub(super) fn correction(
         ReviewAction::Undo(id) => return Ok(Some(undo(find(*id)?, &stored.proposals, &chunks)?)),
         ReviewAction::Accept(id) => accept(find(*id)?),
         ReviewAction::Choose { card, chosen } => choose(find(*card)?, find(*chosen)?),
-        ReviewAction::Edit { card, text } => match edit(find(*card)?, text) {
+        ReviewAction::Edit { card, text } => match edit(find(*card)?, text, &chunks) {
             Some(correction) => correction,
             None => return Ok(None),
         },
@@ -295,17 +295,21 @@ fn choose(card: &Proposal, chosen: &Proposal) -> Correction {
 /// Answering the card `card` with the word `typed`, trimmed, in place of the
 /// text the card shows ([`text_shown`]): the term, with the punctuation
 /// around it kept, or all of a text that isn't the term alone. The card is
-/// accepted, and the typed word, which is then all that's written for the
-/// heard words, is learned for them. `None` for a blank word.
-fn edit(card: &Proposal, typed: &str) -> Option<Correction> {
+/// accepted, and the typed word is learned for its heard words, unless it
+/// replaces more than them ([`heard_whole`]). `None` for a blank word.
+fn edit(
+    card: &Proposal,
+    typed: &str,
+    chunks: &BTreeMap<ChunkKey, Placed<'_>>,
+) -> Option<Correction> {
     let typed = typed.trim();
     if typed.is_empty() {
         return None;
     }
     let proposed = &card.proposed;
-    let text = match around_term(&proposed.replacement, &proposed.term) {
-        Some((before, _, after)) => format!("{before}{typed}{after}"),
-        None => typed.to_owned(),
+    let (text, learns) = match around_term(&proposed.replacement, &proposed.term) {
+        Some((before, _, after)) => (format!("{before}{typed}{after}"), true),
+        None => (typed.to_owned(), heard_whole(proposed, chunks)),
     };
     // The text the card offers, typed out, is the card accepted: what it
     // teaches is the term as it's listed or nothing, never the typed text.
@@ -315,8 +319,21 @@ fn edit(card: &Proposal, typed: &str) -> Option<Correction> {
     Some(Correction {
         change: Some(change(card, text)),
         reviews: vec![(card.id, Reviewed::Accepted)],
-        pairs: vec![pair(card, typed, Verdict::Accepted)],
+        pairs: learns
+            .then(|| pair(card, typed, Verdict::Accepted))
+            .into_iter()
+            .collect(),
     })
+}
+
+/// Whether `proposed`'s heard words are all the words its text replaces. The
+/// lookup can match part of a word ("fallow" in "and/fallow"), and the text
+/// then holds the rest of the word too.
+fn heard_whole(proposed: &Proposed, chunks: &BTreeMap<ChunkKey, Placed<'_>>) -> bool {
+    chunks
+        .get(&proposed.chunk)
+        .and_then(|placed| original(placed.line, proposed.words))
+        .is_some_and(|words| match_key(&words) == match_key(&proposed.heard))
 }
 
 /// Keeping a card's words as heard: no change, and each of its

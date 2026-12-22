@@ -469,7 +469,18 @@ impl Review {
         buf: &mut Buffer,
     ) -> Option<(SessionTime, SessionTime)> {
         let width = usize::from(panel.width.saturating_sub(GUTTER));
-        self.reading.page_rows = usize::from(panel.height).max(1);
+        let page_rows = usize::from(panel.height).max(1);
+        // A window made smaller may leave out the row `⏎` would answer with.
+        let resized = self.reading.page_rows != page_rows
+            || self
+                .reading
+                .wrapped
+                .as_ref()
+                .is_some_and(|w| w.width != width);
+        if resized && self.shown_card().is_some() {
+            self.reading.reveal_card();
+        }
+        self.reading.page_rows = page_rows;
         if self.text.lines.is_empty() {
             let hint = match self.text.source {
                 TextSource::Final => "No text yet.",

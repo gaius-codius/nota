@@ -2332,6 +2332,29 @@ fn a_word_typed_over_words_beside_a_term_replaces_them() {
     );
 }
 
+/// A word typed over a text that keeps the rest of a longer word replaces
+/// all of it, and teaches nothing: the words heard are only part of what it
+/// replaced.
+#[test]
+fn a_word_typed_over_the_rest_of_a_longer_word_teaches_nothing() {
+    let fixture = Fixture::new("wide-part");
+    let mut card = proposal(chunk(5), span(2, 2), ("gly", "glu"), refused());
+    card.proposed.replacement = "glucate".to_owned();
+    fixture.add(&[card]);
+    fixture.place(&Placing {
+        cards: fixture.ids(),
+        ..Placing::default()
+    });
+    let mut data = fixture.data(FakePlayer::default());
+    data.act(ReviewAction::Edit {
+        card: fixture.correction(0),
+        text: "gluconate".into(),
+    });
+    assert_eq!(data.notice, None);
+    assert_eq!(fixture.text_at(1)[1], "check the gluconate today");
+    assert_eq!(fixture.pairs(), []);
+}
+
 /// Typing out all that a card shows accepts it, so it learns nothing where
 /// there are words beside the term.
 #[test]

@@ -1398,8 +1398,7 @@ fn words_drawn(buf: &Buffer, word: &str) -> String {
     words.join(" ")
 }
 
-/// A card whose text holds words beside its term, too long for one row, and
-/// the row of the same card on Terms.
+/// A card whose text holds words beside its term, too long for one row.
 #[test]
 fn review_card_long_text() {
     let text = "dovetail and a second one cut at the other end of the board";
@@ -1463,4 +1462,92 @@ fn a_cut_terms_row_shows_all_it_writes_under_it() {
         .filter(|word| word.starts_with("glue"))
         .collect();
     assert_eq!(words.join(" "), numbered("glue", 29));
+}
+
+/// With typing given up on a tall card, the candidate chosen before it comes
+/// back into view, as `⏎` answers with it again.
+#[test]
+fn giving_up_typing_shows_the_chosen_candidate_again() {
+    let mut review = with_long_card();
+    press(&mut review, KeyCode::Char('e'));
+    let buf = draw_buffer(&mut review, 60, 20);
+    assert_ne!(words_drawn(&buf, "glue"), numbered("glue", 29));
+    press(&mut review, KeyCode::Esc);
+    let buf = draw_buffer(&mut review, 60, 20);
+    assert_eq!(words_drawn(&buf, "glue"), numbered("glue", 29));
+}
+
+/// A window made smaller, in either direction, keeps the row the user is on
+/// in view.
+#[test]
+fn a_smaller_window_keeps_the_card_s_row_in_view() {
+    for (width, height) in [(60, 44), (90, 20)] {
+        let mut review = with_long_card();
+        press(&mut review, KeyCode::Down);
+        press(&mut review, KeyCode::Down);
+        draw(&mut review, width, height);
+        let buf = draw_buffer(&mut review, 60, 20);
+        assert_eq!(words_drawn(&buf, "keep"), "keep", "from {width}x{height}");
+    }
+}
+
+/// A Terms row has its text under it only once the row is too narrow for it:
+/// at 62 columns, "dove tale → " and 24 columns fill the row exactly.
+#[test]
+fn a_terms_row_that_just_fits_has_nothing_under_it() {
+    let under = |text: &str| {
+        let mut rows = terms();
+        for row in &mut rows {
+            if row.outcome == TermOutcome::ToCheck {
+                row.term = text.into();
+            }
+        }
+        let mut review = review();
+        review.set_terms(rows, false);
+        press(&mut review, KeyCode::Tab);
+        let buf = draw_buffer(&mut review, 62, 20);
+        (7..9).map(|y| row(&buf, y)).collect::<Vec<_>>()
+    };
+    let (fits, cut) = ("x".repeat(24), "x".repeat(25));
+    let [on, why] = &under(&fits)[..] else {
+        panic!("two rows")
+    };
+    assert!(on.contains(&format!("→ {fits} ! to check")), "{on}");
+    assert!(why.contains("why:"), "{why}");
+    let [on, all] = &under(&cut)[..] else {
+        panic!("two rows")
+    };
+    assert!(on.contains('…'), "{on}");
+    assert!(all.contains(&format!("→ {cut}")), "{all}");
+}
+
+/// The last row on Terms, moved to from above, has all its lines in view:
+/// the text it writes and its reason.
+#[test]
+fn the_last_terms_row_comes_up_with_all_its_text() {
+    let mut rows = terms();
+    for row in &mut rows {
+        if row.outcome == TermOutcome::Superseded {
+            row.term = numbered("glue", 29);
+            row.why = "because".into();
+        }
+    }
+    let mut review = review();
+    review.set_terms(rows, false);
+    press(&mut review, KeyCode::Tab);
+    // The last row under Not fixed is the one selected at the end.
+    for _ in 0..20 {
+        press(&mut review, KeyCode::Down);
+        draw(&mut review, 60, 20);
+        let buf = draw_buffer(&mut review, 60, 20);
+        let screen: Vec<String> = (0..20).map(|y| row(&buf, y)).collect();
+        if screen.iter().any(|line| line.contains("why: because")) {
+            assert!(
+                screen.iter().any(|line| line.contains("glue29")),
+                "{screen:#?}"
+            );
+            return;
+        }
+    }
+    panic!("the superseded row's reason never came into view");
 }
