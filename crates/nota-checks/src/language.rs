@@ -72,7 +72,8 @@ impl Language for English {
 
 /// Whether `word` is the regular English plural of `singular`, both
 /// lowercase: with "s"; with "es" after "s", "x", "z", "ch", "sh" or "o";
-/// or with "ies" for a "y" after a consonant. After "ch" and "o" either
+/// with "es" after a doubled last "s" or "z" ("quizzes"); or with "ies" for
+/// a "y" after a consonant. After "ch" and "o" either
 /// ending is regular ("epochs", "branches"; "ginkgos", "mosquitoes"), and so
 /// is an "s" on such a "y", as a name takes it ("the Kennedys"). A plural of
 /// any other kind ("phyla", "mice") isn't regular.
@@ -84,10 +85,18 @@ pub(crate) fn is_english_plural(word: &str, singular: &str) -> bool {
             stem.ends_with(|c: char| c.is_alphabetic() && !"aeiou".contains(c))
                 && word.strip_prefix(stem) == Some("ies")
         }),
-        Some("s") => !singular.is_empty() && !ends(&["s", "x", "z", "sh"]),
-        Some("es") => ends(&["s", "x", "z", "ch", "sh", "o"]),
+        Some("s") => !singular.is_empty() && !takes_only_es(singular),
+        Some("es") => takes_only_es(singular) || ends(&["ch", "o"]),
+        Some("ses") => ends(&["s"]),
+        Some("zes") => ends(&["z"]),
         Some(_) => false,
     }
+}
+
+/// Whether the regular plural of `singular`, in lowercase, takes "es" and
+/// never a bare "s": after "s", "x", "z" or "sh".
+pub(crate) fn takes_only_es(singular: &str) -> bool {
+    ["s", "x", "z", "sh"].iter().any(|e| singular.ends_with(e))
 }
 
 /// English's rules, built once for every test in the binary that needs
@@ -119,6 +128,8 @@ mod tests {
         for (plural, singular) in [
             ("prokaryotes", "prokaryote"),
             ("nsaids", "nsaid"),
+            ("quizzes", "quiz"),
+            ("gasses", "gas"),
             ("epochs", "epoch"),
             ("ginkgos", "ginkgo"),
             ("assays", "assay"),
@@ -149,6 +160,8 @@ mod tests {
             ("waltzs", "waltz"),
             ("rashs", "rash"),
             ("genees", "gene"),
+            ("geneses", "gene"),
+            ("genezes", "gene"),
             ("assaies", "assay"),
             ("glycoproteinies", "glycoprotein"),
             ("2ies", "2y"),

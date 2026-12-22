@@ -844,8 +844,9 @@ fn plain_spaced(s: &str) -> String {
 
 /// Whether `heard` holds `term` already, read the plain way: both as
 /// [`plain_spaced`] gives them, `heard` has the term's words among others,
-/// or has them with a plural's ending.
+/// or has them with a plural's ending, or with "'s".
 pub(crate) fn plain_holds(heard: &str, term: &str) -> bool {
+    let spoken = format!(" {} ", plain_repeat_words(heard).join(" "));
     let (heard, term) = (plain_spaced(heard), plain_spaced(term));
     let stem = term.trim_end();
     if stem.is_empty() {
@@ -853,6 +854,11 @@ pub(crate) fn plain_holds(heard: &str, term: &str) -> bool {
     }
     let ends = |endings: &[&str]| endings.iter().any(|e| stem.ends_with(e));
     let mut plurals = Vec::new();
+    for doubled in ["s", "z"] {
+        if stem.ends_with(doubled) {
+            plurals.push(format!("{stem}{doubled}es "));
+        }
+    }
     if !ends(&["s", "x", "z", "sh"]) {
         plurals.push(format!("{stem}s "));
     }
@@ -864,7 +870,9 @@ pub(crate) fn plain_holds(heard: &str, term: &str) -> bool {
     {
         plurals.push(format!("{y}ies "));
     }
-    (heard != term && heard.contains(&term)) || plurals.iter().any(|p| heard.contains(p))
+    (heard != term && heard.contains(&term))
+        || plurals.iter().any(|p| heard.contains(p))
+        || spoken.contains(&format!("{stem}'s "))
 }
 
 /// The problems with `gated` as the gate's answer to `case`, by the

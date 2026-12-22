@@ -291,8 +291,8 @@ fn shown<'a>(
 
 /// The refused yeses still to rank, split into those that can be cards,
 /// best first, and those left out: refused by a rule that makes no card
-/// ([`no_card`]), or left out by the applied `fixes` ([`left_out`]; the module's docs), in the order
-/// they were stored.
+/// ([`no_card`]), or left out by the applied `fixes` ([`left_out`]; the
+/// module's docs), in the order they were stored.
 fn to_rank<'a>(
     proposals: &'a [Proposal],
     fixes: &[&Proposal],
@@ -311,11 +311,11 @@ fn to_rank<'a>(
 /// its newest revision, show it, in session order:
 /// the cards shown already that the applied fixes supersede, which take
 /// no place under the cap; its cards up to the cap; the rest over it,
-/// after them the yeses the applied fixes leave out, which take no place
-/// under the cap either; the fixes not yet written it drops; and the
-/// change each applied fix not yet written that it keeps
-/// makes (fixes merged into one change carry the same words and text, so
-/// each is written once).
+/// after them the yeses left out before ranking (`to_rank`), which take no
+/// place under the cap either; the fixes not yet written it drops; and the
+/// change each applied fix not yet written that it keeps makes (fixes
+/// merged into one change carry the same words and text, so each is
+/// written once).
 pub(crate) fn placing(proposals: &[Proposal], recorded: Duration, lines: &[FinalLine]) -> Placing {
     let settled = settle(lines, proposals);
     let fixes = applied_fixes(proposals, &settled);

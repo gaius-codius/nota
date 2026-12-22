@@ -355,7 +355,10 @@ impl<'a> Lookup<'a> {
                 };
                 let span = run[0].span.start..run[n - 1].span.end;
                 let keeps = |e: &Entry| right.iter().all(|place| place.kept_by(&span, &e.held));
-                if let Some(hit) = self.exact(&window, start, &fits) {
+                // The chunk's own words there: the window's leave out what
+                // isn't ASCII, a curly apostrophe among it.
+                let own = text.get(span.clone()).unwrap_or(&window.text);
+                if let Some(hit) = self.exact(&window, own, start, &fits) {
                     exact.push(hit);
                 } else if n <= MAX_WORDS
                     && !self.skipped(&window)
@@ -400,17 +403,19 @@ impl<'a> Lookup<'a> {
         common_short || opens_on_function_word || last.zipf >= FUNCTION_ZIPF
     }
 
-    /// The exact match for `window`, which starts at word `start`: the
-    /// first term, in order, that has the window as an alias and that
+    /// The exact match for `window`, whose words are `own` in the chunk and
+    /// start at word `start`: the first term, in order, that has the window
+    /// as an alias, that those words don't hold already, and that
     /// `fits` there.
     fn exact(
         &self,
         window: &Window<'_>,
+        own: &str,
         start: usize,
         fits: &dyn Fn(&Entry) -> bool,
     ) -> Option<Hit> {
         let terms = self.aliases.get(&window.letters)?;
-        let heard = heard::Words::of(&window.text);
+        let heard = heard::Words::of(own);
         let entry = terms
             .iter()
             .map(|&i| &self.entries[i])

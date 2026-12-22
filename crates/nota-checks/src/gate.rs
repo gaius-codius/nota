@@ -93,9 +93,10 @@
 //!   A candidate whose term the heard span holds, beside other words ("a
 //!   mass extinction"), as part of a hyphenated word ("mid-Holocene") or in
 //!   its plural ("prokaryotes"), lets nothing through: the fix would only
-//!   lose the word beside it, or the plural. Another candidate still may. A span that is exactly the term isn't
-//!   refused, nor a replacement with the span's own words: nothing is lost. Holding is [`crate::heard`]'s, which reads
-//!   plurals as English's.
+//!   lose the word beside it, or the plural. Another candidate still may.
+//!   A span that is exactly the term isn't refused, nor a replacement with
+//!   the span's own words: nothing is lost. Holding is [`crate::heard`]'s,
+//!   which reads plurals as English's.
 //!
 //! What it shares with the bench, which callers should know:
 //! - A word boundary is the edge of the chunk or a character other than an
@@ -827,9 +828,10 @@ fn check<'a>(
 
 /// Rules 3 and 4: the first of `offered` whose term is inside the
 /// replacement and not in the heard span already, whose window shares a
-/// word with the span, and whose term holds every doubled run of words in the replacement (rule
-/// 5's inner part); with no such term, the first that passes rules 3 and 4,
-/// and `true` for a replacement that doubles words outside its term.
+/// word with the span, and whose term holds every doubled run of words in
+/// the replacement (rule 5's inner part); with no such term, the first that
+/// passes rules 3 and 4, and `true` for a replacement that doubles words
+/// outside its term.
 ///
 /// # Errors
 ///
@@ -843,8 +845,7 @@ fn offered_for<'a>(
 ) -> Result<(&'a Offered, bool), Rejection> {
     let heard = words(&proposal.heard);
     let held = heard::Words::of(&proposal.heard);
-    // Words that stay as they are lose nothing to a term they hold.
-    let kept = held == heard::Words::of(&proposal.replacement);
+    let replacement = heard::Words::of(&proposal.replacement);
     // What refuses it if no candidate lets it through: the furthest any
     // got.
     let mut refused = Rejection::NotOffered;
@@ -861,7 +862,7 @@ fn offered_for<'a>(
             }
             continue;
         }
-        if !kept && heard::holds_term(&held, &heard::Words::of(&candidate.term)) {
+        if heard::loses_to(&held, &replacement, &heard::Words::of(&candidate.term)) {
             refused = Rejection::TermHeard;
             continue;
         }

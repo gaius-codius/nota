@@ -843,6 +843,22 @@ fn a_longer_term_that_keeps_the_one_heard_is_offered() {
         offered(english(), &terms, "congested heart failure"),
         pairs(&[("congested heart failure", "congestive heart failure")])
     );
+    // It would lose a plural heard right.
+    assert_eq!(
+        offered(english(), &terms, "congested heart failures"),
+        pairs(&[])
+    );
+}
+
+/// The chunk's own words say whether an alias's term is there already, so a
+/// curly apostrophe, which splits the window's words, doesn't hide it.
+#[test]
+fn an_alias_is_passed_over_for_a_term_with_a_curly_apostrophe() {
+    let terms = [term("Wallace's Line", &["across Wallace's line"])];
+    let fake = Fake::new(&[]);
+    for text in ["across Wallace's line", "across Wallace\u{2019}s line"] {
+        assert_eq!(offered(&fake, &terms, text), pairs(&[]), "{text}");
+    }
 }
 
 /// An alias of a term isn't matched where the term is heard already, and

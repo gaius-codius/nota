@@ -8,9 +8,9 @@
 //!
 //! Words are [`repeat::words`]', without their apostrophes: runs of letters
 //! and digits of any script, lowercased. So a hyphenated word is several
-//! words, and case and punctuation don't count. Without its apostrophe a
-//! possessive reads as a plural, and is kept as one is ("Darwin's" for
-//! "Darwin").
+//! words, and case and punctuation don't count. A possessive reads as a
+//! plural, and is kept as one is ("Darwin's" for "Darwin", "Archaeopteryx's"
+//! for "Archaeopteryx").
 //!
 //! What it leaves alone:
 //! - **Words that are exactly the term** hold nothing beside it, so nothing
@@ -21,7 +21,7 @@
 
 use std::ops::Range;
 
-use crate::language::is_english_plural;
+use crate::language::{is_english_plural, takes_only_es};
 use crate::repeat;
 
 /// A text's words, as [`holds_term`] compares them (the module's docs).
@@ -40,12 +40,14 @@ impl Words {
     }
 }
 
-/// `word`, as [`Words`] keeps it.
+/// `word`, as [`Words`] keeps it. A possessive "'s" after a letter whose
+/// plural takes "es" becomes that plural ("virus's" is "viruses"), since
+/// "viruss" is neither.
 fn without_apostrophes(word: String) -> String {
-    if word.contains('\'') {
-        word.replace('\'', "")
-    } else {
-        word
+    match word.strip_suffix("'s") {
+        Some(owner) if takes_only_es(owner) => format!("{}es", owner.replace('\'', "")),
+        _ if word.contains('\'') => word.replace('\'', ""),
+        _ => word,
     }
 }
 
@@ -90,17 +92,32 @@ pub(crate) fn holds_term(heard: &Words, term: &Words) -> bool {
     readings(&heard.0, &term.0).any(|(_, reading)| others || reading == Reading::Plural)
 }
 
+/// Whether `replacement` in place of `heard` could only lose something to
+/// `term`, which `heard` holds already ([`holds_term`]). The same words lose
+/// nothing: only their case or punctuation changes.
+pub(crate) fn loses_to(heard: &Words, replacement: &Words, term: &Words) -> bool {
+    heard != replacement && holds_term(heard, term)
+}
+
+/// Whether `heard` reads somewhere as `term`'s plural, and `replacement`
+/// nowhere does.
+pub(crate) fn loses_plural(heard: &Words, replacement: &Words, term: &Words) -> bool {
+    let plural =
+        |words: &Words| readings(&words.0, &term.0).any(|(_, reading)| reading == Reading::Plural);
+    plural(heard) && !plural(replacement)
+}
+
 /// Where a text already reads as a term, or as its plural.
 #[derive(Debug)]
-pub(crate) struct Place<'t> {
+pub(crate) struct Place {
     /// The words that read so, in bytes of the text.
     span: Range<usize>,
-    /// The term.
-    term: &'t Words,
+    /// Those words, as they were heard: the plural, if it was one.
+    words: Words,
 }
 
 /// Every place in `text` that reads as one of `terms`, or as its plural.
-pub(crate) fn places<'t>(text: &str, terms: impl Iterator<Item = &'t Words>) -> Vec<Place<'t>> {
+pub(crate) fn places<'t>(text: &str, terms: impl Iterator<Item = &'t Words>) -> Vec<Place> {
     let (spans, heard): (Vec<Range<usize>>, Vec<String>) = repeat::spans(text)
         .into_iter()
         .map(|(span, word)| (span, without_apostrophes(word)))
@@ -111,24 +128,25 @@ pub(crate) fn places<'t>(text: &str, terms: impl Iterator<Item = &'t Words>) -> 
             let last = at + term.0.len() - 1;
             out.push(Place {
                 span: spans[at].start..spans[last].end,
-                term,
+                words: Words(heard[at..=last].to_vec()),
             });
         }
     }
     out
 }
 
-impl Place<'_> {
+impl Place {
     /// Whether putting `term` in place of the text at `window` keeps what
     /// this place already reads as: the window doesn't touch it, or it
-    /// holds all of it and more, and `term` holds this place's term beside
-    /// other words ("congestive heart failure" for "congested heart
-    /// failure", where "heart failure" is a term too).
+    /// holds all of it and more, and `term` holds this place's words, plural
+    /// or not, beside others ("congestive heart failure" for "congested
+    /// heart failure", where "heart failure" is a term too, but not for
+    /// "congested heart failures").
     pub(crate) fn kept_by(&self, window: &Range<usize>, term: &Words) -> bool {
         let apart = window.end <= self.span.start || self.span.end <= window.start;
         let wider =
             window.start <= self.span.start && self.span.end <= window.end && *window != self.span;
-        apart || (wider && holds_term(term, self.term))
+        apart || (wider && holds_term(term, &self.words))
     }
 }
 

@@ -28,6 +28,7 @@
 //! | 16 | the gate's read-twice refusal, `proposal.gate` `reads-twice` (the table rebuilt, its rows kept) |
 //! | 17 | a shown card superseded by a later fix, `proposal.outcome` `superseded` (the table rebuilt, its rows kept; unreviewed cards on words a fix changed are superseded) |
 //! | 18 | a fix not yet written that a run's end dropped, `proposal.outcome` `overruled` or `doubled` (the table rebuilt, its rows kept) |
+//! | 19 | the gate's refusal of a term already heard, `proposal.gate` `term-heard` (the table rebuilt, its rows kept) |
 //!
 //! # The per-session stores
 //!

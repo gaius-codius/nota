@@ -28,9 +28,12 @@
 //!    whole, is kept, even after an earlier listed "mahi" (the term a
 //!    candidate names, below);
 //! 6. the heard words don't hold that gate term already, in its plural
-//!    ("dinosaurs" for "dinosaur"): the gate would refuse it, since the fix
-//!    would lose the plural ([`crate::Rejection::TermHeard`]). Rule 2 drops
-//!    the ones that hold it as it's listed.
+//!    ("dinosaurs" for "dinosaur"), which the gate would refuse
+//!    ([`crate::Rejection::TermHeard`]); nor does the difference lose the
+//!    plural of another listed term it brings in ("dinosaur amlodipine" for
+//!    "dinosaurs amylodipin"), which the gate can't see. A difference that
+//!    changes only an apostrophe loses neither, and passes ("Wallace's" for
+//!    "Wallaces"). Rule 2 drops the ones that hold a term as it's listed.
 //!
 //! A sentence the beam pass drops is a difference with no boosted words, so
 //! rule 1 refuses it: the beam's known habit of losing whole sentences can't
@@ -46,9 +49,8 @@
 //!   C1 keeps them, as every other check does.
 //! - **Each candidate names its term:** the first listed term, in list
 //!   order, one of whose listed words is among the boosted words, and that
-//!   word; of those terms, the first whose gate term holds every doubled
-//!   run in the boosted words (rule 5) comes first, as the gate picks
-//!   among its offers.
+//!   word; of those terms, the first whose gate term passes rules 5 and 6
+//!   comes first, as the gate picks among its offers.
 //! - **A chunk with more than [`MAX_WORDS`] words on either side gives no
 //!   candidates** ([`TooManyWords`]), which bounds the work; a final-pass
 //!   chunk is at most 25 s of speech, far shorter.
@@ -70,7 +72,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::gate::{SIMILARITY_MIN, holds};
-use crate::heard::{Words, holds_term};
+use crate::heard::{Words, loses_plural, loses_to};
 use crate::repeat::{doubles_outside, repeats_after, repeats_before};
 use crate::similarity::{Block, Region, letter_similarity, longest_match};
 
@@ -220,14 +222,12 @@ pub fn propose(
         .filter(|c| !repeats_after(&heard[c.heard.end..].join(" "), &c.replacement))
         // Rule 5.
         .filter(|c| !doubles_outside(&c.replacement, c.gate_term()))
-        // Rule 6.
-        .filter(|c| !holds_term(&Words::of(&c.heard_text), &Words::of(c.gate_term())))
         .collect())
 }
 
 /// The candidate for the difference that replaces `heard[old]` with
 /// `boosted[new]` (`a` and `b` the same words normalised), if rules 1 to 3
-/// keep it.
+/// and 6 keep it.
 fn candidate(
     heard: &[&str],
     boosted: &[&str],
@@ -245,13 +245,31 @@ fn candidate(
     }
     let heard_text = heard[old.clone()].join(" ");
     let replacement = boosted[new].join(" ");
+    // Rule 6. The gate is given one term, so another's plural is seen only
+    // here.
+    let (held, new_words) = (Words::of(&heard_text), Words::of(&replacement));
+    let gate_words = |(term, word)| Words::of(gate_term(&replacement, term, word));
+    if introduced
+        .iter()
+        .any(|&t| loses_plural(&held, &new_words, &gate_words(t)))
+    {
+        return None;
+    }
+    let kept = |t| !loses_to(&held, &new_words, &gate_words(t));
     // The term it names: the first whose gate term holds every doubled run
-    // in the replacement, as the gate picks among its offers, so an earlier
-    // "mahi" doesn't hide "mahi mahi" from rule 5; with none, the first.
+    // in the replacement and isn't heard already, as the gate picks among
+    // its offers, so an earlier "mahi" doesn't hide "mahi mahi" from rule 5;
+    // with none, the first.
     let (term, word) = introduced
         .into_iter()
-        .find(|(term, word)| !doubles_outside(&replacement, gate_term(&replacement, term, word)))
+        .find(|&(term, word)| {
+            kept((term, word))
+                && !doubles_outside(&replacement, gate_term(&replacement, term, word))
+        })
         .unwrap_or(first);
+    if !kept((term, word)) {
+        return None;
+    }
     // Rule 3. An insertion has no heard words, which C1 scores 0 against
     // any replacement with letters; a side C1 refuses gives nothing.
     let similarity = letter_similarity(&heard_text, &replacement).ok()?.value();

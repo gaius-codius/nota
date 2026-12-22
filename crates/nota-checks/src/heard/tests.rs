@@ -67,6 +67,11 @@ fn a_term_split_differently_is_not_held() {
 fn a_possessive_is_held() {
     assert!(holds("Burgess Shale's", "Burgess Shale"));
     assert!(holds("Darwin\u{2019}s", "Darwin"));
+    // After a letter that takes "es", as its plural does.
+    assert!(holds("Archaeopteryx's", "Archaeopteryx"));
+    assert!(holds("the virus's", "virus"));
+    // Not the misspelling that dropping the apostrophe would leave.
+    assert!(!holds("viruss", "virus"));
 }
 
 /// A term with no letters or digits is held by nothing.
@@ -108,7 +113,8 @@ fn a_longer_term_over_more_words_keeps_a_place() {
 }
 
 /// They aren't kept by a term that doesn't hold theirs, by a window that
-/// cuts them on either side, or by one that is just them, in the plural.
+/// cuts them on either side, or by one that is just them, in the plural; nor
+/// is a plural by a longer term in the singular.
 #[test]
 fn a_place_is_not_kept_by_part_of_it_or_another_term() {
     let longer = "congestive heart failure";
@@ -117,4 +123,9 @@ fn a_place_is_not_kept_by_part_of_it_or_another_term() {
     assert!(!kept(before, "congested heart", longer));
     assert!(!kept(after, "failure clinnic", "heart failure clinic"));
     assert!(!kept("two heart failures", "heart failures", longer));
+    assert!(!kept(
+        "congested heart failures",
+        "congested heart failures",
+        longer
+    ));
 }

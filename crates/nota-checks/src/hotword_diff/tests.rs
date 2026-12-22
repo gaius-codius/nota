@@ -102,6 +102,59 @@ fn a_term_is_not_proposed_for_its_plural() {
     );
 }
 
+/// A difference that only puts an apostrophe back loses nothing, as the gate
+/// finds, though without one "Wallaces" reads as a plural.
+#[test]
+fn a_term_is_proposed_for_its_missing_apostrophe() {
+    let got = found(
+        "past Wallaces line",
+        "past Wallace's line",
+        &["Wallace's Line"],
+    );
+    assert_eq!(
+        changes(&got),
+        ["Wallaces -> Wallace's (Wallace's Line, wallace)"]
+    );
+}
+
+/// Of two listed terms a difference brings in, the one not heard already
+/// names it, whichever is listed first, so the gate can let it through.
+#[test]
+fn a_term_not_heard_yet_names_the_difference() {
+    for list in [
+        ["Crohn's disease", "colitis"],
+        ["colitis", "Crohn's disease"],
+    ] {
+        let got = found("has Crohns collitis now", "has Crohn's colitis now", &list);
+        assert_eq!(
+            changes(&got),
+            ["Crohns collitis -> Crohn's colitis (colitis, colitis)"],
+            "{list:?}"
+        );
+    }
+    // With no other, the gate would refuse it.
+    let got = found(
+        "has Crohns collitis now",
+        "has Crohn's colitis now",
+        &["Crohn's disease"],
+    );
+    assert_eq!(changes(&got), Vec::<String>::new());
+}
+
+/// A difference that puts one term right and loses another's plural isn't
+/// proposed, whichever is listed first: the gate is given only one of them.
+#[test]
+fn a_difference_that_loses_another_terms_plural_is_not_proposed() {
+    for list in [["amlodipine", "dinosaur"], ["dinosaur", "amlodipine"]] {
+        let got = found(
+            "two dinosaurs amylodipin now",
+            "two dinosaur amlodipine now",
+            &list,
+        );
+        assert_eq!(changes(&got), Vec::<String>::new(), "{list:?}");
+    }
+}
+
 /// A difference that brings in a listed word but sounds unlike what was
 /// heard (C1 under 0.6) is refused: a long span replaced by one term.
 #[test]

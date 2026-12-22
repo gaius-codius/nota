@@ -28,8 +28,8 @@ fn bench_fixtures() -> PathBuf {
 
 /// The differences `propose.py` kept that nota drops, since the heard words
 /// hold the term's plural already and the fix would lose it (rule 6 of
-/// `src/hotword_diff.rs`), as `heard -> proposed` lines.
-const PLURALS_LOST: &[&str] = &["differentials the positive -> differential"];
+/// `src/hotword_diff.rs`): heard and proposed.
+const PLURALS_LOST: &[(&str, &str)] = &[("differentials the positive", "differential")];
 
 /// The text of `field` in `value`.
 fn text<'v>(value: &'v Value, field: &str) -> &'v str {
@@ -54,24 +54,26 @@ fn applied(heard: &[&str], candidates: &[HotwordCandidate]) -> String {
 
 /// What one run's chunks keep, as `heard -> proposed` lines, from the
 /// fixture without [`PLURALS_LOST`] (`want`) and from the diff (`got`), and
-/// the chunks whose applied text isn't as expected: `propose.py`'s, or, in a
-/// chunk with a difference left out, another.
+/// the chunks whose applied text isn't `propose.py`'s, with the heard words
+/// put back where a difference is left out.
 fn compare(chunks: &[Value], list: &HotwordList) -> (Vec<String>, Vec<String>, Vec<String>) {
     let (mut want, mut got, mut texts) = (Vec::new(), Vec::new(), Vec::new());
     for chunk in chunks {
         let heard: Vec<&str> = text(chunk, "greedy").split_whitespace().collect();
         let boosted: Vec<&str> = text(chunk, "biased").split_whitespace().collect();
         let found = hotword_candidates(&heard, &boosted, list).unwrap();
-        let mut left_out = false;
+        let mut result = text(chunk, "result").to_owned();
         for d in chunk["diffs"].as_array().unwrap() {
-            let line = format!("{} -> {}", text(d, "heard"), text(d, "proposed"));
             if !d["kept"].as_bool().unwrap() {
                 continue;
             }
-            if PLURALS_LOST.contains(&line.as_str()) {
-                left_out = true;
+            let (heard, proposed) = (text(d, "heard"), text(d, "proposed"));
+            if PLURALS_LOST.contains(&(heard, proposed)) {
+                // Said once, so there's one place to put the words back.
+                assert_eq!(result.matches(proposed).count(), 1, "{proposed}"); // check-bound
+                result = result.replacen(proposed, heard, 1);
             } else {
-                want.push(line);
+                want.push(format!("{heard} -> {proposed}"));
             }
         }
         got.extend(
@@ -79,7 +81,7 @@ fn compare(chunks: &[Value], list: &HotwordList) -> (Vec<String>, Vec<String>, V
                 .iter()
                 .map(|c| format!("{} -> {}", c.heard_text, c.replacement)),
         );
-        if (applied(&heard, &found) != text(chunk, "result")) != left_out {
+        if applied(&heard, &found) != result {
             texts.push(format!("chunk {} of {}", chunk["chunk"], chunk["excerpt"]));
         }
     }

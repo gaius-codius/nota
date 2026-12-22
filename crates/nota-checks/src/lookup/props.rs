@@ -8,7 +8,7 @@
 //! - no candidate's term repeats the words just before its window, nor
 //!   those just after it, and so no fix the gate applies on a yes to each
 //!   candidate does;
-//! - no candidate's window holds its term already, beside other words, in
+//! - no candidate's words in the chunk hold its term already, beside other words, in
 //!   a hyphenated word or in its plural, and the gate refuses no yes to a
 //!   candidate for that.
 
@@ -281,13 +281,13 @@ proptest! {
 }
 
 proptest! {
-    /// No candidate's window holds its term already, and so the gate
+    /// No candidate's words in the chunk hold its term already, and so the gate
     /// refuses no yes to one for that.
     #[test]
     fn no_candidate_is_there_already(terms in any_terms(), text in any_planted_right_text()) {
         let found = find(&terms, &text);
         for c in &found {
-            prop_assert!(!plain_holds(c.window(), c.term()), "{:?}", c);
+            prop_assert!(!plain_holds(&text[c.span()], c.term()), "{:?}", c);
         }
         let gated = gate(&text, &offered(&found), &yeses(&found));
         for decision in gated.decisions() {
