@@ -267,3 +267,19 @@ fn a_written_term_is_found_with_its_plural() {
     assert_eq!(found("Priapulids", "priapulid"), Some("Priapulids"));
     assert_eq!(found("Two PHYLOGENIES", "Phylogeny"), Some("PHYLOGENIES"));
 }
+
+/// Words exactly on a limit, or tied, are read as the docs say: a plural
+/// at `RARE_ZIPF` ("codas") is known, as is a singular there ("tegu"); a
+/// singular rarer by `SINGULAR_GAP` (that of "jenkins") isn't far rarer, nor is one
+/// rarer by less ("footstep"); and a tie goes to the first regular plural.
+#[test]
+fn a_word_on_a_limit_is_known() {
+    assert_written(&[
+        ("koders", "coda", "codas"),
+        ("tegus", "tegument", "teguments"),
+        ("jenkins", "junction", "junctions"),
+        ("footsteps", "epitope", "epitopes"),
+        ("uteruses", "uterus", "uteruses"),
+        ("bdellos", "bdello", "bdellos"),
+    ]);
+}
