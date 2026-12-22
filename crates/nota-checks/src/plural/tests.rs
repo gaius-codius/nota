@@ -44,6 +44,8 @@ fn words_not_plural_write_the_term_as_listed() {
         ("priopulid's", "priapulid", "priapulid"),
         ("priopulid\u{2019}s", "priapulid", "priapulid"),
         ("as", "assay", "assay"),
+        ("vitamin ks", "vitamer", "vitamer"),
+        ("priopuliss", "priapulid", "priapulid"),
         ("priopulids 2", "priapulid", "priapulid"),
         ("--", "priapulid", "priapulid"),
     ]);
@@ -58,6 +60,7 @@ fn an_everyday_word_is_a_plural_only_of_a_known_word() {
         ("always", "allele", "allele"),
         ("series", "ceramide", "ceramide"),
         ("nailers", "inhaler", "inhalers"),
+        ("loaves", "lobe", "lobes"),
         ("bodies", "antibody", "antibodies"),
         ("boxes", "botox", "botoxes"),
     ]);
@@ -163,6 +166,33 @@ fn an_unrelated_word_is_not_an_irregular_plural() {
         ("jeenuses", "genus", "genus"),
         ("sighnuses", "sinus", "sinuses"),
     ]);
+}
+
+/// A word stays as listed where the list has its irregular plural as the
+/// commoner, though it has the regular one too.
+#[test]
+fn a_commoner_irregular_plural_leaves_the_term_as_listed() {
+    let terms = [
+        "curriculum",
+        "criterion",
+        "phenomenon",
+        "ganglion",
+        "protozoon",
+        "automaton",
+        "polyhedron",
+        "supernova",
+        "cortex",
+        "knife",
+        "fireman",
+        "mouse",
+        "woodlouse",
+        "goose",
+    ];
+    for term in terms {
+        assert_eq!(written(&format!("{term}s"), term), term);
+        assert_eq!(written(&format!("{term}es"), term), term);
+    }
+    assert_eq!(written("faxes", "fax"), "faxes");
 }
 
 /// A term that's plural already, or a species' name, gains no "s".

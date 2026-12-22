@@ -88,7 +88,7 @@ fn is_singular(list: &WordList, word: &str) -> bool {
     let own_plural = common(list, &format!("{word}es")) >= RARE_ZIPF;
     own_plural
         || (known >= EVERYDAY_ZIPF && far_rarer)
-        || (ends(word, &["us", "is"]) && (singular < RARE_ZIPF || far_rarer))
+        || (ends(word, &["us", "is"]) && singular < RARE_ZIPF)
 }
 
 /// Whether `plural` adds a syllable to a word that ends in the sound of an
@@ -228,14 +228,9 @@ fn is_irregular(list: &WordList, singular: &str, regular: &str) -> bool {
         ("automaton", "automata"),
         ("hedron", "hedra"),
         ("a", "ae"),
-        ("a", "ata"),
-        ("is", "es"),
         ("us", "i"),
-        ("us", "era"),
-        ("us", "ora"),
         ("ex", "ices"),
         ("ix", "ices"),
-        ("ax", "aces"),
         ("eaf", "eaves"),
         ("lf", "lves"),
         ("ife", "ives"),
