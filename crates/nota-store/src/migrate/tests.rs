@@ -41,7 +41,7 @@ fn a_new_file_gets_the_current_schema() {
     let dir = TestDir::new("fresh");
     let store = Store::open(&dir.db()).unwrap();
     assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
-    assert_eq!(STEPS.len(), 18);
+    assert_eq!(STEPS.len(), 19);
     assert_eq!(STEPS.len(), usize::try_from(VERSION - FIRST + 1).unwrap());
     // Opening again changes nothing.
     drop(store);
@@ -1584,6 +1584,83 @@ fn version_18_upgrades_to_19_keeping_its_proposals_unchanged() {
     for sql in [
         "DELETE FROM proposal",
         "UPDATE proposal SET gate = 'term-heard' WHERE gate = 'dissimilar'",
+        "UPDATE proposal SET outcome = 'overruled' WHERE id = 3",
+        "UPDATE proposal SET outcome = 'applied' WHERE id = 101",
+        "INSERT INTO proposal SELECT * FROM proposal WHERE id = 1",
+        "UPDATE proposal SET applied_in = NULL WHERE id = 3",
+        "UPDATE proposal SET review = 'rejected' WHERE id = 3",
+    ] {
+        assert!(refused(&conn, sql), "{sql}");
+    }
+    // The moves an outcome may still make: a yes to rank becomes a card, a
+    // card is superseded, and an unwritten fix is dropped.
+    for sql in [
+        "UPDATE proposal SET outcome = 'card' WHERE outcome = 'to-rank'",
+        "UPDATE proposal SET outcome = 'superseded' WHERE outcome = 'card' AND review IS NULL",
+        "UPDATE proposal SET outcome = 'overruled' WHERE id = 100",
+    ] {
+        assert!(conn.execute(sql, []).unwrap() > 0, "{sql}");
+    }
+    let index: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_schema WHERE name = 'proposal_by_session'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(index, 1);
+}
+
+/// A version 19 library keeps every proposal row as it was, a dropped fix
+/// and a refusal of a term heard already among them, when the proposal
+/// table is rebuilt to take the refusal of a yes on known words; one then
+/// goes in and reads back, and the rebuilt table's keys and guards hold.
+#[test]
+fn version_19_upgrades_to_20_keeping_its_proposals_unchanged() {
+    let dir = TestDir::new("v19");
+    old_library_with_proposals(&dir.db(), 19);
+    // Rows 100 and 101: row 3's fix as a run stopped before its end leaves
+    // it, and one that a run's end dropped. Row 102: a yes to rank that the
+    // gate refused by the rule version 19 added.
+    raw(&dir.db())
+        .execute_batch(
+            "CREATE TEMP TABLE copied AS SELECT * FROM proposal WHERE id = 3;
+             UPDATE copied SET id = 100, applied_in = NULL, review = NULL;
+             INSERT INTO proposal SELECT * FROM copied;
+             UPDATE copied SET id = 101, outcome = 'doubled';
+             INSERT INTO proposal SELECT * FROM copied;
+             UPDATE copied SET id = 102, gate = 'term-heard', outcome = 'to-rank';
+             INSERT INTO proposal SELECT * FROM copied;",
+        )
+        .unwrap();
+    let before = proposal_rows(&dir.db());
+    let mut store = Store::open(&dir.db()).unwrap();
+    assert_eq!(store.pragma_text("user_version"), VERSION.to_string());
+    assert_eq!(proposal_rows(&dir.db()), before);
+    let one = SessionId::new(1);
+    let mut new = hotword_proposal();
+    new.decided = crate::Decided::Refused {
+        yes: None,
+        rule: crate::Refusal::KnownWords,
+        similarity: Some(0.8),
+    };
+    store
+        .add_proposals(one, std::slice::from_ref(&new))
+        .unwrap();
+    let read = store.proposals(one).unwrap();
+    assert_eq!(read.len(), before.len() + 1);
+    assert_eq!(read[before.len()].decided, new.decided);
+    drop(store);
+    let conn = raw(&dir.db());
+    let broken: i64 = conn
+        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(broken, 0);
+    for sql in [
+        "DELETE FROM proposal",
+        "UPDATE proposal SET gate = 'known-words' WHERE gate = 'term-heard'",
         "UPDATE proposal SET outcome = 'overruled' WHERE id = 3",
         "UPDATE proposal SET outcome = 'applied' WHERE id = 101",
         "INSERT INTO proposal SELECT * FROM proposal WHERE id = 1",

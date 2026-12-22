@@ -1145,7 +1145,7 @@ fn proposals_record_their_thresholds() {
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
     assert_eq!(
         fixture.proposals()[0].proposed.thresholds,
-        "similarity_min=0.6;keep=0.58;keep_rare=0.42;max_candidates=6;card_every_s=300;\
+        "similarity_min=0.6;keep=0.58;keep_rare=0.42;max_candidates=6;known_zipf=1.5;card_every_s=300;\
          precheck=off"
     );
 }
@@ -1181,13 +1181,15 @@ const STATINS: &str = "start the stat ins";
 /// the term and the rewritten words.
 #[test]
 fn a_hotword_offer_is_asked_gated_and_applied() {
-    let fixture = Fixture::new("hotword-applied", &[STATINS], &["statins"]);
+    // "sttn" is too short for the lookup to offer, and not a known word, so
+    // a yes on it can be applied.
+    let fixture = Fixture::new("hotword-applied", &["start the sttn"], &["statins"]);
     fixture.boosted(&[Some("start the Statins")]);
-    let fake = Fake::saying_yes([("stat ins", "Statins")]);
+    let fake = Fake::saying_yes([("sttn", "Statins")]);
     let mut clean_up = fixture.clean_up(Gives::Fake(fake.clone()));
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
     // The lookup offers nothing here: the one question is the diff's.
-    assert_eq!(asked(&fake), [["stat ins -> Statins"]]);
+    assert_eq!(asked(&fake), [["sttn -> Statins"]]);
     assert_eq!(fixture.shown(), ["start the Statins"]);
     let proposals = fixture.proposals();
     let [p] = &proposals[..] else {
@@ -1200,7 +1202,7 @@ fn a_hotword_offer_is_asked_gated_and_applied() {
             p.proposed.replacement.as_str(),
             p.proposed.found,
         ),
-        ("stat ins", "statins", "Statins", nota_store::Found::Hotword)
+        ("sttn", "statins", "Statins", nota_store::Found::Hotword)
     );
     assert!(matches!(p.outcome, Outcome::Applied(Some(_))), "{p:?}");
     assert!(matches!(
@@ -1223,11 +1225,12 @@ fn a_hotword_offer_of_one_word_of_a_term_passes_the_gate() {
 }
 
 /// A yes on a diff's offer that the gate refuses changes nothing: here the
-/// lookup's fix on overlapping words is placed first, so the diff's is
-/// refused as already changed, and is a card.
+/// lookup's fix on overlapping words, a pair the user taught, is placed
+/// first, so the diff's is refused as already changed, and is a card.
 #[test]
 fn a_hotword_offer_the_gate_refuses_changes_nothing() {
     let fixture = Fixture::new("hotword-refused", &["check the samples now"], &["sampler"]);
+    learn(&fixture, "samples now", "sampler");
     fixture.boosted(&[Some("check the sampler now")]);
     let fake = Fake::saying_yes([("samples now", "sampler"), ("samples", "samplers")]);
     let mut clean_up = fixture.clean_up(Gives::Fake(fake.clone()));
@@ -1259,31 +1262,31 @@ fn a_hotword_offer_the_gate_refuses_changes_nothing() {
 }
 
 /// A yes on a diff's offer is placed at the words the diff named: here the
-/// beam changed the second "stat ins" of two, and the fix goes there, not
+/// beam changed the second "sttn" of two, and the fix goes there, not
 /// at the first, which the lookup also offered and the decider said no to.
 #[test]
 fn a_hotword_offer_is_placed_at_its_own_words() {
-    let text = "stop the stat ins now and start the stat ins later";
+    let text = "stop the sttn now and start the sttn later";
     let fixture = Fixture::new("hotword-repeated", &[text], &["statins"]);
-    fixture.boosted(&[Some("stop the stat ins now and start the statins later")]);
-    let fake = Fake::saying_yes([("stat ins", "statins")]);
+    fixture.boosted(&[Some("stop the sttn now and start the statins later")]);
+    let fake = Fake::saying_yes([("sttn", "statins")]);
     let mut clean_up = fixture.clean_up(Gives::Fake(fake.clone()));
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
-    // The lookup's own offer, on the first "stat ins now", is a no.
+    // The lookup's own offer, on the first "sttn now", is a no.
     assert_eq!(
         asked(&fake),
-        [["stat ins now -> statins", "stat ins -> statins (2 of 2)"]]
+        [["sttn now -> statins", "sttn -> statins (2 of 2)"]]
     );
     let proposals = fixture.proposals();
     let [_, p] = &proposals[..] else {
         panic!("{proposals:?}")
     };
     assert_eq!(p.proposed.found, nota_store::Found::Hotword);
-    assert_eq!(p.proposed.words, WordSpan::new(8, 9).unwrap());
+    assert_eq!(p.proposed.words, WordSpan::new(7, 7).unwrap());
     assert!(matches!(p.outcome, Outcome::Applied(Some(_))), "{p:?}");
     assert_eq!(
         fixture.shown(),
-        ["stop the stat ins now and start the statins later"]
+        ["stop the sttn now and start the statins later"]
     );
 }
 
@@ -1794,19 +1797,22 @@ fn a_change_of_two_fixes_is_held_once() {
 fn a_hotword_offer_of_a_doubled_term_is_applied() {
     let fixture = Fixture::new(
         "hotword-doubled",
-        &["she had may he may he once"],
+        &["she had ma hhie ma hhie once"],
         &["mahi mahi"],
     );
     fixture.boosted(&[Some("she had mahi mahi once")]);
-    let fake = Fake::saying_yes([("may he may he", "mahi mahi")]);
+    let fake = Fake::saying_yes([("ma hhie ma hhie", "mahi mahi")]);
     let mut clean_up = fixture.clean_up(Gives::Fake(fake.clone()));
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
-    // The diff's offer, not the lookup's: the lookup's term was always the
-    // whole term.
-    assert_eq!(asked(&fake), [["may he may he -> mahi mahi"]]);
+    // The yes is on the diff's offer, not the lookup's on three of the
+    // words: the lookup's term was always the whole term.
+    assert_eq!(
+        asked(&fake),
+        [["ma hhie ma -> mahi mahi", "ma hhie ma hhie -> mahi mahi"]]
+    );
     assert!(
         matches!(
-            decided_on(&fixture, "may he may he", "mahi mahi"),
+            decided_on(&fixture, "ma hhie ma hhie", "mahi mahi"),
             Decided::Applied { .. }
         ),
         "{:?}",
@@ -2543,11 +2549,11 @@ fn on_review(fixture: &Fixture, heard: &str, term: &str, review: OnReview<'_>) {
         .unwrap();
 }
 
-/// The diff's "statins daily" for "stat ins dealy", on the term
+/// The diff's "statins daily" for "stat ins daelly", on the term
 /// "statins", which the lookup doesn't offer: its heard words and term.
 /// Its text starts with "statins" and goes on, so just after a "statins"
 /// it reads that word twice.
-const STATIN: (&str, &str) = ("stat ins dealy", "statins");
+const STATIN: (&str, &str) = ("stat ins daelly", "statins");
 
 /// The text the diff's [`STATIN`] puts in, which the decider is asked
 /// about.
@@ -2581,7 +2587,7 @@ fn review_then_hotword(
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
     assert_eq!(
         asked(&fake),
-        [["stat ins dealy -> statins daily"]],
+        [["stat ins daelly -> statins daily"]],
         "{:?}",
         outcomes(&fixture)
     );
@@ -2595,7 +2601,7 @@ fn review_then_hotword(
 fn a_later_yes_after_a_card_accepted_on_review_is_refused_as_reading_twice() {
     let fixture = review_then_hotword(
         "review-accept",
-        "start tapir stat ins dealy today",
+        "start tapir stat ins daelly today",
         ("tapir", "statins"),
         OnReview::Accept,
         "start tapir statins daily today",
@@ -2605,7 +2611,7 @@ fn a_later_yes_after_a_card_accepted_on_review_is_refused_as_reading_twice() {
         "{:?}",
         fixture.proposals()
     );
-    assert_eq!(fixture.shown(), ["start statins stat ins dealy today"]);
+    assert_eq!(fixture.shown(), ["start statins stat ins daelly today"]);
 }
 
 /// Acceptance (#360): a word the user typed on a card is in place for a
@@ -2615,7 +2621,7 @@ fn a_later_yes_after_a_card_accepted_on_review_is_refused_as_reading_twice() {
 fn a_later_yes_after_a_word_typed_on_review_is_refused_as_reading_twice() {
     let fixture = review_then_hotword(
         "review-typed",
-        "start tapir stat ins dealy today",
+        "start tapir stat ins daelly today",
         ("tapir", "tableau"),
         OnReview::Type("statins"),
         "start tapir statins daily today",
@@ -2625,7 +2631,7 @@ fn a_later_yes_after_a_word_typed_on_review_is_refused_as_reading_twice() {
         "{:?}",
         fixture.proposals()
     );
-    assert_eq!(fixture.shown(), ["start statins stat ins dealy today"]);
+    assert_eq!(fixture.shown(), ["start statins stat ins daelly today"]);
 }
 
 /// Acceptance (#360): a fix the user undid on Review is no longer in
@@ -2635,7 +2641,7 @@ fn a_later_yes_after_a_word_typed_on_review_is_refused_as_reading_twice() {
 fn a_later_yes_after_a_fix_undone_on_review_is_applied() {
     let fixture = review_then_hotword(
         "review-undo",
-        "start statinz stat ins dealy today",
+        "start statinz stat ins daelly today",
         ("statinz", "statins"),
         OnReview::Undo,
         "start statinz statins daily today",
@@ -2657,7 +2663,7 @@ fn a_later_yes_after_a_fix_undone_on_review_is_applied() {
 fn a_later_yes_after_a_card_kept_on_review_is_applied() {
     let fixture = review_then_hotword(
         "review-keep",
-        "start tapir stat ins dealy today",
+        "start tapir stat ins daelly today",
         ("tapir", "statins"),
         OnReview::Keep,
         "start tapir statins daily today",
@@ -2868,7 +2874,7 @@ fn a_review_undo_on_an_unwritten_fixs_words_is_kept() {
 fn an_unwritten_fix_that_now_reads_twice_beside_a_review_accept_is_dropped() {
     let fixture = Fixture::new(
         "unwritten-accept-beside",
-        &["start tapir stat ins dealy today"],
+        &["start tapir stat ins daelly today"],
         &["amlodipine"],
     );
     learn(&fixture, "tapir", "statins");
@@ -2881,7 +2887,7 @@ fn an_unwritten_fix_that_now_reads_twice_beside_a_review_accept_is_dropped() {
     );
     on_review(&fixture, "tapir", "statins", OnReview::Accept);
     run_to_its_end(&fixture);
-    assert_eq!(fixture.shown(), ["start statins stat ins dealy today"]);
+    assert_eq!(fixture.shown(), ["start statins stat ins daelly today"]);
     assert_eq!(
         outcome_of(&fixture, STATIN.0, STATIN_TEXT),
         Outcome::Dropped(Dropped::ReadsTwice)
@@ -3072,12 +3078,12 @@ fn a_hotword_offer_on_a_plural_writes_the_terms_plural() {
 /// A hotword offer on a plural is asked, gated and written in the plural.
 #[test]
 fn a_hotword_fix_on_a_plural_is_written_in_the_plural() {
-    let fixture = Fixture::new("plural-hotword", &["start the samples"], &["sampler"]);
-    fixture.boosted(&[Some("start the Sampler")]);
-    let fake = Fake::saying_yes([("samples", "Samplers")]);
+    let fixture = Fixture::new("plural-hotword", &["start the stns"], &["statin"]);
+    fixture.boosted(&[Some("start the Statin")]);
+    let fake = Fake::saying_yes([("stns", "Statins")]);
     let mut clean_up = fixture.clean_up(Gives::Fake(fake));
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
-    assert_eq!(fixture.shown(), ["start the Samplers"]);
+    assert_eq!(fixture.shown(), ["start the Statins"]);
 }
 
 /// A word only the user's pair gives is written as the pair has it when
@@ -3099,4 +3105,157 @@ fn a_learned_word_is_written_as_typed() {
     let mut clean_up = fixture.clean_up(Gives::Fake(fake));
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
     assert_eq!(fixture.shown(), ["the ankle fracture and the priapulids"]);
+}
+
+/// The rule each of `fixture`'s proposals was refused by, with its heard
+/// words and outcome; none for one the gate let through or never saw.
+fn refusals(fixture: &Fixture) -> Vec<(String, Option<Refusal>, Outcome)> {
+    fixture
+        .proposals()
+        .into_iter()
+        .map(|p| {
+            let rule = match p.decided {
+                Decided::Refused { rule, .. } => Some(rule),
+                _ => None,
+            };
+            (p.proposed.heard, rule, p.outcome)
+        })
+        .collect()
+}
+
+/// Acceptance (#396): a yes to a scored candidate whose heard words are all
+/// known changes nothing and is a card, stored with that as its reason.
+#[test]
+fn a_yes_on_known_words_is_a_card() {
+    let fixture = Fixture::new("known-scored", &["use the nailer twice"], &["inhaler"]);
+    run_saying_yes(&fixture, "nailer", "inhaler");
+    assert_eq!(fixture.shown(), ["use the nailer twice"]);
+    assert_eq!(
+        refusals(&fixture),
+        [(
+            "nailer".to_owned(),
+            Some(Refusal::KnownWords),
+            Outcome::Card
+        )]
+    );
+}
+
+/// Acceptance (#396): so is a yes to the hotword diff's offer on words that
+/// are all known.
+#[test]
+fn a_hotword_yes_on_known_words_is_a_card() {
+    let fixture = Fixture::new("known-hotword", &[STATINS], &["statins"]);
+    fixture.boosted(&[Some("start the Statins")]);
+    run_saying_yes(&fixture, "stat ins", "Statins");
+    assert_eq!(fixture.shown(), [STATINS]);
+    assert_eq!(
+        refusals(&fixture),
+        [(
+            "stat ins".to_owned(),
+            Some(Refusal::KnownWords),
+            Outcome::Card
+        )]
+    );
+}
+
+/// Acceptance (#396): one nearly unknown word among the heard ones is
+/// enough for a yes to be applied, as before.
+#[test]
+fn a_yes_with_one_unknown_word_is_applied() {
+    let fixture = Fixture::new(
+        "known-mixed",
+        &["start amylo dipping daily"],
+        &["amlodipine"],
+    );
+    let english = English::new().unwrap();
+    assert_eq!(heard_words(&english, "dipping"), HeardWords::AllKnown);
+    run_saying_yes(&fixture, "amylo dipping", "amlodipine");
+    assert_eq!(fixture.shown(), ["start amlodipine daily"]);
+}
+
+/// Acceptance (#396): a yes to a listed mishearing is applied though its
+/// words are all known: a pair the user taught, or an alias in the pack.
+#[test]
+fn a_yes_on_a_listed_mishearing_of_known_words_is_applied() {
+    let taught = Fixture::new("known-taught", &["use the nailer twice"], &["inhaler"]);
+    learn(&taught, "nailer", "inhaler");
+    let listed = Fixture::new(
+        "known-alias",
+        &["use the nailer twice"],
+        &["inhaler\tnailer"],
+    );
+    for fixture in [taught, listed] {
+        run_saying_yes(&fixture, "nailer", "inhaler");
+        assert_eq!(
+            fixture.proposals()[0].proposed.found,
+            nota_store::Found::Alias
+        );
+        assert_eq!(fixture.shown(), ["use the inhaler twice"]);
+    }
+}
+
+/// A learned term matched by its sound on other words than the pair's is a
+/// scored candidate like any other, so known words stop it.
+#[test]
+fn a_learned_term_scored_on_other_known_words_is_a_card() {
+    let fixture = Fixture::new("known-learned", &["use the nailer twice"], &["amlodipine"]);
+    learn(&fixture, "in hailer", "inhaler");
+    run_saying_yes(&fixture, "nailer", "inhaler");
+    assert_eq!(fixture.proposals()[0].proposed.origin, Origin::Learned);
+    assert_eq!(fixture.shown(), ["use the nailer twice"]);
+    assert_eq!(
+        refusals(&fixture),
+        [(
+            "nailer".to_owned(),
+            Some(Refusal::KnownWords),
+            Outcome::Card
+        )]
+    );
+}
+
+/// The lookup's yes and the hotword diff's on overlapping known words ask
+/// about one place: with room for two cards, the likelier is a card and the
+/// other isn't.
+#[test]
+fn two_yeses_on_the_same_known_words_make_one_card() {
+    // 6.5 minutes: room for two.
+    let mut chunks = vec!["check the samples now"];
+    chunks.extend(["the end"; 12]);
+    let fixture = Fixture::new("known-overlap", &chunks, &["sampler"]);
+    fixture.boosted(&[Some("check the sampler now")]);
+    let fake = Fake::with_probabilities([
+        ("samples now", "sampler", Some(0.8)),
+        ("samples", "samplers", Some(0.9)),
+    ]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    let known = Some(Refusal::KnownWords);
+    assert_eq!(
+        refusals(&fixture),
+        [
+            ("samples now".to_owned(), known, Outcome::OverCap),
+            ("samples".to_owned(), known, Outcome::Card),
+        ]
+    );
+}
+
+/// Acceptance (#396): cards for known words share the cap with the rest: a
+/// session with room for one shows the first of two equal yeses and stores
+/// the other as over it, its reason kept.
+#[test]
+fn cards_for_known_words_keep_to_the_cap() {
+    let fixture = Fixture::new(
+        "known-cap",
+        &["use the nailer twice", "the nailer again"],
+        &["inhaler"],
+    );
+    run_saying_yes(&fixture, "nailer", "inhaler");
+    let known = Some(Refusal::KnownWords);
+    assert_eq!(
+        refusals(&fixture),
+        [
+            ("nailer".to_owned(), known, Outcome::Card),
+            ("nailer".to_owned(), known, Outcome::OverCap),
+        ]
+    );
 }

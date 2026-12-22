@@ -33,30 +33,75 @@ fn read(path: &Path) -> Value {
     serde_json::from_str(&text).expect("fixture is JSON")
 }
 
-/// The bench chunks nota deliberately reads otherwise: excerpt, chunk, the
-/// bench's text there and nota's.
+/// The pick run without facts, the reference.
+const NO_FACTS: &str = "q5-pick-nofacts";
+
+/// The pick run with facts.
+const FACTS: &str = "q5-pick";
+
+/// A place nota deliberately reads otherwise than the bench did.
+struct Difference {
+    /// The runs whose fixes meet it.
+    runs: &'static [&'static str],
+    /// The excerpt and chunk.
+    at: (u64, u64),
+    /// The bench's text there.
+    bench: &'static str,
+    /// nota's.
+    nota: &'static str,
+}
+
+/// A difference both runs meet.
+const fn both(at: (u64, u64), bench: &'static str, nota: &'static str) -> Difference {
+    let runs = &[NO_FACTS, FACTS];
+    Difference {
+        runs,
+        at,
+        bench,
+        nota,
+    }
+}
+
+/// A difference only the reference run meets: the decider said no there
+/// when it had facts.
+const fn no_facts(at: (u64, u64), bench: &'static str, nota: &'static str) -> Difference {
+    let runs = &[NO_FACTS];
+    Difference {
+        runs,
+        at,
+        bench,
+        nota,
+    }
+}
+
+/// The bench chunks nota deliberately reads otherwise.
 /// - 8400/16: the fix repeats the words just before it, so nota's lookup
 ///   doesn't offer it (the code checks spec, C4, "New here").
 /// - 4800/11: the fix loses a plural, since the window holds the term
 ///   already, so the lookup doesn't offer it either (same place).
-/// - 4800/15: the bench looked for its window's words with one space
-///   between them, and missed them across a comma. nota finds them, since
-///   #359.
-const DIFFERENCES: &[(u64, u64, &str, &str)] = &[
-    (8400, 16, "type type 2 diabetes", "type 2 diabetes"),
-    (4800, 11, "caused by NSAID.", "caused by NSAIDs."),
-    (4800, 15, "breath, extension", "breathlessness"),
+/// - The rest: the heard words are all known, so the yes is a card and the
+///   text stays as heard (#396). Some of these fixes were right.
+const DIFFERENCES: &[Difference] = &[
+    both((8400, 16), "type type 2 diabetes", "type 2 diabetes"),
+    both((4800, 11), "caused by NSAID.", "caused by NSAIDs."),
+    no_facts((4800, 1), "pulmonary oedema only", "pulmonary edema only"),
+    both((4800, 2), "using amlodipine", "using a bloody pine"),
+    both((4800, 4), "could be oedema", "could be edema"),
+    no_facts((4800, 9), "amylo oedema", "amylo edema"),
+    both((4800, 14), "are preventer is", "are prevented use is"),
+    both((8400, 5), "the oedema is", "the edema is"),
+    both((8400, 12), "inhaler and increase", "Inhale and increase"),
 ];
 
-/// `want`, the bench's text for the chunk at `at`, with nota's text in
+/// `want`, run `tag`'s text for the chunk at `at`, with nota's text in
 /// place of the bench's where [`DIFFERENCES`] lists it. Each listed text
 /// must be in the bench's, so the list can't go stale unseen.
-fn with_differences(at: (u64, u64), want: &str) -> String {
+fn with_differences(tag: &str, at: (u64, u64), want: &str) -> String {
     let mut want = want.to_owned();
-    for &(excerpt, chunk, bench, nota) in DIFFERENCES {
-        if (excerpt, chunk) == at {
-            assert!(want.contains(bench), "{at:?} doesn't read {bench:?}");
-            want = want.replacen(bench, nota, 1);
+    for d in DIFFERENCES {
+        if d.at == at && d.runs.contains(&tag) {
+            assert!(want.contains(d.bench), "{at:?} doesn't read {:?}", d.bench);
+            want = want.replacen(d.bench, d.nota, 1);
         }
     }
     want
@@ -107,7 +152,7 @@ fn agrees_with(tag: &str, precheck: Precheck) -> Vec<Proposal> {
             chunk["excerpt"].as_u64().expect("an excerpt"),
             chunk["chunk"].as_u64().expect("a chunk"),
         );
-        let want = with_differences(at, chunk["result"].as_str().expect("a result"));
+        let want = with_differences(tag, at, chunk["result"].as_str().expect("a result"));
         if *got != want {
             wrong.push(format!("{at:?}\n  nota  {got}\n  bench {want}"));
         }
@@ -122,14 +167,14 @@ fn agrees_with(tag: &str, precheck: Precheck) -> Vec<Proposal> {
 #[test]
 #[ignore = "needs the local bench fixtures"]
 fn the_bench_reference_run_applies_the_same_fixes() {
-    agrees_with("q5-pick-nofacts", Precheck::Off);
+    agrees_with(NO_FACTS, Precheck::Off);
 }
 
 /// The pick run with facts does too.
 #[test]
 #[ignore = "needs the local bench fixtures"]
 fn the_bench_run_with_facts_applies_the_same_fixes() {
-    agrees_with("q5-pick", Precheck::Off);
+    agrees_with(FACTS, Precheck::Off);
 }
 
 /// With C3 on, the reference run still applies the same fixes and
@@ -150,8 +195,8 @@ fn the_bench_reference_run_applies_the_same_fixes_with_the_pre_check() {
     let by_key = |proposals: Vec<Proposal>| -> BTreeMap<_, _> {
         proposals.into_iter().map(|p| (key(&p), p)).collect()
     };
-    let off = by_key(agrees_with("q5-pick-nofacts", Precheck::Off));
-    let on = by_key(agrees_with("q5-pick-nofacts", Precheck::On));
+    let off = by_key(agrees_with(NO_FACTS, Precheck::Off));
+    let on = by_key(agrees_with(NO_FACTS, Precheck::On));
     assert_eq!(
         on.keys().collect::<Vec<_>>(),
         off.keys().collect::<Vec<_>>()

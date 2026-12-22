@@ -377,6 +377,59 @@ fn a_yes_on_a_term_heard_already_is_no_card() {
     assert_eq!(placing.over_cap, [proposals[0].id]);
 }
 
+/// `p`, on words `first` to `last`.
+fn on(mut p: NewProposal, first: u32, last: u32) -> NewProposal {
+    p.proposed.words = WordSpan::new(first, last).unwrap();
+    p.proposed.offered = p.proposed.words;
+    p
+}
+
+/// Of refused yeses on overlapping words only the best is a card, though
+/// there's room for more. One clear of every card is a card too, even if
+/// it overlaps one left out.
+#[test]
+fn overlapping_yeses_make_one_card() {
+    let (_dir, mut store) = library("one-place");
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                on(refused(4, "middle", Some(0.8), None, None), 4, 5),
+                on(refused(3, "best", Some(0.9), None, None), 3, 4),
+                on(refused(5, "clear", Some(0.7), None, None), 5, 6),
+            ],
+        )
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let [middle, best, clear] = [0, 1, 2].map(|i| proposals[i].id);
+    let placing = placing(&proposals, CARD_EVERY * 3, &[]);
+    assert_eq!(placing.cards, [best, clear]);
+    assert_eq!(placing.over_cap, [middle]);
+}
+
+/// A card already shown keeps its words from a later, better yes; the same
+/// words in another chunk are another place.
+#[test]
+fn a_yes_on_a_shown_cards_words_is_no_card() {
+    let (_dir, mut store) = library("shown-place");
+    store
+        .add_proposals(
+            SESSION,
+            &[
+                refused(4, "shown", Some(0.5), None, None),
+                on(refused(4, "same", Some(0.9), None, None), 4, 5),
+                refused(4, "elsewhere", Some(0.8), None, None),
+            ],
+        )
+        .unwrap();
+    let mut proposals = store.proposals(SESSION).unwrap();
+    proposals[0].outcome = Outcome::Card;
+    proposals[2].proposed.chunk.track = TrackId::new(1);
+    let placing = placing(&proposals, CARD_EVERY * 3, &[]);
+    assert_eq!(placing.cards, [proposals[2].id]);
+    assert_eq!(placing.over_cap, [proposals[1].id]);
+}
+
 /// Only a shared word leaves a yes out: one on the word just past a fix
 /// is ranked.
 #[test]

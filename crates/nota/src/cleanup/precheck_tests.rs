@@ -192,7 +192,7 @@ fn proposals_record_that_the_pre_check_ran() {
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
     assert_eq!(
         fixture.proposals()[0].proposed.thresholds,
-        "similarity_min=0.6;keep=0.58;keep_rare=0.42;max_candidates=6;card_every_s=300;\
+        "similarity_min=0.6;keep=0.58;keep_rare=0.42;max_candidates=6;known_zipf=1.5;card_every_s=300;\
          precheck=on;low_log_prob_percent=5"
     );
 }
@@ -202,8 +202,8 @@ fn proposals_record_that_the_pre_check_ran() {
 /// "amylo" as "amlodipine" scores under the minimum, the rest over it.
 const SESSION_CHUNKS: [&str; 5] = [
     "start amylo diping daily",
-    "her ankle amylo edema was worse",
-    "start amylo diping daily for her ankle amylo edema",
+    "her ankle amylo edemma was worse",
+    "start amylo diping daily for her ankle amylo edemma",
     "take hyper profen with food",
     "we went over the notes again",
 ];
@@ -220,9 +220,9 @@ fn compared(name: &str, precheck: Precheck) -> (BTreeMap<(String, String), Propo
     let yes = [
         (diping, "amylo diping", "amlodipine"),
         (edema, "amylo", "amlodipine"),
-        (edema, "edema", "oedema"),
+        (edema, "edemma", "oedema"),
         (both, "amylo diping", "amlodipine"),
-        (both, "edema", "oedema"),
+        (both, "edemma", "oedema"),
         (profen, "profen", "ibuprofen"),
     ];
     let fake = Fake::saying_yes_in(yes);
@@ -392,6 +392,7 @@ fn an_offer_too_long_for_a_question_is_not_skipped() {
             replacement: term.clone(),
             inside: term.clone(),
             term,
+            heard: HeardWords::Suspect,
             found: nota_store::Found::Alias,
             origin: Origin::Learned,
         }

@@ -693,7 +693,7 @@ pub(super) fn why(
         Decided::Applied { .. } => "the decider said yes, and the checks agreed".to_owned(),
         Decided::Unchanged { .. } => "the text already reads that way".to_owned(),
         Decided::Covered { .. } => "those words were already changed or reviewed".to_owned(),
-        Decided::Refused { rule, .. } => refused_why(*rule, outcome),
+        Decided::Refused { rule, .. } => refused_why(*rule, proposal, outcome, proposals),
         Decided::No { .. } => "the decider said no".to_owned(),
         Decided::NoAnswer(reason) => format!("no answer: {reason}"),
         Decided::GaveUp(reason) => format!("clean-up gave up: {reason}"),
@@ -733,7 +733,8 @@ fn superseded_why(
 
 /// Whether a proposal clean-up applied among `proposals`, in the text now
 /// or not, overlaps `proposal`'s words in its chunk: what clean-up checks
-/// when it supersedes a card for a fix on its words.
+/// when it supersedes a card, or leaves out a refused yes, for a fix on its
+/// words, but for a fix it dropped.
 fn fixed_once(proposal: &Proposal, proposals: &[Proposal]) -> bool {
     proposals.iter().any(|fix| {
         matches!(fix.outcome, Outcome::Applied(_))
@@ -742,15 +743,39 @@ fn fixed_once(proposal: &Proposal, proposals: &[Proposal]) -> bool {
     })
 }
 
-/// Why a yes the gate refused by `rule` stands at `outcome`: past the card
-/// cap, unless the rule itself kept it off the cards; otherwise the rule.
-fn refused_why(rule: Refusal, outcome: TermOutcome) -> String {
+/// Whether one of `proposals` that is or was a card overlaps `proposal`'s
+/// words in its chunk: clean-up shows one card for one place.
+fn asked_already(proposal: &Proposal, proposals: &[Proposal]) -> bool {
+    proposals.iter().any(|card| {
+        matches!(card.outcome, Outcome::Card | Outcome::Superseded)
+            && card.proposed.chunk == proposal.proposed.chunk
+            && card.proposed.words.overlaps(proposal.proposed.words)
+    })
+}
+
+/// Why `proposal`, a yes the gate refused by `rule`, stands at `outcome`.
+/// Over the cap, it's what kept it off the cards: the rule itself, a fix or
+/// another card of `proposals` on its words, or the cap. Otherwise it's the
+/// rule.
+fn refused_why(
+    rule: Refusal,
+    proposal: &Proposal,
+    outcome: TermOutcome,
+    proposals: &[Proposal],
+) -> String {
     let rule_says_more = matches!(
         rule,
         Refusal::ReadsTwice | Refusal::AlreadyChanged | Refusal::TermHeard
     );
     if outcome == TermOutcome::OverCap && !rule_says_more {
-        return "past the card cap".to_owned();
+        return if fixed_once(proposal, proposals) {
+            "another fix took these words"
+        } else if asked_already(proposal, proposals) {
+            "another card asks about these words"
+        } else {
+            "past the card cap"
+        }
+        .to_owned();
     }
     format!("the decider said yes, but {}", refusal_words(rule))
 }
@@ -767,6 +792,7 @@ pub(super) const fn refusal_words(rule: Refusal) -> &'static str {
         Refusal::AlreadyChanged => "those words were already changed",
         Refusal::ReadsTwice => "it would read words twice",
         Refusal::TermHeard => "the term is already there",
+        Refusal::KnownWords => "the words heard are all known words",
     }
 }
 

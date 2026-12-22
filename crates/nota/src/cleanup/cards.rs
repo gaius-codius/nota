@@ -27,6 +27,18 @@
 //! the cap, so the run can show another in its place. It stays stored.
 //! A reviewed card stays a card, and so do its words: clean-up holds them.
 //!
+//! **Yeses on known words** (#396). A yes the gate refused only because
+//! its words are all known ([`Refusal::KnownWords`]) is ranked like any
+//! other: these are the yeses a person can settle. One whose words another
+//! yes then changed is left out as above.
+//!
+//! **One card for one place.** The gate places none of the yeses it
+//! refuses, so two can be on overlapping words: the lookup's "samples now"
+//! and the hotword diff's "samples". Only the best ranked is a card; the
+//! others are stored as over the cap, and so is a yes on the words of a
+//! card already shown, reviewed or not: a run offers nothing on reviewed
+//! words, but one stopped before its end can leave such a yes to rank.
+//!
 //! **Yeses that read words twice.** A yes the gate refused because it
 //! would make the text read words twice ([`Refusal::ReadsTwice`]) is left
 //! out the same way: its card would offer the doubled reading ("type 2
@@ -46,8 +58,8 @@
 //! ones the newest revision shows, with the fixes not yet written to one
 //! ([`super::settle`], #360), as the gate reads them: a word the user
 //! accepted or typed on Review counts, and a fix they undid doesn't. A
-//! card the gate refused for another rule
-//! never met rule 5, and a fix applied since, beside it or just across a
+//! card the gate refused for an earlier rule never met rule 5, one on known
+//! words met it only as the text stood then, and a fix applied since, beside it or just across a
 //! chunk's edge, can change what it reads beside: a card "type" for
 //! "tyype" just before a later fix's "type 2 diabetes". A card shown
 //! already that fails it, if not reviewed, is superseded as one on changed
@@ -145,10 +157,11 @@ fn rank(a: &Proposal, b: &Proposal) -> Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-/// Whether `yes` is on a word one of the applied `fixes` changed.
-fn on_changed_words(yes: &Proposal, fixes: &[&Proposal]) -> bool {
-    fixes.iter().any(|fix| {
-        fix.proposed.chunk == yes.proposed.chunk && fix.proposed.words.overlaps(yes.proposed.words)
+/// Whether `yes` is on a word of one of `others`, in the same chunk.
+fn on_words_of(yes: &Proposal, others: &[&Proposal]) -> bool {
+    others.iter().any(|other| {
+        other.proposed.chunk == yes.proposed.chunk
+            && other.proposed.words.overlaps(yes.proposed.words)
     })
 }
 
@@ -272,7 +285,7 @@ fn applied_fixes<'a>(proposals: &'a [Proposal], settled: &Settled) -> Vec<&'a Pr
 /// changed, or reading words twice with the changes in place in `text`
 /// (the module's docs).
 fn left_out(card: &Proposal, fixes: &[&Proposal], text: &Text<'_>) -> bool {
-    on_changed_words(card, fixes) || text.reads_twice(card)
+    on_words_of(card, fixes) || text.reads_twice(card)
 }
 
 /// The cards shown already, split into those still shown and those not
@@ -306,12 +319,30 @@ fn to_rank<'a>(
     (rankable, changed)
 }
 
+/// The yeses `ranked`, best first, split into those that can each be a card
+/// and those on the words of a better one or of a card in `shown` (the
+/// module's docs), both in the order given.
+fn one_for_each_place<'a>(
+    ranked: Vec<&'a Proposal>,
+    shown: &[&'a Proposal],
+) -> (Vec<&'a Proposal>, Vec<&'a Proposal>) {
+    let mut asked = shown.to_vec();
+    ranked.into_iter().partition(|yes| {
+        let free = !on_words_of(yes, &asked);
+        if free {
+            asked.push(yes);
+        }
+        free
+    })
+}
+
 /// What the end of a run writes for a session with `proposals`,
 /// `recorded` of final text (see [`card_cap`]) and its text as `lines`,
 /// its newest revision, show it, in session order:
 /// the cards shown already that the applied fixes supersede, which take
 /// no place under the cap; its cards up to the cap; the rest over it,
-/// after them the yeses left out before ranking (`to_rank`), which take no
+/// after them those on a better one's words (`one_for_each_place`) and the
+/// yeses left out before ranking (`to_rank`), which take no
 /// place under the cap either; the fixes not yet written it drops; and the
 /// change each applied fix not yet written that it keeps makes (fixes
 /// merged into one change carry the same words and text, so each is
@@ -324,11 +355,17 @@ pub(crate) fn placing(proposals: &[Proposal], recorded: Duration, lines: &[Final
     let (shown, superseded) = shown(proposals, &fixes, &text);
     let room = card_cap(recorded).saturating_sub(shown.len());
     let (ranked, changed) = to_rank(proposals, &fixes, &text);
+    let (ranked, same_place) = one_for_each_place(ranked, &shown);
     let (cards, over) = ranked.split_at(room.min(ranked.len()));
     let mut seen = BTreeSet::new();
     let mut placing = Placing {
         cards: cards.iter().map(|p| p.id).collect(),
-        over_cap: over.iter().chain(&changed).map(|p| p.id).collect(),
+        over_cap: over
+            .iter()
+            .chain(&same_place)
+            .chain(&changed)
+            .map(|p| p.id)
+            .collect(),
         superseded: superseded.iter().map(|p| p.id).collect(),
         dropped: settled.dropped.clone(),
         ..Placing::default()

@@ -17,6 +17,7 @@ fn propose(heard: &str, replacement: &str) -> Proposal {
         heard: heard.to_owned(),
         replacement: replacement.to_owned(),
         at: None,
+        words: HeardWords::Suspect,
     }
 }
 
@@ -1278,4 +1279,89 @@ fn the_plural_of_a_term_with_no_letters_counts_for_nothing() {
         propose("the bets", "the \u{3b2}s"),
     );
     assert_eq!(decision.rejection(), Some(Rejection::NotOffered));
+}
+
+/// A yes to replace `heard` with `replacement`, on words that are all
+/// known.
+fn on_known(heard: &str, replacement: &str) -> Proposal {
+    Proposal {
+        words: HeardWords::AllKnown,
+        ..propose(heard, replacement)
+    }
+}
+
+/// A yes on words that are all known is refused, with its score, and the
+/// text stays; the same yes on suspect words is applied.
+#[test]
+fn a_yes_on_known_words_is_refused() {
+    let offered = [offer("nailer", "inhaler")];
+    let gated = gate("use the nailer", &offered, &[on_known("nailer", "inhaler")]);
+    let score = Some(score("nailer", "inhaler"));
+    assert_eq!(
+        gated.decisions(),
+        [Decision::rejected(Rejection::KnownWords, score)]
+    );
+    assert_eq!(gated.text(), "use the nailer");
+    let gated = gate("use the nailer", &offered, &[propose("nailer", "inhaler")]);
+    assert_eq!(gated.text(), "use the inhaler");
+}
+
+/// A yes stopped for its known words takes no place: another yes on words
+/// that overlap them is applied, whichever comes first.
+#[test]
+fn a_yes_on_known_words_leaves_its_words_free() {
+    let offered = [
+        offer("bloody pine", "amlodipine"),
+        offer("a bloody pine", "amlodipine"),
+    ];
+    let known = on_known("bloody pine", "amlodipine");
+    let suspect = propose("a bloody pine", "amlodipine");
+    for proposals in [[known.clone(), suspect.clone()], [suspect, known]] {
+        let gated = gate("take a bloody pine", &offered, &proposals);
+        assert_eq!(gated.text(), "take amlodipine", "{gated:?}");
+    }
+}
+
+/// Every other rule comes first, so a yes one of them refuses keeps that
+/// rule's name though its words are all known: some of those make no card.
+#[test]
+fn another_rule_is_named_before_known_words() {
+    for (chunk, heard, term, rule) in [
+        ("the table", "table", "amlodipine", Rejection::Dissimilar),
+        (
+            "a mass extinction",
+            "a mass extinction",
+            "mass extinction",
+            Rejection::TermHeard,
+        ),
+        (
+            "type to diabetes",
+            "to diabetes",
+            "type 2 diabetes",
+            Rejection::ReadsTwice,
+        ),
+    ] {
+        let decision = one(chunk, &[offer(heard, term)], on_known(heard, term));
+        assert_eq!(decision.rejection(), Some(rule), "{heard}");
+    }
+    let gated = gate(
+        "the nailer",
+        &[offer("nailer", "inhaler")],
+        &[propose("nailer", "inhaler"), on_known("nailer", "inhaler")],
+    );
+    assert_eq!(
+        gated.decisions()[1].rejection(),
+        Some(Rejection::AlreadyChanged)
+    );
+}
+
+/// A yes that would leave known words exactly as they are changes nothing,
+/// so there's nothing to check; one that changes only their case does.
+#[test]
+fn a_yes_that_changes_nothing_is_let_through_on_known_words() {
+    let offered = [offer("inhaler", "inhaler")];
+    let same = one("the inhaler", &offered, on_known("inhaler", "inhaler"));
+    assert!(same.applied().is_some(), "{same:?}");
+    let capital = one("the inhaler", &offered, on_known("inhaler", "Inhaler"));
+    assert_eq!(capital.rejection(), Some(Rejection::KnownWords));
 }

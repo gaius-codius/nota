@@ -16,7 +16,9 @@
 //! ([`skipped`]), is rejected and logged; a yes the gate refuses is to be
 //! ranked as a card; a yes the gate lets through is applied, unless the
 //! text wouldn't change or its words are already reviewed or changed,
-//! which are rejected and logged. Fixes the gate places in the same words
+//! which are rejected and logged. A yes on words that are all known
+//! ([`Offer::heard`]) is one the gate refuses ([`Refusal::KnownWords`]),
+//! and its words stay free for another yes. Fixes the gate places in the same words
 //! become one change.
 //!
 //! **Earlier runs' fixes are in place** (#322). A chunk an earlier run
@@ -40,7 +42,8 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use nota_checks::{
-    Changed, Decision as GateDecision, Earlier, Offered, Proposal, Rejection, Skipped, gate_changed,
+    Changed, Decision as GateDecision, Earlier, HeardWords, Offered, Proposal, Rejection, Skipped,
+    gate_changed,
 };
 use nota_core::LogProb;
 use nota_core::decide::{Answer, Decision as Said, Probability};
@@ -174,6 +177,9 @@ pub(crate) struct Offer {
     pub(crate) span: Range<usize>,
     /// The chunk's words they touch.
     pub(crate) words: WordSpan,
+    /// Whether they're all known, so a yes on them is a card to check and
+    /// not a fix; suspect for an alias match, a listed mishearing.
+    pub(crate) heard: HeardWords,
     /// The term offered.
     pub(crate) term: String,
     /// The text a yes puts in place of the heard words: the term, for the
@@ -370,6 +376,7 @@ const fn refusal(rule: Rejection) -> Refusal {
         Rejection::AlreadyChanged => Refusal::AlreadyChanged,
         Rejection::ReadsTwice => Refusal::ReadsTwice,
         Rejection::TermHeard => Refusal::TermHeard,
+        Rejection::KnownWords => Refusal::KnownWords,
     }
 }
 
@@ -485,6 +492,7 @@ fn gate_yeses(
             // occur twice never changes the other. For the hotword diff,
             // that's the occurrence the beam changed.
             at: Some(asked[i].span.clone()),
+            words: asked[i].heard,
         })
         .collect();
     let offered: Vec<Offered> = offered.iter().map(Offer::offered).collect();
