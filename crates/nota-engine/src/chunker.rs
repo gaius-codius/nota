@@ -346,6 +346,9 @@ impl Chunker {
         let window_start = cap_at.saturating_sub(self.config.fallback_window);
         let frame = self.config.frame;
         let half_frame = SampleCount::new(frame.get() / 2);
+        // A third of a frame at a time: a whole one could straddle a gap,
+        // and miss it or cut at its edge.
+        let step = SampleCount::new((frame.get() / 3).max(1));
         let mut best = (f64::INFINITY, cap_at);
         let mut from = window_start;
         while let Some(to) = from.checked_add(frame) {
@@ -357,7 +360,7 @@ impl Chunker {
             if energy < best.0 {
                 best = (energy, from.saturating_add(half_frame));
             }
-            from = to;
+            from = from.saturating_add(step);
         }
         // A frame's middle is past the window start, which is at or after
         // the chunk start, and a frame is at least one sample, so the cut

@@ -28,15 +28,15 @@ const RATE_HZ: i32 = 16_000;
 /// Silero's window: 512 samples (32 ms) at 16 kHz.
 const WINDOW: usize = 512;
 
-/// What Silero reads past each window: 64 samples. sherpa-onnx counts them
-/// as part of its window, and holds each window back until they're in.
+/// How far each window Silero reads overlaps the next: 64 samples.
+/// sherpa-onnx counts them as part of its window, so it holds back the last
+/// 512 samples fed until the next are in.
 const CONTEXT: usize = 64;
 
 /// How far the detector's settled silence trails the audio it has seen
-/// while it hears no speech, in samples. Speech is confirmed only after
-/// 0.25 s of it, and a segment's start is then backdated by [`BACKDATE`]
-/// (about 0.35 s), so anything older than 0.5 s that isn't in a segment is
-/// silence.
+/// while it hears no speech, in samples. Speech confirmed later starts at
+/// most [`BACKDATE`] (about 0.35 s) before the audio fed by then, so
+/// anything older than 0.5 s that isn't in a segment is silence.
 const SETTLE_LAG: SampleCount = SampleCount::new(8_000);
 
 /// How long a pause must last before the detector may be reset.
@@ -943,9 +943,10 @@ mod tests {
             for s in labels.segments {
                 let (from, to) = (s.start().get(), s.end().get());
                 // A start widened to cover what a reset hid may reach back
-                // over silence already reported.
+                // over silence already reported, by at most the widening.
+                let widened = if reset { BACKDATE.get() } else { 0 };
                 assert!(
-                    reset || from >= silent,
+                    from + widened >= silent,
                     "{from}..{to} was called silence up to {silent}"
                 );
                 assert!(

@@ -246,9 +246,9 @@ fn in_continuous_speech_cuts_at_the_quietest_frame_before_the_cap() {
         *s = 0.0;
     }
     let chunks = run(config, 0, &samples, &mut detector, &[100]);
-    // Frames from 20: 20..24, 24..28, 28..32; the quietest is 24..28 (two
-    // dipped samples) or 28..32 (two); the earlier wins, cut at its middle.
-    assert_eq!(chunks[0].range(), range(0, 26));
+    // Frames of 4 from 20, one sample apart; the quietest is the dip itself,
+    // 26..30, cut at its middle.
+    assert_eq!(chunks[0].range(), range(0, 28));
 }
 
 #[test]
@@ -491,6 +491,25 @@ fn live_speech_without_a_pause_is_cut_in_a_gap_not_a_dip() {
     assert_eq!(cuts, [range(0, 119_120)]);
 }
 
+/// Wherever a 90 ms gap falls, the live fallback cuts within 15 ms of its
+/// middle, never at its edge.
+#[test]
+fn the_live_fallback_finds_a_gap_wherever_it_falls() {
+    let config = ChunkerConfig::live(nota_core::SampleRate::SPEECH);
+    for offset in (0..1_440).step_by(90) {
+        let from = 118_400 + offset;
+        let mut samples = vec![0.5; usize::try_from(LIVE_CAP).unwrap()];
+        samples[from..from + 1_440].fill(0.01);
+        let mut chunker = Chunker::new(config, SampleIndex::ZERO);
+        let chunks = chunker.push(&samples, &Labels::default());
+        let cut = usize::try_from(chunks[0].range().end().get()).unwrap();
+        assert!(
+            cut.abs_diff(from + 720) <= 240,
+            "gap at {from}, cut at {cut}"
+        );
+    }
+}
+
 /// 10 s at 16 kHz: no live chunk is longer.
 const LIVE_CAP: u64 = 160_000;
 
@@ -502,8 +521,9 @@ const FINAL_CAP: u64 = 400_000;
 type LectureScenario = (u64, u64, Vec<(u64, u64)>, Vec<usize>, u64);
 
 /// Speech at 16 kHz as a lecture has it: stretches of up to 40 s (longer
-/// than any cap, so some must be cut in speech) between pauses of up to 3 s, pushed in blocks of up to 1.25 s,
-/// with the detector up to half a second late.
+/// than any cap, so some must be cut in speech) between pauses of up to 3 s,
+/// pushed in blocks of up to 1.25 s, with the detector up to half a second
+/// late.
 fn lecture_scenario() -> impl Strategy<Value = LectureScenario> {
     (
         0_u64..10_000_000,
