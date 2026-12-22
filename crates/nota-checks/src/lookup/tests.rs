@@ -889,3 +889,68 @@ fn an_alias_is_passed_over_only_for_a_term_already_there() {
         pairs(&[("weak heart failure", "HFrEF")])
     );
 }
+
+/// Heard words are all known at a Zipf of 1.5 or more each, and suspect as
+/// soon as one is rarer, wherever it comes.
+#[test]
+fn heard_words_are_known_from_the_rare_line_up() {
+    let fake = Fake::new(&[("limit", RARE_ZIPF), ("under", 1.49), ("over", 1.51)]);
+    for (heard, want) in [
+        ("limit", HeardWords::AllKnown),
+        ("Limit over", HeardWords::AllKnown),
+        ("under", HeardWords::Suspect),
+        ("limit under", HeardWords::Suspect),
+        ("under over", HeardWords::Suspect),
+    ] {
+        assert_eq!(heard_words(&fake, heard), want, "{heard}");
+    }
+}
+
+/// Heard words are split as the lookup splits a chunk's: at any character
+/// that isn't an ASCII letter, digit, apostrophe or hyphen, each piece a
+/// word of its own. A hyphen on its own is one the list doesn't know, and
+/// text with none of the lookup's words has no known word.
+#[test]
+fn heard_words_are_split_as_the_lookup_splits_them() {
+    let fake = Fake::new(&[("caf", 0.0), ("mid-line", 0.0), ("-", 0.0), ("don't", 0.0)]);
+    for (heard, want) in [
+        ("shock, quartz.", HeardWords::AllKnown),
+        ("caf\u{e9} bar", HeardWords::Suspect),
+        ("na\u{ef}ve", HeardWords::AllKnown),
+        ("mid-line", HeardWords::Suspect),
+        ("mid line", HeardWords::AllKnown),
+        ("shock - quartz", HeardWords::Suspect),
+        ("don't", HeardWords::Suspect),
+        ("don\u{2019}t", HeardWords::AllKnown),
+        ("\u{e9}\u{e8}", HeardWords::Suspect),
+        ("", HeardWords::Suspect),
+    ] {
+        assert_eq!(heard_words(&fake, heard), want, "{heard}");
+    }
+}
+
+/// English's word list knows the mishearings made of real words, and not
+/// the garbled ones.
+#[test]
+fn english_knows_real_words_and_not_garbled_ones() {
+    for heard in [
+        "a bloody pine",
+        "nailer",
+        "shock quartz",
+        "edema",
+        "Cope's Law",
+    ] {
+        assert_eq!(
+            heard_words(english(), heard),
+            HeardWords::AllKnown,
+            "{heard}"
+        );
+    }
+    for heard in ["amylo diping", "trichonodons", "the speciating"] {
+        assert_eq!(
+            heard_words(english(), heard),
+            HeardWords::Suspect,
+            "{heard}"
+        );
+    }
+}

@@ -45,6 +45,12 @@
 //! **No fix without the model's yes**: only a yes reaches the gate, and
 //! only the gate places a fix, whichever source offered it.
 //!
+//! **No fix on words that are all known** (#396): a small model says yes to
+//! words that were heard right, so the gate refuses a yes on words the
+//! language's list all knows, and it's ranked as a card like any other
+//! refused yes. A candidate found by an alias, a pack's or a learned pair's,
+//! is exempt ([`heard_as`]): its words are a listed mishearing.
+//!
 //! **C3, the similarity pre-check** (on unless the settings turn it off;
 //! test 3 adopted it, #168): a candidate C1 scores
 //! below the gate's minimum is rejected and logged without being asked
@@ -86,9 +92,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nota_checks::{
-    Bar, Candidate as Found, English, HotwordCandidate, HotwordList, KEEP, KEEP_RARE,
+    Bar, Candidate as Found, English, HeardWords, HotwordCandidate, HotwordList, KEEP, KEEP_RARE,
     LOW_LOG_PROB_PERCENT, Language, Lookup, LowLogProb, MAX_CANDIDATES, Matched, PreCheck,
-    SIMILARITY_MIN, Signal, Skipped, Term, hotword_candidates, precheck,
+    RARE_ZIPF, SIMILARITY_MIN, Signal, Skipped, Term, heard_words, hotword_candidates, precheck,
 };
 use nota_core::decide::{Candidate, DecideError, Decider, Question, QuestionError};
 use nota_core::messages::{Hotword, MAX_HOTWORDS};
@@ -466,7 +472,8 @@ fn stored(e: &StoreError) -> JobEnd {
 }
 
 /// The thresholds a proposal records, as `name=value` pairs: the gate's,
-/// the lookup's, the card cap's, and whether the pre-check ran (with its
+/// the lookup's, the least Zipf of a known word (the gate's, for a yes on
+/// known words), the card cap's, and whether the pre-check ran (with its
 /// low log-probability share).
 pub(crate) fn thresholds(precheck: Precheck) -> String {
     let precheck = match precheck {
@@ -475,7 +482,7 @@ pub(crate) fn thresholds(precheck: Precheck) -> String {
     };
     format!(
         "similarity_min={SIMILARITY_MIN};keep={KEEP};keep_rare={KEEP_RARE};\
-         max_candidates={MAX_CANDIDATES};card_every_s={};{precheck}",
+         max_candidates={MAX_CANDIDATES};known_zipf={RARE_ZIPF};card_every_s={};{precheck}",
         cards::CARD_EVERY.as_secs()
     )
 }
@@ -728,6 +735,7 @@ fn offers(
                 window: c.window().to_owned(),
                 span: c.span(),
                 words,
+                heard: heard_as(english, chunk, &c),
                 term: c.term().to_owned(),
                 replacement: lookup_text(english, chunk, &c, &origin),
                 inside: c.term().to_owned(),
@@ -736,6 +744,18 @@ fn offers(
             })
         })
         .collect()
+}
+
+/// Whether the words the lookup's candidate `c` was found for in `chunk`
+/// are all known ones. Those of an alias, a pack's or a learned pair's, are
+/// suspect however common they are: someone listed them as a mishearing.
+fn heard_as(english: &English, chunk: &Chunk, c: &Found) -> HeardWords {
+    match c.matched() {
+        Matched::Alias => HeardWords::Suspect,
+        Matched::Scored(_) => {
+            heard_words(english, chunk.text().get(c.span()).unwrap_or(c.window()))
+        }
+    }
 }
 
 /// What a yes to the lookup's candidate `c` in `chunk` writes: its term, in
@@ -831,6 +851,7 @@ fn hotword_offers(
             let offer = Offer {
                 span: chunk.bytes(words),
                 words,
+                heard: heard_words(english, &c.heard_text),
                 origin: diff
                     .origins
                     .get(&c.term)

@@ -971,6 +971,34 @@ fn each_proposal_stands_where_its_outcome_and_the_text_put_it() {
     assert_eq!(got, want);
 }
 
+/// A yes on words that are all known says so on its card. Not shown, it
+/// says why: for want of room, or because a fix changed its words.
+#[test]
+fn a_yes_on_known_words_says_why_it_is_or_isnt_a_card() {
+    let fixture = Fixture::placed("why-known");
+    let fix = fixture.proposals()[0].clone();
+    let known = Proposal {
+        decided: Decided::Refused {
+            yes: None,
+            rule: Refusal::KnownWords,
+            similarity: Some(0.9),
+        },
+        ..fix.clone()
+    };
+    assert_eq!(
+        why(&known, TermOutcome::ToCheck, None, &[]),
+        "the decider said yes, but the words heard are all known words"
+    );
+    assert_eq!(
+        why(&known, TermOutcome::OverCap, None, &[]),
+        "past the card cap"
+    );
+    assert_eq!(
+        why(&known, TermOutcome::OverCap, None, &[fix]),
+        "a fix changed these words"
+    );
+}
+
 /// Why each decision stands where it does, in plain words.
 #[test]
 fn each_decision_says_why_in_words() {

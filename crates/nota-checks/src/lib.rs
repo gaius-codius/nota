@@ -30,6 +30,8 @@
 //! - Neither source offers a term its span holds already, beside other
 //!   words or in its plural, and the gate refuses a fix that rests on one
 //!   ([`Rejection::TermHeard`]): it would lose a word or the plural.
+//! - The gate refuses a yes on words that are all known
+//!   ([`heard_words`], [`Rejection::KnownWords`]), for a person to check.
 //!
 //! ```
 //! use nota_checks::letter_similarity;
@@ -68,8 +70,8 @@ mod similarity;
 mod words;
 
 pub use gate::{
-    AppliedFix, Changed, Decision, Earlier, Gated, NotInText, Offered, Proposal, Rejection,
-    SIMILARITY_MIN, Verdict, gate, gate_changed, in_word, would_read_twice,
+    AppliedFix, Changed, Decision, Earlier, Gated, HeardWords, NotInText, Offered, Proposal,
+    Rejection, SIMILARITY_MIN, Verdict, gate, gate_changed, in_word, would_read_twice,
 };
 pub use hotword_diff::{
     HotwordCandidate, HotwordList, MAX_WORDS as MAX_HOTWORD_DIFF_WORDS, MIN_LISTED_WORD,
@@ -79,7 +81,7 @@ pub use language::{English, Language};
 pub use lookup::{
     Bar, COMMON_ZIPF, Candidate, EVERYDAY_ZIPF, FUNCTION_ZIPF, KEEP, KEEP_RARE, LENGTH_SLACK,
     Lookup, MAX_CANDIDATES, MAX_EXACT_WORDS, MAX_WORDS, MIN_LETTERS, Matched, RARE_ZIPF,
-    SHORT_WORD_LEN, Score, Term,
+    SHORT_WORD_LEN, Score, Term, heard_words,
 };
 pub use phonetic::Sounds;
 pub use plural::written_term;

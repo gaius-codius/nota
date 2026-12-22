@@ -27,6 +27,11 @@
 //! the cap, so the run can show another in its place. It stays stored.
 //! A reviewed card stays a card, and so do its words: clean-up holds them.
 //!
+//! **Yeses on known words** (#396). A yes the gate refused only because
+//! its words are all known ([`Refusal::KnownWords`]) is ranked like any
+//! other: these are the yeses a person can settle. One whose words another
+//! yes then changed is left out as above.
+//!
 //! **Yeses that read words twice.** A yes the gate refused because it
 //! would make the text read words twice ([`Refusal::ReadsTwice`]) is left
 //! out the same way: its card would offer the doubled reading ("type 2

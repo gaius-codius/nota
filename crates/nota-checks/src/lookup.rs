@@ -54,6 +54,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+use crate::gate::HeardWords;
 use crate::heard;
 use crate::language::Language;
 use crate::phonetic::{self, Sounds};
@@ -87,7 +88,8 @@ pub const SHORT_WORD_LEN: usize = 4; // check-bound
 pub const FUNCTION_ZIPF: f64 = 6.3; // check-bound
 
 /// A word less common than this (Zipf) is nearly unknown, likely a garbled
-/// term, and lowers the bar to [`KEEP_RARE`].
+/// term, and lowers the bar to [`KEEP_RARE`]. A word at least this common
+/// is a known one ([`heard_words`]).
 pub const RARE_ZIPF: f64 = 1.5; // check-bound
 
 /// The score a window's best term needs to be kept.
@@ -597,6 +599,22 @@ fn window_words(text: &str) -> Vec<(&str, Range<usize>)> {
         }
     }
     out
+}
+
+/// Whether the words `heard` (a chunk's own text) are all known: each word,
+/// split and looked up as the lookup does for a window, is at least
+/// [`RARE_ZIPF`] common. So a scored window's words are all known exactly
+/// when it's held to the usual bar ([`Bar::Usual`]). Text with none of the
+/// lookup's words in it has no known word either.
+#[must_use]
+pub fn heard_words(language: &dyn Language, heard: &str) -> HeardWords {
+    let words = window_words(heard);
+    let known = |&(word, _): &(&str, Range<usize>)| language.zipf(word).value() >= RARE_ZIPF;
+    if !words.is_empty() && words.iter().all(known) {
+        HeardWords::AllKnown
+    } else {
+        HeardWords::Suspect
+    }
 }
 
 /// The letters and digits of `text`, lower-cased: `a`–`z` and `0`–`9`, as

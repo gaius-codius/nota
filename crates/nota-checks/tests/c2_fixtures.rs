@@ -21,7 +21,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use nota_checks::{Offered, Proposal, Rejection, gate};
+use nota_checks::{HeardWords, Offered, Proposal, Rejection, gate};
 use serde_json::Value;
 
 /// How far a score may be from Python's (the fixture prints its floats).
@@ -105,6 +105,7 @@ fn fix(f: &Value, want: Vec<Option<Rejection>>) -> Fix {
             replacement: text(f, "repl"),
             // The bench placed every fix at the first free match.
             at: None,
+            words: HeardWords::Suspect,
         },
         want,
         sim: f["sim"].as_f64(),

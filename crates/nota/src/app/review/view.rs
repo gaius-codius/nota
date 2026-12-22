@@ -693,6 +693,12 @@ pub(super) fn why(
         Decided::Applied { .. } => "the decider said yes, and the checks agreed".to_owned(),
         Decided::Unchanged { .. } => "the text already reads that way".to_owned(),
         Decided::Covered { .. } => "those words were already changed or reviewed".to_owned(),
+        // Left out for a fix on its words, not for want of room.
+        Decided::Refused { .. }
+            if outcome == TermOutcome::OverCap && fixed_once(proposal, proposals) =>
+        {
+            "a fix changed these words".to_owned()
+        }
         Decided::Refused { rule, .. } => refused_why(*rule, outcome),
         Decided::No { .. } => "the decider said no".to_owned(),
         Decided::NoAnswer(reason) => format!("no answer: {reason}"),
@@ -733,7 +739,8 @@ fn superseded_why(
 
 /// Whether a proposal clean-up applied among `proposals`, in the text now
 /// or not, overlaps `proposal`'s words in its chunk: what clean-up checks
-/// when it supersedes a card for a fix on its words.
+/// when it supersedes a card, or leaves out a refused yes, for a fix on its
+/// words.
 fn fixed_once(proposal: &Proposal, proposals: &[Proposal]) -> bool {
     proposals.iter().any(|fix| {
         matches!(fix.outcome, Outcome::Applied(_))
@@ -767,6 +774,7 @@ pub(super) const fn refusal_words(rule: Refusal) -> &'static str {
         Refusal::AlreadyChanged => "those words were already changed",
         Refusal::ReadsTwice => "it would read words twice",
         Refusal::TermHeard => "the term is already there",
+        Refusal::KnownWords => "the words heard are all known words",
     }
 }
 

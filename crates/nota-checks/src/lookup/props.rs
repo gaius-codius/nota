@@ -10,7 +10,9 @@
 //!   candidate does;
 //! - no candidate's words in the chunk hold its term already, beside other words, in
 //!   a hyphenated word or in its plural, and the gate refuses no yes to a
-//!   candidate for that.
+//!   candidate for that;
+//! - a scored candidate's words are all known exactly when it was held to
+//!   the usual bar, not the one for a nearly unknown word.
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
@@ -19,7 +21,7 @@ use proptest::test_runner::TestRunner;
 use super::*;
 use crate::gate::props::plain_holds;
 use crate::language::english;
-use crate::{Offered, Proposal, Rejection, gate};
+use crate::{Offered, Proposal, Rejection, gate, heard_words};
 
 /// Terms the lists are drawn from: one and several words, a digit.
 const TERMS: [&str; 13] = [
@@ -296,6 +298,20 @@ proptest! {
     }
 }
 
+proptest! {
+    /// The test for known words reads a scored candidate's words in the
+    /// chunk as the lookup did when it chose the candidate's bar.
+    #[test]
+    fn known_words_are_the_ones_held_to_the_usual_bar(terms in any_terms(), text in any_text()) {
+        for c in find(&terms, &text) {
+            if let Matched::Scored(score) = c.matched() {
+                let known = heard_words(english(), &text[c.span()]) == HeardWords::AllKnown;
+                prop_assert_eq!(known, score.bar == Bar::Usual, "{:?}", c);
+            }
+        }
+    }
+}
+
 /// The chunks planted with words heard right reach the rule: in many, a
 /// window holds a listed term already, so the property above meets terms
 /// the lookup must pass over.
@@ -372,6 +388,7 @@ fn yeses(found: &[Candidate]) -> Vec<Proposal> {
             heard: c.window().to_owned(),
             replacement: c.term().to_owned(),
             at: Some(c.span()),
+            words: HeardWords::Suspect,
         })
         .collect()
 }

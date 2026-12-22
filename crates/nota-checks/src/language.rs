@@ -17,8 +17,9 @@ pub trait Language: fmt::Debug + Send + Sync {
     /// out terms in any other language.
     fn code(&self) -> &'static str;
 
-    /// How common `word` is. The lookup asks only about one word of a
-    /// window: ASCII letters, digits, apostrophes and hyphens.
+    /// How common `word` is. The lookup, and the test for heard words that
+    /// are all known, ask only about one word as the lookup splits them:
+    /// ASCII letters, digits, apostrophes and hyphens.
     fn zipf(&self, word: &str) -> Zipf;
 
     /// How `text` sounds, its words run together.

@@ -34,6 +34,7 @@ fn offer(chunk: &Chunk, window: &str, from: usize, term: &str) -> Offer {
         term: term.to_owned(),
         replacement: term.to_owned(),
         inside: term.to_owned(),
+        heard: HeardWords::Suspect,
         found: Found::Alias,
         origin: Origin::Learned,
     }
@@ -145,6 +146,7 @@ fn a_yes_on_words_split_by_punctuation_is_applied() {
         term: "amlodipine".to_owned(),
         replacement: "amlodipine".to_owned(),
         inside: "amlodipine".to_owned(),
+        heard: HeardWords::Suspect,
         found: Found::Alias,
         origin: Origin::Learned,
     }];
@@ -599,4 +601,61 @@ fn a_neighbours_changes_that_share_words_refuse_every_yes() {
     ];
     let settled = settle_after(&previous, &clash);
     assert!(refused_as_reading_twice(&settled), "{settled:?}");
+}
+
+/// Acceptance (#396): a yes stopped for its known words doesn't hold them:
+/// another yes on words that overlap them is applied, whichever comes
+/// first, and only the stopped one is refused.
+#[test]
+fn a_yes_stopped_for_known_words_lets_another_on_them_through() {
+    let c = chunk("take a bloody pinne daily", &[]);
+    let known = Offer {
+        heard: HeardWords::AllKnown,
+        ..offer(&c, "bloody", 0, "blood")
+    };
+    let suspect = offer(&c, "a bloody pinne", 0, "amlodipine");
+    let stopped = (span(2, 2), "blood", "refused");
+    let applied = (span(1, 3), "amlodipine", "applied");
+    for (offers, want) in [
+        ([known.clone(), suspect.clone()], [stopped, applied]),
+        ([suspect, known], [applied, stopped]),
+    ] {
+        let answers = Answers::Given(vec![yes(), yes()]);
+        let settled = settle(&c, &offers, &offers, &answers, &Before::NONE, &context());
+        assert_eq!(summary(&settled), want);
+    }
+}
+
+/// A yes on a listed mishearing is applied though a scored offer for the
+/// same term and words, all known, stands before it in the chunk: each yes
+/// is judged by how it was found itself.
+#[test]
+fn a_yes_is_judged_by_its_own_offer() {
+    let c = chunk("take a bloody pine daily", &[]);
+    let listed = offer(&c, "a bloody pine", 0, "amlodipine");
+    let scored = Offer {
+        heard: HeardWords::AllKnown,
+        ..listed.clone()
+    };
+    let decided = |asked: Offer| {
+        let offered = [scored.clone(), listed.clone()];
+        let answers = Answers::Given(vec![yes()]);
+        settle(&c, &offered, &[asked], &answers, &Before::NONE, &context())[0]
+            .decided
+            .clone()
+    };
+    let applied = decided(listed.clone());
+    assert!(matches!(applied, Decided::Applied { .. }), "{applied:?}");
+    let stopped = decided(scored.clone());
+    assert!(
+        matches!(
+            stopped,
+            Decided::Refused {
+                rule: Refusal::KnownWords,
+                similarity: Some(_),
+                ..
+            }
+        ),
+        "{stopped:?}"
+    );
 }

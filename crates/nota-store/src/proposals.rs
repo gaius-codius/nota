@@ -140,6 +140,9 @@ pub enum Refusal {
     /// The span holds the term already, beside other words, in a
     /// hyphenated word or in its plural, which the fix would lose.
     TermHeard,
+    /// Every other rule held, but every word heard is a known one, so the
+    /// yes is a card to check and not a fix.
+    KnownWords,
 }
 
 impl Refusal {
@@ -156,6 +159,7 @@ impl Refusal {
             Self::AlreadyChanged => "already-changed",
             Self::ReadsTwice => "reads-twice",
             Self::TermHeard => "term-heard",
+            Self::KnownWords => "known-words",
         }
     }
 
@@ -170,6 +174,7 @@ impl Refusal {
             "already-changed" => Self::AlreadyChanged,
             "reads-twice" => Self::ReadsTwice,
             "term-heard" => Self::TermHeard,
+            "known-words" => Self::KnownWords,
             _ => return None,
         })
     }
