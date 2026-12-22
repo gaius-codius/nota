@@ -2,7 +2,7 @@
 //! check" cards, and the change each applied fix it writes makes.
 //!
 //! **The cap.** A session shows at most one card per started
-//! [`CARD_EVERY`] (600 s) of its final text, so any recording with a
+//! [`CARD_EVERY`] (300 s) of its final text, so any recording with a
 //! signal can show one. The final text's length is its longest span on
 //! one track, from the start of its first line to the end of its last
 //! (#313), not the length of the recording. Cards already shown count
@@ -97,9 +97,9 @@ use super::settle::{Settled, settle};
 #[cfg(test)]
 mod tests;
 
-/// How much final text earns a session one card: ten minutes, measured
+/// How much final text earns a session one card: five minutes, measured
 /// as the longest span of it on one track.
-pub(crate) const CARD_EVERY: Duration = Duration::from_secs(600); // check-bound
+pub(crate) const CARD_EVERY: Duration = Duration::from_secs(300); // check-bound
 
 /// The most cards a session whose final text spans `recorded` shows: one
 /// per [`CARD_EVERY`], rounded up.

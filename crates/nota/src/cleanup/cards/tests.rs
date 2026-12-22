@@ -136,16 +136,16 @@ fn terms(proposals: &[Proposal]) -> Vec<String> {
     .collect()
 }
 
-/// One card per ten minutes of recording, rounded up.
+/// One card per five minutes of final text, rounded up.
 #[test]
-fn a_card_is_allowed_per_ten_minutes_rounded_up() {
+fn a_card_is_allowed_per_five_minutes_rounded_up() {
     let minutes = |m: u64| Duration::from_secs(m * 60);
     assert_eq!(card_cap(Duration::ZERO), 0);
     assert_eq!(card_cap(Duration::from_secs(1)), 1);
-    assert_eq!(card_cap(minutes(10)), 1);
-    assert_eq!(card_cap(minutes(10) + Duration::from_nanos(1)), 2);
-    assert_eq!(card_cap(minutes(22)), 3);
-    assert_eq!(card_cap(minutes(60)), 6);
+    assert_eq!(card_cap(minutes(5)), 1);
+    assert_eq!(card_cap(minutes(5) + Duration::from_nanos(1)), 2);
+    assert_eq!(card_cap(minutes(22)), 5);
+    assert_eq!(card_cap(minutes(60)), 12);
 }
 
 /// The ranking's keys, each deciding between two proposals equal on the
@@ -203,7 +203,7 @@ fn the_ranking_is_stable_whatever_the_order() {
     let backwards = backwards.proposals(SESSION).unwrap();
     assert_eq!(terms(&forwards), terms(&backwards));
     let cards = |proposals: &[Proposal]| -> Vec<String> {
-        let placing = placing(proposals, Duration::from_mins(25), &[]);
+        let placing = placing(proposals, CARD_EVERY * 3, &[]);
         proposals
             .iter()
             .filter(|p| placing.cards.contains(&p.id))
@@ -214,7 +214,7 @@ fn the_ranking_is_stable_whatever_the_order() {
     };
     // The likeliest yeses are words 3, 7, 11, 15 and 19; 3 and 15 have no
     // log-probability, and of the rest 19's words are least sure, then 7's,
-    // then 11's. 25 minutes allows three cards.
+    // then 11's. Three times `CARD_EVERY` allows three cards.
     assert_eq!(cards(&forwards), ["t11", "t19", "t7"]); // check-bound
     assert_eq!(cards(&forwards), cards(&backwards));
 }
@@ -235,18 +235,17 @@ fn cards_shown_already_count_against_the_cap() {
         )
         .unwrap();
     let first = store.proposals(SESSION).unwrap();
-    let ten_minutes = Duration::from_secs(600);
     let shown = Placing {
         cards: vec![first[0].id],
         ..Placing::default()
     };
     store.place_proposals(SESSION, &shown).unwrap();
     let after = store.proposals(SESSION).unwrap();
-    let placing = placing(&after, ten_minutes * 2, &[]);
+    let placing = placing(&after, CARD_EVERY * 2, &[]);
     assert_eq!(placing.cards, [after[1].id]);
     assert_eq!(placing.over_cap, [after[2].id]);
     // With the cap spent, everything left is over it.
-    let spent = super::placing(&after, ten_minutes, &[]);
+    let spent = super::placing(&after, CARD_EVERY, &[]);
     assert_eq!(spent.cards, []);
     assert_eq!(spent.over_cap, [after[1].id, after[2].id]);
 }
@@ -314,8 +313,8 @@ fn a_yes_on_words_a_fix_changed_is_no_card() {
     let proposals = store.proposals(SESSION).unwrap();
     let [fix, changed, next, last] = [0, 1, 2, 3].map(|i| proposals[i].id);
     assert_eq!(terms(&proposals), ["next", "last"]);
-    // Ten minutes allows one card: the best yes on words no fix changed.
-    let placing = placing(&proposals, Duration::from_secs(600), &[]);
+    // `CARD_EVERY` allows one card: the best yes on words no fix changed.
+    let placing = placing(&proposals, CARD_EVERY, &[]);
     assert_eq!(placing.cards, [next]);
     assert_eq!(placing.over_cap, [last, changed]);
     assert_eq!(placing.applied, [fix]);
@@ -351,7 +350,7 @@ fn a_yes_that_reads_words_twice_is_no_card() {
     let proposals = store.proposals(SESSION).unwrap();
     let [fix, twice, next] = [0, 1, 2].map(|i| proposals[i].id);
     assert_eq!(terms(&proposals), ["next"]);
-    let placing = placing(&proposals, Duration::from_secs(600), &[]);
+    let placing = placing(&proposals, CARD_EVERY, &[]);
     assert_eq!(placing.cards, [next]);
     assert_eq!(placing.over_cap, [twice]);
     assert_eq!(placing.applied, [fix]);
@@ -372,7 +371,7 @@ fn a_yes_on_a_term_heard_already_is_no_card() {
         .add_proposals(SESSION, &[there, refused(8, "next", Some(0.8), None, None)])
         .unwrap();
     let proposals = store.proposals(SESSION).unwrap();
-    let placing = placing(&proposals, Duration::from_secs(600), &[]);
+    let placing = placing(&proposals, CARD_EVERY, &[]);
     // The cap is one card, which the lower-ranked yes takes.
     assert_eq!(placing.cards, [proposals[1].id]);
     assert_eq!(placing.over_cap, [proposals[0].id]);
@@ -418,7 +417,7 @@ fn a_fix_in_another_chunk_leaves_no_yes_out() {
         track: TrackId::new(1),
         start: SampleIndex::new(0),
     };
-    let placing = placing(&proposals, Duration::from_secs(600), &[]);
+    let placing = placing(&proposals, CARD_EVERY, &[]);
     assert_eq!(placing.cards, [proposals[1].id]);
     assert_eq!(placing.over_cap, []);
 }
@@ -439,7 +438,7 @@ fn a_fix_written_by_an_earlier_run_leaves_a_yes_out() {
         .unwrap();
     let proposals = store.proposals(SESSION).unwrap();
     assert!(matches!(proposals[0].outcome, Outcome::Applied(Some(_))));
-    let placing = placing(&proposals, Duration::from_secs(600), &[]);
+    let placing = placing(&proposals, CARD_EVERY, &[]);
     assert_eq!(placing.cards, []);
     assert_eq!(placing.over_cap, [proposals[1].id]);
 }
@@ -460,11 +459,7 @@ fn a_card_on_words_a_later_fix_changed_is_superseded() {
             ],
         )
         .unwrap();
-    let first = placing(
-        &store.proposals(SESSION).unwrap(),
-        Duration::from_mins(20),
-        &[],
-    );
+    let first = placing(&store.proposals(SESSION).unwrap(), CARD_EVERY * 2, &[]);
     store.place_proposals(SESSION, &first).unwrap();
     // A later run applies a fix over the first card's words, and has a
     // yes of its own the gate refused.
@@ -480,7 +475,7 @@ fn a_card_on_words_a_later_fix_changed_is_superseded() {
     let proposals = store.proposals(SESSION).unwrap();
     let [card, beside, fix, new] = [0, 1, 2, 3].map(|i| proposals[i].id);
     assert_eq!(proposals[0].outcome, Outcome::Card);
-    let placing = placing(&proposals, Duration::from_mins(20), &[]);
+    let placing = placing(&proposals, CARD_EVERY * 2, &[]);
     assert_eq!(placing.superseded, [card]);
     assert_eq!(placing.cards, [new]);
     assert_eq!(placing.over_cap, []);
@@ -493,7 +488,7 @@ fn a_card_on_words_a_later_fix_changed_is_superseded() {
     assert_eq!(outcomes[1], (beside, Outcome::Card));
     assert_eq!(outcomes[3], (new, Outcome::Card));
     // Once superseded, nothing more is placed for it.
-    let again = super::placing(&stored, Duration::from_mins(20), &[]);
+    let again = super::placing(&stored, CARD_EVERY * 2, &[]);
     assert_eq!(again, Placing::default());
 }
 
@@ -505,11 +500,7 @@ fn a_reviewed_card_is_never_superseded() {
     store
         .add_proposals(SESSION, &[refused(5, "glycate", Some(0.9), None, None)])
         .unwrap();
-    let first = placing(
-        &store.proposals(SESSION).unwrap(),
-        Duration::from_mins(10),
-        &[],
-    );
+    let first = placing(&store.proposals(SESSION).unwrap(), CARD_EVERY, &[]);
     store.place_proposals(SESSION, &first).unwrap();
     let card = store.proposals(SESSION).unwrap()[0].id;
     store.review_proposal(card, Reviewed::Rejected).unwrap();
@@ -523,7 +514,7 @@ fn a_reviewed_card_is_never_superseded() {
         )
         .unwrap();
     let proposals = store.proposals(SESSION).unwrap();
-    let placing = placing(&proposals, Duration::from_mins(10), &[]);
+    let placing = placing(&proposals, CARD_EVERY, &[]);
     assert_eq!(placing.superseded, []);
     assert_eq!(placing.cards, []);
     assert_eq!(placing.over_cap, [proposals[2].id]);
@@ -536,11 +527,7 @@ fn a_fix_in_another_chunk_supersedes_no_card() {
     store
         .add_proposals(SESSION, &[refused(5, "inhale", Some(0.9), None, None)])
         .unwrap();
-    let first = placing(
-        &store.proposals(SESSION).unwrap(),
-        Duration::from_mins(10),
-        &[],
-    );
+    let first = placing(&store.proposals(SESSION).unwrap(), CARD_EVERY, &[]);
     store.place_proposals(SESSION, &first).unwrap();
     store
         .add_proposals(SESSION, &[applied(4, 5, "inhaler")])
@@ -550,10 +537,7 @@ fn a_fix_in_another_chunk_supersedes_no_card() {
         track: TrackId::new(1),
         start: SampleIndex::new(0),
     };
-    assert_eq!(
-        placing(&proposals, Duration::from_mins(10), &[]).superseded,
-        []
-    );
+    assert_eq!(placing(&proposals, CARD_EVERY, &[]).superseded, []);
 }
 
 /// The chunk `key` of the words of `text`, split at spaces, as a
@@ -605,11 +589,7 @@ fn a_card_a_later_fix_beside_it_would_make_read_twice_is_superseded() {
     store
         .add_proposals(SESSION, &[refused(2, "type", Some(0.9), None, None)])
         .unwrap();
-    let first = placing(
-        &store.proposals(SESSION).unwrap(),
-        Duration::from_mins(10),
-        &chunks,
-    );
+    let first = placing(&store.proposals(SESSION).unwrap(), CARD_EVERY, &chunks);
     // Nothing beside it yet: the card is shown.
     assert_eq!(first.cards.len(), 1);
     store.place_proposals(SESSION, &first).unwrap();
@@ -624,7 +604,7 @@ fn a_card_a_later_fix_beside_it_would_make_read_twice_is_superseded() {
         .unwrap();
     let proposals = store.proposals(SESSION).unwrap();
     let [card, fix, new] = [0, 1, 2].map(|i| proposals[i].id);
-    let placing = placing(&proposals, Duration::from_mins(10), &chunks);
+    let placing = placing(&proposals, CARD_EVERY, &chunks);
     assert_eq!(placing.superseded, [card]);
     assert_eq!(placing.cards, [new]);
     assert_eq!(placing.applied, [fix]);
@@ -644,20 +624,12 @@ fn a_card_apart_from_a_later_fix_stays_shown() {
     store
         .add_proposals(SESSION, &[refused(3, "type", Some(0.9), None, None)])
         .unwrap();
-    let first = placing(
-        &store.proposals(SESSION).unwrap(),
-        Duration::from_mins(10),
-        &chunks,
-    );
+    let first = placing(&store.proposals(SESSION).unwrap(), CARD_EVERY, &chunks);
     store.place_proposals(SESSION, &first).unwrap();
     store
         .add_proposals(SESSION, &[applied(5, 6, "type 2 diabetes")])
         .unwrap();
-    let placing = placing(
-        &store.proposals(SESSION).unwrap(),
-        Duration::from_mins(10),
-        &chunks,
-    );
+    let placing = placing(&store.proposals(SESSION).unwrap(), CARD_EVERY, &chunks);
     assert_eq!(placing.superseded, []);
     assert_eq!(placing.cards, []);
 }
@@ -675,21 +647,17 @@ fn a_card_a_fix_across_the_chunks_edge_would_make_read_twice_is_superseded() {
     store
         .add_proposals(SESSION, &[refused(2, "type", Some(0.9), None, None)])
         .unwrap();
-    let first = placing(
-        &store.proposals(SESSION).unwrap(),
-        Duration::from_mins(10),
-        &chunks,
-    );
+    let first = placing(&store.proposals(SESSION).unwrap(), CARD_EVERY, &chunks);
     store.place_proposals(SESSION, &first).unwrap();
     store
         .add_proposals(SESSION, &[applied(0, 1, "type 2 diabetes")])
         .unwrap();
     let mut proposals = store.proposals(SESSION).unwrap();
     proposals[1].proposed.chunk = later_chunk();
-    let placing = placing(&proposals, Duration::from_mins(10), &chunks);
+    let placing = placing(&proposals, CARD_EVERY, &chunks);
     assert_eq!(placing.superseded, [proposals[0].id]);
     // Read alone, the card's chunk ends at "tyype": nothing to supersede.
-    let alone = super::placing(&proposals, Duration::from_mins(10), &chunks[..1]);
+    let alone = super::placing(&proposals, CARD_EVERY, &chunks[..1]);
     assert_eq!(alone.superseded, []);
 }
 
@@ -712,7 +680,7 @@ fn a_yes_a_fix_beside_it_would_make_read_twice_is_no_card() {
         .unwrap();
     let proposals = store.proposals(SESSION).unwrap();
     let [beside, _, next] = [0, 1, 2].map(|i| proposals[i].id);
-    let placing = placing(&proposals, Duration::from_mins(10), &chunks);
+    let placing = placing(&proposals, CARD_EVERY, &chunks);
     assert_eq!(placing.cards, [next]);
     assert_eq!(placing.over_cap, [beside]);
 }
@@ -741,10 +709,10 @@ fn a_card_after_a_fix_in_the_chunk_before_that_it_would_repeat_is_superseded() {
     proposals[1].proposed.chunk = later_chunk();
     proposals[1].proposed.words = WordSpan::new(0, 1).unwrap();
     proposals[1].outcome = Outcome::Card;
-    let placing = placing(&proposals, Duration::from_mins(10), &chunks);
+    let placing = placing(&proposals, CARD_EVERY, &chunks);
     assert_eq!(placing.superseded, [proposals[1].id]);
     // Read without the chunk before, it stays shown.
-    let alone = super::placing(&proposals, Duration::from_mins(10), &chunks[1..]);
+    let alone = super::placing(&proposals, CARD_EVERY, &chunks[1..]);
     assert_eq!(alone.superseded, []);
 }
 

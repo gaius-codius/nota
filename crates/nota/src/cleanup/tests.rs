@@ -959,8 +959,8 @@ fn an_unwritten_fix_holds_its_words() {
 }
 
 /// Acceptance: the card cap holds on a recording with many signals, and
-/// the cards are the best ranked. Twenty-two minutes of recording allows
-/// three cards; eleven yeses the gate refuses are the signals.
+/// the cards are the best ranked. Twenty-two minutes of final text allows
+/// five cards; eleven yeses the gate refuses are the signals.
 #[test]
 fn the_card_cap_holds_on_many_signals() {
     let mut chunks: Vec<String> = (0..44).map(|i| format!("nothing here {i}")).collect();
@@ -983,14 +983,14 @@ fn the_card_cap_holds_on_many_signals() {
         .filter(|p| p.outcome == Outcome::Card)
         .map(|p| p.proposed.chunk.start.get() / CHUNK)
         .collect();
-    // 44 chunks of 30 s is 22 minutes: three cards. With every signal
+    // 44 chunks of 30 s is 22 minutes: five cards. With every signal
     // equal, the earliest in the session rank first.
-    assert_eq!(cards, [0, 4, 8]); // check-bound
+    assert_eq!(cards, [0, 4, 8, 12, 16]); // check-bound
     let over = proposals
         .iter()
         .filter(|p| p.outcome == Outcome::OverCap)
         .count();
-    assert_eq!(over, signals - 3);
+    assert_eq!(over, signals - 5);
 }
 
 /// A session with no final text has nothing to clean up.
@@ -1145,7 +1145,7 @@ fn proposals_record_their_thresholds() {
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
     assert_eq!(
         fixture.proposals()[0].proposed.thresholds,
-        "similarity_min=0.6;keep=0.58;keep_rare=0.42;max_candidates=6;card_every_s=600;\
+        "similarity_min=0.6;keep=0.58;keep_rare=0.42;max_candidates=6;card_every_s=300;\
          precheck=off"
     );
 }
