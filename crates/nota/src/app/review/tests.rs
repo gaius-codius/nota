@@ -2128,3 +2128,38 @@ fn a_word_typed_over_a_plural_replaces_all_of_it() {
         ]
     );
 }
+
+/// Typing out the plural a card offers is accepting it: the term is learned
+/// as it's listed, and undoing it rejects the same pair.
+#[test]
+fn typing_the_plural_a_card_offers_accepts_it() {
+    let fixture = card_writing("plural-typed", "phylogeny", "phylogenies");
+    let mut data = fixture.data(FakePlayer::default());
+    let card = fixture.correction(0);
+    data.act(ReviewAction::Edit {
+        card,
+        text: "phylogenies".into(),
+    });
+    data.act(ReviewAction::Undo(card));
+    assert_eq!(data.notice, None);
+    assert_eq!(
+        fixture.pairs(),
+        [
+            pair("glycate", "phylogeny", Verdict::Accepted),
+            pair("glycate", "phylogeny", Verdict::Rejected),
+        ]
+    );
+}
+
+/// A card shows the text it writes where its capitals aren't the term's,
+/// and where it writes only a word of the term.
+#[test]
+fn a_card_shows_the_boosted_words_it_writes() {
+    let shown = |name: &str, term: &str, replacement: &str| {
+        let fixture = card_writing(name, term, replacement);
+        let view = fixture.data(FakePlayer::default()).read().unwrap();
+        view.terms[0].term.clone()
+    };
+    assert_eq!(shown("plural-case", "sampler", "Samplers,"), "Samplers");
+    assert_eq!(shown("plural-word", "ankle splint", "splints"), "splints");
+}

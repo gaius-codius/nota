@@ -741,29 +741,42 @@ fn offers(
 /// What a yes to the lookup's candidate `c` in `chunk` writes: its term, in
 /// the plural if the words it replaces end as one. A word only the user's
 /// learned pairs give (`origin`), matched on the words they gave it for, is
-/// written as they typed it.
+/// written as the pair has it: that's how they typed it, unless they
+/// accepted it from a pack the session hasn't, which a pair doesn't say.
 fn lookup_text(english: &English, chunk: &Chunk, c: &Found, origin: &Origin) -> String {
-    let typed = *origin == Origin::Learned && c.matched() == Matched::Alias;
-    // The chunk's own words: the window's leave out a curly apostrophe, so
-    // a possessive there would read as a plural.
+    let as_learned = *origin == Origin::Learned && c.matched() == Matched::Alias;
+    // The chunk's own words, as the gate reads them: the window's are cut
+    // at any character that isn't ASCII.
     let heard = chunk.text().get(c.span()).unwrap_or(c.window());
-    let plural = (!typed).then(|| english.plural_for(heard, c.term()));
+    let plural = (!as_learned).then(|| english.plural_for(heard, c.term()));
     plural.flatten().unwrap_or_else(|| c.term().to_owned())
 }
 
 /// What a yes to the hotword diff's candidate writes: the boosted words
-/// `replacement`, with `term` in the plural if they end in it whole and the
-/// words `heard` end as a plural. The boost favours the term as it's
-/// listed, so its singular there says little about what was said.
-fn boosted_text(english: &English, heard: &str, replacement: &str, term: &str) -> String {
+/// `replacement`, with the term in the plural if they end in it and the
+/// words `heard` end as a plural. They may bring in only one `word` of
+/// `term`; that takes the plural if it's the term's last. The boost favours
+/// the term as it's listed, so its singular there says little about what was
+/// said.
+fn boosted_text(
+    english: &English,
+    heard: &str,
+    replacement: &str,
+    (term, word): (&str, &str),
+) -> String {
     let words = replacement.trim_end_matches(|c: char| !c.is_alphanumeric());
-    let ending = words
-        .len()
-        .checked_sub(term.len())
-        .and_then(|at| words.split_at_checked(at))
-        .filter(|(before, own)| {
-            own.eq_ignore_ascii_case(term) && !before.ends_with(char::is_alphanumeric)
-        });
+    let ending_in = |term: &str| {
+        words
+            .len()
+            .checked_sub(term.len())
+            .and_then(|at| words.split_at_checked(at))
+            .filter(|(before, own)| {
+                own.eq_ignore_ascii_case(term) && !before.ends_with(char::is_alphanumeric)
+            })
+    };
+    let last = term.rsplit(|c: char| !c.is_alphanumeric()).next();
+    let is_last = last.is_some_and(|last| last.eq_ignore_ascii_case(word));
+    let ending = ending_in(term).or_else(|| ending_in(word).filter(|_| is_last));
     match ending.and_then(|(before, own)| Some((before, english.plural_for(heard, own)?))) {
         Some((before, plural)) => format!("{before}{plural}{}", &replacement[words.len()..]),
         None => replacement.to_owned(),
@@ -802,7 +815,7 @@ fn hotword_offers(
         .into_iter()
         .filter(|c| (diff.allows)(&c.heard_text, &c.term))
         .map(|c| HotwordCandidate {
-            replacement: boosted_text(english, &c.heard_text, &c.replacement, &c.term),
+            replacement: boosted_text(english, &c.heard_text, &c.replacement, (&c.term, &c.word)),
             ..c
         })
         // One the decider's question can't hold (a span or replacement too

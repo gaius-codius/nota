@@ -15,10 +15,11 @@
 //! **A skipped candidate could never have been applied.** A yes on it is
 //! the proposal of its window as the span and the text a yes writes (its
 //! term, or the term's plural) as the replacement, which is what C1
-//! compares here, at the gate's rule 2. So the gate refuses it whatever the chunk, and a refused proposal places
-//! nothing that could move another: skipping it leaves every other
-//! proposal's decision as it was. Only a [`Skipped`] (private fields, made
-//! only by [`precheck`]) says a candidate may go unasked.
+//! compares here, at the gate's rule 2. So the gate refuses it whatever the
+//! chunk, and a refused proposal places nothing that could move another:
+//! skipping it leaves every other proposal's decision as it was. Only a
+//! [`Skipped`] (private fields, made only by [`precheck`]) says a candidate
+//! may go unasked.
 //!
 //! ```
 //! use nota_checks::{PreCheck, precheck};

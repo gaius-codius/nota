@@ -3047,9 +3047,11 @@ fn a_plural_in_ies_passes_the_gate() {
 /// words that end in another word are written as the pass heard them.
 #[test]
 fn a_hotword_offer_on_a_plural_writes_the_terms_plural() {
-    let offered = |heard: &str, boosted: &str| {
-        boosted_text(&English::new().unwrap(), heard, boosted, "ankle splint")
+    let english = English::new().unwrap();
+    let offered_by = |word: &str, heard: &str, boosted: &str| {
+        boosted_text(&english, heard, boosted, ("ankle splint", word))
     };
+    let offered = |heard: &str, boosted: &str| offered_by("ankle", heard, boosted);
     assert_eq!(offered("uncle splints,", "ankle splint,"), "ankle splints,");
     assert_eq!(offered("uncle splint,", "ankle splint,"), "ankle splint,");
     assert_eq!(
@@ -3062,6 +3064,9 @@ fn a_hotword_offer_on_a_plural_writes_the_terms_plural() {
         offered("bad uncle splints", "bad Ankle Splint"),
         "bad Ankle Splints"
     );
+    // One word of the term takes the plural only if it's the last.
+    assert_eq!(offered_by("splint", "splents", "Splint."), "Splints.");
+    assert_eq!(offered_by("ankle", "uncles", "ankle"), "ankle");
 }
 
 /// A hotword offer on a plural is asked, gated and written in the plural.
@@ -3075,19 +3080,23 @@ fn a_hotword_fix_on_a_plural_is_written_in_the_plural() {
     assert_eq!(fixture.shown(), ["start the Samplers"]);
 }
 
-/// A word the user typed for some words is written as they typed it when
-/// those words come again; a pack's term they accepted takes its plural.
+/// A word only the user's pair gives is written as the pair has it when
+/// those words come again, though they end as a plural; a pack's term they
+/// accepted takes its plural.
 #[test]
 fn a_learned_word_is_written_as_typed() {
     let fixture = Fixture::new(
         "plural-learned",
-        &["the narancos and the priopulids"],
+        &["the ankel fractchurs and the priopulids"],
         &["priapulid"],
     );
-    learn(&fixture, "narancos", "Naranjo");
+    learn(&fixture, "ankel fractchurs", "ankle fracture");
     learn(&fixture, "priopulids", "priapulid");
-    let fake = Fake::saying_yes([("narancos", "Naranjo"), ("priopulids", "priapulids")]);
+    let fake = Fake::saying_yes([
+        ("ankel fractchurs", "ankle fracture"),
+        ("priopulids", "priapulids"),
+    ]);
     let mut clean_up = fixture.clean_up(Gives::Fake(fake));
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
-    assert_eq!(fixture.shown(), ["the Naranjo and the priapulids"]);
+    assert_eq!(fixture.shown(), ["the ankle fracture and the priapulids"]);
 }

@@ -90,7 +90,8 @@ fn the_terms_own_last_sound_is_not_a_plural() {
         ("lacktoses", "lactose", "lactoses"),
         ("thoracks", "thorax", "thorax"),
         ("matricks", "matrix", "matrix"),
-        ("matrickses", "matrix", "matrixes"),
+        ("matrickses", "matrix", "matrix"),
+        ("komplexes", "complex", "complexes"),
         ("vyrs", "virus", "virus"),
         ("vyruses", "virus", "viruses"),
         ("abcesses", "abscess", "abscesses"),
@@ -145,8 +146,72 @@ fn a_doubtful_term_stays_as_listed() {
     ]);
 }
 
+/// A word ending in "on" whose last letters could be changed into another
+/// word ("codon" and "coda") still takes its regular plural; the few with a
+/// plural in "a" don't.
+#[test]
+fn an_unrelated_word_is_not_an_irregular_plural() {
+    assert_written(&[
+        ("coddons", "codon", "codons"),
+        ("intrens", "intron", "introns"),
+        ("calcium eye ons", "calcium ion", "calcium ions"),
+        ("spowses", "spouse", "spouses"),
+        ("saifs", "safe", "safes"),
+        ("mitokondrions", "mitochondrion", "mitochondrion"),
+        ("tacksons", "taxon", "taxon"),
+        ("new cleuses", "nucleus", "nucleus"),
+        ("jeenuses", "genus", "genus"),
+        ("sighnuses", "sinus", "sinuses"),
+    ]);
+}
+
+/// A term that's plural already, or a species' name, gains no "s".
+#[test]
+fn a_plural_term_gains_no_ending() {
+    assert_written(&[
+        ("algees", "algae", "algae"),
+        ("larvees", "larvae", "larvae"),
+        ("daters", "data", "data"),
+        ("bakterias", "bacteria", "bacteria"),
+        ("kriterias", "criteria", "criteria"),
+        ("sheaps", "sheep", "sheep"),
+        (
+            "lacto kasies",
+            "Lacticaseibacillus casei",
+            "Lacticaseibacillus casei",
+        ),
+    ]);
+}
+
+/// Initials take an "s", listed ("mris") or not ("tnfrs"); a capital alone
+/// is a name.
+#[test]
+fn one_capital_alone_takes_no_plural() {
+    assert_written(&[
+        ("em are eyes", "MRI", "MRIs"),
+        ("tea en fars", "TNFR", "TNFRs"),
+        ("my crow are en ays", "miRNA", "miRNAs"),
+        ("hepatitis bees", "hepatitis B", "hepatitis B"),
+    ]);
+}
+
+/// A heard word with a plural of its own isn't one, and one in "us" or "is"
+/// is a plural only of a known word.
+#[test]
+fn a_singular_in_s_is_not_a_plural() {
+    assert_written(&[
+        ("oxygen gas", "dioxygen", "dioxygen"),
+        ("lens", "lentil", "lentil"),
+        ("menus", "manual", "manuals"),
+        ("skis", "skid", "skids"),
+        ("basis", "basin", "basin"),
+        ("genus", "genome", "genome"),
+    ]);
+}
+
 /// A name takes a plural only if it's a known word ("Naranjos" is listed,
-/// but nearly unknown): an "s" heard at a name's end is seldom one. Its last word's capital is what counts.
+/// but nearly unknown): an "s" heard at a name's end is seldom one. Its last
+/// word's capital is what counts.
 #[test]
 fn a_name_takes_only_a_known_plural() {
     assert_written(&[
@@ -169,5 +234,6 @@ fn a_written_term_is_found_with_its_plural() {
     assert_eq!(found("a priapulid worm", "priapulid"), Some("priapulid"));
     assert_eq!(found("priapulidsx", "priapulid"), Some("priapulid"));
     assert_eq!(found("the assaies", "assay"), None);
-    assert_eq!(found("Priapulids", "priapulid"), None);
+    assert_eq!(found("Priapulids", "priapulid"), Some("Priapulids"));
+    assert_eq!(found("Two PHYLOGENIES", "Phylogeny"), Some("PHYLOGENIES"));
 }

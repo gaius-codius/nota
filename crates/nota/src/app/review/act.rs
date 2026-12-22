@@ -211,10 +211,11 @@ fn around_term<'a>(replacement: &'a str, term: &str) -> Option<(&'a str, &'a str
 }
 
 /// `proposed`'s term as its text writes it: in the plural, if the words it
-/// replaces were. The term as listed if its text hasn't it.
+/// replaces were. All of the text if it hasn't the term, as one that brings
+/// in only a word of it.
 pub(super) fn term_written(proposed: &Proposed) -> &str {
     around_term(&proposed.replacement, &proposed.term)
-        .map_or(proposed.term.as_str(), |(_, written, _)| written)
+        .map_or(proposed.replacement.as_str(), |(_, written, _)| written)
 }
 
 /// The term the text `shown` on `proposed`'s words reads: its term where
@@ -229,9 +230,9 @@ fn shown_term<'a>(proposed: &'a Proposed, shown: &'a str) -> &'a str {
 
 /// The word typed in `shown`, which [`edit`] made from `replacement` by
 /// putting it in place of `term`'s first occurrence, plural or not: what's
-/// left of `shown` between the replacement's text before and after the term, if
-/// `shown` starts and ends with those and has more; else all of `shown`,
-/// as a typed word replaces a replacement without the term.
+/// left of `shown` between the replacement's text before and after the
+/// term, if `shown` starts and ends with those and has more; else all of
+/// `shown`, as a typed word replaces a replacement without the term.
 pub(super) fn typed_word<'a>(replacement: &str, term: &str, shown: &'a str) -> &'a str {
     around_term(replacement, term)
         .and_then(|(before, _, after)| shown.strip_prefix(before)?.strip_suffix(after))
@@ -269,9 +270,9 @@ fn choose(card: &Proposal, chosen: &Proposal) -> Correction {
 
 /// Answering the card `card` with the word `typed`, trimmed: its
 /// replacement with the typed word in place of its term's first
-/// occurrence, in the plural if it's written so (or the typed word alone, if the replacement hasn't the
-/// term), the card accepted, and the typed word learned for its heard
-/// words. `None` for a blank word.
+/// occurrence, in the plural if it's written so (or the typed word alone,
+/// if the replacement hasn't the term), the card accepted, and the typed
+/// word learned for its heard words. `None` for a blank word.
 fn edit(card: &Proposal, typed: &str) -> Option<Correction> {
     let typed = typed.trim();
     if typed.is_empty() {
@@ -282,6 +283,11 @@ fn edit(card: &Proposal, typed: &str) -> Option<Correction> {
         Some((before, _, after)) => format!("{before}{typed}{after}"),
         None => typed.to_owned(),
     };
+    // The text the card offers, typed out, is the card accepted: it learns
+    // the term as it's listed, as undoing that text rejects it.
+    if text == proposed.replacement {
+        return Some(accept(card));
+    }
     Some(Correction {
         change: Some(change(card, text)),
         reviews: vec![(card.id, Reviewed::Accepted)],

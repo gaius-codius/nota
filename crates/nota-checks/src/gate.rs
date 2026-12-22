@@ -834,11 +834,11 @@ fn check<'a>(
 }
 
 /// Rules 3 and 4: the first of `offered` whose term, or its plural, is
-/// inside the replacement and not in the heard span already, whose window shares a
-/// word with the span, and whose term holds every doubled run of words in
-/// the replacement (rule 5's inner part); with no such term, the first that
-/// passes rules 3 and 4, and `true` for a replacement that doubles words
-/// outside its term.
+/// inside the replacement and not in the heard span already, whose window
+/// shares a word with the span, and whose term holds every doubled run of
+/// words in the replacement (rule 5's inner part); with no such term, the
+/// first that passes rules 3 and 4, and `true` for a replacement that
+/// doubles words outside its term.
 ///
 /// # Errors
 ///
@@ -862,9 +862,9 @@ fn offered_for<'a>(
     for candidate in offered {
         let term = heard::Words::of(&candidate.term);
         // Its plural too: "phylogenies" doesn't hold "phylogeny".
-        if !holds(&proposal.replacement, &candidate.term)
-            && !heard::holds_plural(&replacement, &term)
-        {
+        let plural =
+            letters(&candidate.term).next().is_some() && heard::holds_plural(&replacement, &term);
+        if !holds(&proposal.replacement, &candidate.term) && !plural {
             continue;
         }
         if words(&candidate.window).is_disjoint(&heard) {
@@ -887,9 +887,9 @@ fn offered_for<'a>(
     first.map(|candidate| (candidate, true)).ok_or(refused)
 }
 
-/// Rule 3's test for a term as it's listed: whether `term` is inside `replacement`, in C1's letters
-/// (case, spaces and punctuation don't count). A term with no letters or
-/// digits is inside nothing, though in Python an empty string is inside
+/// Rule 3's test for a term as it's listed: whether `term` is inside
+/// `replacement`, in C1's letters (case, spaces and punctuation don't
+/// count). A term with no letters or digits is inside nothing, though in Python an empty string is inside
 /// every replacement.
 pub(crate) fn holds(replacement: &str, term: &str) -> bool {
     let term: Vec<u8> = letters(term).collect();

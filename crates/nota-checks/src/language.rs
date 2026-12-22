@@ -1,6 +1,7 @@
 //! What C4's lookup needs to know about a language: how common a word is,
 //! how a phrase sounds, and which common word a misheard term may start
-//! with; and what a fix needs to know: a term's plural. English is the one language so far; its rules are the bench's.
+//! with; and what a fix needs to know, a term's plural. English is the one
+//! language so far; its rules are the bench's.
 
 use std::fmt;
 

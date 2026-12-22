@@ -8,11 +8,12 @@
 //! worse than one that's lost.
 //!
 //! **The heard words are plural** if the last of them ends in "s", and:
-//! - it doesn't end in "ss", "us" or "is", nor have an apostrophe: a
-//!   possessive isn't a plural;
-//! - it isn't an everyday word that only looks like one ("always",
-//!   "diabetes"), which the word list shows by its singular being far rarer
-//!   or missing.
+//! - it doesn't end in "ss", nor have an apostrophe: a possessive isn't a
+//!   plural;
+//! - it isn't a word that only looks like one: an everyday word, or one in
+//!   "us" or "is", whose singular is far rarer or missing in the word list
+//!   ("always", "diabetes", "basis"), or one with a plural of its own there
+//!   ("gas", "lens").
 //!
 //! **The term's plural is written** unless:
 //! - its last word doesn't end in a letter ("GLP-1");
@@ -20,13 +21,16 @@
 //!   heard word doesn't end in that sound and "es": the "s" of "lack toes"
 //!   is the term's own;
 //! - its plural is irregular: the word list has the irregular one ("phyla",
-//!   "criteria", "leaves") as the commoner;
+//!   "leaves", "nuclei") as the commoner;
+//! - it's plural already ("data", "larvae");
 //! - it's in doubt, and the regular plural is missing from the word list or
 //!   nearly unknown there ([`RARE_ZIPF`]). The doubt is an ending that's
 //!   often irregular or already plural ("Opabinia", "stasis", "Siberian
-//!   Traps"), or a last word with a capital, as a name has: an "s" heard at
-//!   the end of a name is seldom a plural (the bench's "Narancos" was
-//!   "Naranjo"). The list has "cameras", "lenses" and "Germans".
+//!   Traps", "casei"), or a last word with a capital, as a name has: an "s"
+//!   heard at the end of a name is seldom a plural (the bench's "Narancos"
+//!   was "Naranjo"). The list has "cameras", "lenses" and "Germans".
+//!   Initials ("NSAIDs") aren't in doubt, but one capital alone is
+//!   ("hepatitis B").
 
 use std::ops::Range;
 
@@ -63,20 +67,34 @@ fn heard_ending(list: &WordList, word: &str) -> Option<Ending> {
     let singular = word.strip_suffix('s')?;
     // An apostrophe isn't a letter, so a possessive stops here.
     let letters = word.bytes().all(|b| b.is_ascii_lowercase());
-    if !letters || singular.len() < 2 || ends(singular, &["s", "u", "i"]) {
+    if !letters || singular.len() < 2 || singular.ends_with('s') || is_singular(list, word) {
         return None;
     }
-    let common = list.zipf(word).value();
-    if common >= EVERYDAY_ZIPF && common - singular_zipf(list, word) > SINGULAR_GAP {
-        return None;
-    }
-    Some(
-        if ends(word, &["ses", "xes", "zes", "ces", "shes", "ches"]) {
-            Ending::Sibilant
-        } else {
-            Ending::Bare
-        },
-    )
+    Some(if adds_syllable(word) {
+        Ending::Sibilant
+    } else {
+        Ending::Bare
+    })
+}
+
+/// Whether `word`, which ends in one "s", is a word that isn't a plural.
+/// Few plurals end in "us" or "is", so a word that does is taken as one
+/// only if its singular is known; any other word the list hardly knows is a
+/// misheard one, with only its ending to go by.
+fn is_singular(list: &WordList, word: &str) -> bool {
+    let known = common(list, word);
+    let singular = singular_zipf(list, word);
+    let far_rarer = known - singular > SINGULAR_GAP;
+    let own_plural = common(list, &format!("{word}es")) >= RARE_ZIPF;
+    own_plural
+        || (known >= EVERYDAY_ZIPF && far_rarer)
+        || (ends(word, &["us", "is"]) && (singular < RARE_ZIPF || far_rarer))
+}
+
+/// Whether `plural` adds a syllable to a word that ends in the sound of an
+/// "s" ("viruses", "branches").
+fn adds_syllable(plural: &str) -> bool {
+    ends(plural, &["ses", "xes", "zes", "ces", "shes", "ches"])
 }
 
 /// How common the commonest word is that `word` could be the plural of.
@@ -94,19 +112,19 @@ fn singular_zipf(list: &WordList, word: &str) -> f64 {
 /// that the heard `ending` can be.
 fn plural(list: &WordList, term: &str, ending: Ending) -> Option<String> {
     let (span, singular) = repeat::spans(term).pop()?;
-    let final_letter = term.chars().next_back()?;
     if span.end != term.len() || !singular.chars().all(char::is_alphabetic) {
         return None;
     }
-    // Capitals to the end are initials ("NSAID"): they only take an "s",
-    // and none is told from their own last sound.
-    if final_letter.is_uppercase() {
-        return (!matches!(final_letter, 'S' | 'X' | 'Z')).then(|| format!("{term}s"));
+    let written = &term[span];
+    if written.ends_with(char::is_uppercase) {
+        return takes_an_s(written).then(|| format!("{term}s"));
     }
     let regular = regular_plural(list, &singular, ending)?;
-    let name = term[span].starts_with(char::is_uppercase);
-    let unknown = common(list, &regular) < RARE_ZIPF;
-    if (unknown && (name || is_doubtful(&singular))) || is_irregular(list, &singular, &regular) {
+    let doubtful = written.starts_with(char::is_uppercase) || is_doubtful(&singular);
+    if (doubtful && common(list, &regular) < RARE_ZIPF)
+        || is_plural_already(list, &singular)
+        || is_irregular(list, &singular, &regular)
+    {
         return None;
     }
     // Only a last "y" is replaced; every other ending goes on the end.
@@ -114,6 +132,13 @@ fn plural(list: &WordList, term: &str, ending: Ending) -> Option<String> {
         Some(added) => format!("{term}{added}"),
         None => format!("{}ies", term.strip_suffix('y')?),
     })
+}
+
+/// Whether `word`, which ends in a capital, is initials that take an "s"
+/// ("NSAIDs", "miRNAs"). One capital alone is a name ("hepatitis B"), and a
+/// last "S", "X" or "Z" may be the "s" that was heard.
+fn takes_an_s(word: &str) -> bool {
+    word.chars().filter(|c| c.is_uppercase()).count() > 1 && !word.ends_with(['S', 'X', 'Z'])
 }
 
 /// The regular plural of `singular`, in lowercase, that the heard `ending`
@@ -150,32 +175,73 @@ fn regular_plural(list: &WordList, singular: &str, ending: Ending) -> Option<Str
         })
     });
     // A plural that adds a syllable to the sound of an "s" is heard with it.
-    let own_sound = ends(&best, &["ses", "xes", "zes", "ces", "shes", "ches"]);
-    (!own_sound || ending == Ending::Sibilant).then_some(best)
+    (!adds_syllable(&best) || ending == Ending::Sibilant).then_some(best)
 }
 
-/// Whether `singular` ends as many words do that have an irregular plural,
-/// or that are plural already.
-fn is_doubtful(singular: &str) -> bool {
-    ends(singular, &["um", "a"]) || (ends(singular, &["s"]) && !ends(singular, &["ss", "us"]))
+/// Whether `word` ends as many words do that have an irregular plural, or
+/// that are plural already.
+fn is_doubtful(word: &str) -> bool {
+    ends(word, &["um", "a", "ae", "i"]) || (ends(word, &["s"]) && !ends(word, &["ss", "us"]))
+}
+
+/// Whether `word` is a plural that doesn't end in "s", or a word with no
+/// plural of its own. One in "a" is, if the word list has it in "um"
+/// ("data", "bacteria").
+fn is_plural_already(list: &WordList, word: &str) -> bool {
+    /// Those no ending tells.
+    const PLURALS: &[&str] = &[
+        "children",
+        "criteria",
+        "deer",
+        "feet",
+        "geese",
+        "lice",
+        "men",
+        "mice",
+        "people",
+        "phenomena",
+        "sheep",
+        "teeth",
+        "women",
+    ];
+    PLURALS.contains(&word)
+        || word
+            .strip_suffix('a')
+            .is_some_and(|stem| common(list, &format!("{stem}um")) >= RARE_ZIPF)
 }
 
 /// Whether the plural of `singular` isn't its `regular` one: it's a word
 /// whose plural never is, or the word list has an irregular one as the
 /// commoner.
 fn is_irregular(list: &WordList, singular: &str, regular: &str) -> bool {
-    /// Endings with an irregular plural: the ending and what it becomes.
+    /// Endings with an irregular plural, and what each becomes. They are as
+    /// long as it takes to leave out other words: "on" to "a" would make
+    /// "coda" the plural of "codon".
     const IRREGULAR: &[(&str, &str)] = &[
         ("um", "a"),
-        ("on", "a"),
+        ("criterion", "criteria"),
+        ("phenomenon", "phenomena"),
+        ("chondrion", "chondria"),
+        ("ganglion", "ganglia"),
+        ("taxon", "taxa"),
+        ("zoon", "zoa"),
+        ("automaton", "automata"),
+        ("hedron", "hedra"),
         ("a", "ae"),
         ("a", "ata"),
         ("is", "es"),
+        ("us", "i"),
+        ("us", "era"),
+        ("us", "ora"),
+        ("ex", "ices"),
+        ("ix", "ices"),
+        ("ax", "aces"),
         ("eaf", "eaves"),
         ("lf", "lves"),
-        ("fe", "ves"),
+        ("ife", "ives"),
         ("man", "men"),
-        ("ouse", "ice"),
+        ("mouse", "mice"),
+        ("louse", "lice"),
         ("goose", "geese"),
     ];
     let known = common(list, regular);
@@ -203,13 +269,13 @@ fn ends(word: &str, endings: &[&str]) -> bool {
 }
 
 /// Where `text` first has `term` as a fix writes it, in bytes: the term as
-/// it's listed, with its regular plural's ending if that's there too. `None`
-/// if it has neither, in the term's own case.
+/// it's listed, in any (ASCII) case, with its regular plural's ending if
+/// that's there too. `None` if it has neither.
 ///
 /// ```
 /// use nota_checks::written_term;
 ///
-/// assert_eq!(written_term("the priapulids,", "priapulid"), Some(4..14));
+/// assert_eq!(written_term("the Priapulids,", "priapulid"), Some(4..14));
 /// assert_eq!(written_term("phylogenies", "phylogeny"), Some(0..11));
 /// assert_eq!(written_term("priapulid", "priapulid"), Some(0..9));
 /// assert_eq!(written_term("the worms", "priapulid"), None);
@@ -218,7 +284,9 @@ fn ends(word: &str, endings: &[&str]) -> bool {
 pub fn written_term(text: &str, term: &str) -> Option<Range<usize>> {
     let singular = repeat::words(term).pop().unwrap_or_default();
     let plural = |word: &str| is_english_plural(word, &singular);
-    if let Some(start) = text.find(term) {
+    // Lowercasing ASCII alone moves no byte, so a place found is `text`'s.
+    let (text, term) = (text.to_ascii_lowercase(), term.to_ascii_lowercase());
+    if let Some(start) = text.find(&term) {
         let end = start + term.len();
         let added: String = text[end..]
             .chars()
