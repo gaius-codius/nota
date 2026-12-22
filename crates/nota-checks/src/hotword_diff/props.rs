@@ -22,6 +22,7 @@ use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 
 use super::*;
+use crate::gate::props::plain_holds;
 
 /// A short word from a small alphabet, so the two sides often share words
 /// and the listed words often turn up.
@@ -31,6 +32,7 @@ fn any_word() -> impl Strategy<Value = String> {
         Just("amlodipine".to_owned()),
         Just("amylo".to_owned()),
         Just("Amlodipine.".to_owned()),
+        Just("amlodipines".to_owned()),
         Just("care".to_owned()),
         Just("Care.".to_owned()),
         Just("cared".to_owned()),
@@ -93,6 +95,7 @@ proptest! {
             let after = heard[c.heard.end..].join(" ");
             prop_assert!(!repeats_ahead(&after, &c.replacement), "{after:?} {c:?}");
             prop_assert!(!doubles_beyond(&c.replacement, c.gate_term()), "{c:?}");
+            prop_assert!(!plain_holds(&c.heard_text, c.gate_term()), "{c:?}");
         }
     }
 

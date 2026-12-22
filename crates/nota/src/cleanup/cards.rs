@@ -32,6 +32,11 @@
 //! out the same way: its card would offer the doubled reading ("type 2
 //! diabetes" just after "type") that the gate refused.
 //!
+//! **Yeses on a term heard already.** So is a yes the gate refused because
+//! its words hold the term ([`Refusal::TermHeard`]): its card would offer
+//! to lose a word or a plural that was heard right ("dinosaurs" for
+//! "dinosaur").
+//!
 //! **Cards that would read words twice beside a fix** (#333). A card's
 //! reading is put to rule 5 at the run's end, with the changes in place in
 //! its chunk and in the chunks just before and after it
@@ -147,12 +152,13 @@ fn on_changed_words(yes: &Proposal, fixes: &[&Proposal]) -> bool {
     })
 }
 
-/// Whether the gate refused `yes` because it would read words twice.
-fn reads_twice(yes: &Proposal) -> bool {
+/// Whether the gate refused `yes` by a rule that keeps it off the cards:
+/// it would read words twice, or its words hold the term already.
+fn no_card(yes: &Proposal) -> bool {
     matches!(
         yes.decided,
         Decided::Refused {
-            rule: Refusal::ReadsTwice,
+            rule: Refusal::ReadsTwice | Refusal::TermHeard,
             ..
         }
     )
@@ -284,8 +290,8 @@ fn shown<'a>(
 }
 
 /// The refused yeses still to rank, split into those that can be cards,
-/// best first, and those left out: refused for reading twice, or left out
-/// by the applied `fixes` ([`left_out`]; the module's docs), in the order
+/// best first, and those left out: refused by a rule that makes no card
+/// ([`no_card`]), or left out by the applied `fixes` ([`left_out`]; the module's docs), in the order
 /// they were stored.
 fn to_rank<'a>(
     proposals: &'a [Proposal],
@@ -295,7 +301,7 @@ fn to_rank<'a>(
     let (changed, mut rankable): (Vec<&Proposal>, Vec<&Proposal>) = proposals
         .iter()
         .filter(|p| p.outcome == Outcome::ToRank)
-        .partition(|p| reads_twice(p) || left_out(p, fixes, text));
+        .partition(|p| no_card(p) || left_out(p, fixes, text));
     rankable.sort_by(|a, b| rank(a, b));
     (rankable, changed)
 }

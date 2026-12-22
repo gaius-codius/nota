@@ -137,6 +137,9 @@ pub enum Refusal {
     /// Placed among the chunk's other fixes, it would make the text read
     /// words twice.
     ReadsTwice,
+    /// The span holds the term already, beside other words, in a
+    /// hyphenated word or in its plural, which the fix would lose.
+    TermHeard,
 }
 
 impl Refusal {
@@ -152,6 +155,7 @@ impl Refusal {
             Self::WindowElsewhere => "window-elsewhere",
             Self::AlreadyChanged => "already-changed",
             Self::ReadsTwice => "reads-twice",
+            Self::TermHeard => "term-heard",
         }
     }
 
@@ -165,6 +169,7 @@ impl Refusal {
             "window-elsewhere" => Self::WindowElsewhere,
             "already-changed" => Self::AlreadyChanged,
             "reads-twice" => Self::ReadsTwice,
+            "term-heard" => Self::TermHeard,
             _ => return None,
         })
     }

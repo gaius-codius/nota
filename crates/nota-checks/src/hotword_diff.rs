@@ -26,7 +26,11 @@
 //!    diabetes" for "tyipe to diabeetus" is dropped, since the gate would
 //!    refuse it as reading twice, and "mahi mahi", a listed term held
 //!    whole, is kept, even after an earlier listed "mahi" (the term a
-//!    candidate names, below).
+//!    candidate names, below);
+//! 6. the heard words don't hold that gate term already, in its plural
+//!    ("dinosaurs" for "dinosaur"): the gate would refuse it, since the fix
+//!    would lose the plural ([`crate::Rejection::TermHeard`]). Rule 2 drops
+//!    the ones that hold it as it's listed.
 //!
 //! A sentence the beam pass drops is a difference with no boosted words, so
 //! rule 1 refuses it: the beam's known habit of losing whole sentences can't
@@ -57,6 +61,8 @@
 //!   words before it or after it.
 //! - **Rule 5 is new** (#332). `propose.py` kept a difference that doubles
 //!   a word inside itself.
+//! - **Rule 6 is new** (#392). `propose.py` kept a difference that put a
+//!   term in place of its plural.
 
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -64,6 +70,7 @@ use std::fmt;
 use std::ops::Range;
 
 use crate::gate::{SIMILARITY_MIN, holds};
+use crate::heard::{Words, holds_term};
 use crate::repeat::{doubles_outside, repeats_after, repeats_before};
 use crate::similarity::{Block, Region, letter_similarity, longest_match};
 
@@ -213,6 +220,8 @@ pub fn propose(
         .filter(|c| !repeats_after(&heard[c.heard.end..].join(" "), &c.replacement))
         // Rule 5.
         .filter(|c| !doubles_outside(&c.replacement, c.gate_term()))
+        // Rule 6.
+        .filter(|c| !holds_term(&Words::of(&c.heard_text), &Words::of(c.gate_term())))
         .collect())
 }
 

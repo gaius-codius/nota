@@ -1,7 +1,7 @@
 //! The hotword diff against the research bench: on every chunk of the three
 //! hotword runs (`hw15`, `hw20`, `hw30`, boost 1.5, 2.0 and 3.0), the diff
-//! keeps exactly the differences `propose.py` kept, and applying them gives
-//! its text.
+//! keeps exactly the differences `propose.py` kept, but for
+//! [`PLURALS_LOST`], and applying them gives its text.
 //!
 //! The fixture (`hotword_diff.json`) holds whole chunks of the bench's
 //! transcripts, so it stays in the local bench and this test is ignored
@@ -26,6 +26,11 @@ fn bench_fixtures() -> PathBuf {
         )
 }
 
+/// The differences `propose.py` kept that nota drops, since the heard words
+/// hold the term's plural already and the fix would lose it (rule 6 of
+/// `src/hotword_diff.rs`), as `heard -> proposed` lines.
+const PLURALS_LOST: &[&str] = &["differentials the positive -> differential"];
+
 /// The text of `field` in `value`.
 fn text<'v>(value: &'v Value, field: &str) -> &'v str {
     value[field]
@@ -48,17 +53,25 @@ fn applied(heard: &[&str], candidates: &[HotwordCandidate]) -> String {
 }
 
 /// What one run's chunks keep, as `heard -> proposed` lines, from the
-/// fixture (`want`) and from the diff (`got`), and how many chunks' applied
-/// text differs from `propose.py`'s.
+/// fixture without [`PLURALS_LOST`] (`want`) and from the diff (`got`), and
+/// the chunks whose applied text isn't as expected: `propose.py`'s, or, in a
+/// chunk with a difference left out, another.
 fn compare(chunks: &[Value], list: &HotwordList) -> (Vec<String>, Vec<String>, Vec<String>) {
     let (mut want, mut got, mut texts) = (Vec::new(), Vec::new(), Vec::new());
     for chunk in chunks {
         let heard: Vec<&str> = text(chunk, "greedy").split_whitespace().collect();
         let boosted: Vec<&str> = text(chunk, "biased").split_whitespace().collect();
         let found = hotword_candidates(&heard, &boosted, list).unwrap();
+        let mut left_out = false;
         for d in chunk["diffs"].as_array().unwrap() {
-            if d["kept"].as_bool().unwrap() {
-                want.push(format!("{} -> {}", text(d, "heard"), text(d, "proposed")));
+            let line = format!("{} -> {}", text(d, "heard"), text(d, "proposed"));
+            if !d["kept"].as_bool().unwrap() {
+                continue;
+            }
+            if PLURALS_LOST.contains(&line.as_str()) {
+                left_out = true;
+            } else {
+                want.push(line);
             }
         }
         got.extend(
@@ -66,16 +79,16 @@ fn compare(chunks: &[Value], list: &HotwordList) -> (Vec<String>, Vec<String>, V
                 .iter()
                 .map(|c| format!("{} -> {}", c.heard_text, c.replacement)),
         );
-        if applied(&heard, &found) != text(chunk, "result") {
+        if (applied(&heard, &found) != text(chunk, "result")) != left_out {
             texts.push(format!("chunk {} of {}", chunk["chunk"], chunk["excerpt"]));
         }
     }
     (want, got, texts)
 }
 
-/// Every hotword run keeps the bench's differences and gives its text. The
-/// diff's C1 keeps digits where `propose.py`'s ratio dropped them; no
-/// bench decision changes, so there is no difference to list.
+/// Every hotword run keeps the bench's differences and gives its text, but
+/// for [`PLURALS_LOST`]. The diff's C1 keeps digits where `propose.py`'s
+/// ratio dropped them; no bench decision changes for that.
 #[test]
 #[ignore = "needs the local bench fixtures"]
 fn every_hotword_run_keeps_what_propose_kept() {
@@ -101,6 +114,7 @@ fn every_hotword_run_keeps_what_propose_kept() {
         kept.push(got.len());
     }
     // propose.py's counts: 13, 16 and 23 kept (hw30's 23 are the issue's
-    // "14 of 21 terms", scored by score_a.py on the applied text).
-    assert_eq!(kept, [13, 16, 23]); // check-bound
+    // "14 of 21 terms", scored by score_a.py on the applied text), less the
+    // plural hw20 lost.
+    assert_eq!(kept, [13, 15, 23]); // check-bound
 }

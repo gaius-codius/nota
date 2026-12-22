@@ -422,6 +422,30 @@ fn a_yes_that_reads_a_word_twice_is_refused_as_such() {
     );
 }
 
+/// A yes to a term its words hold in its plural is refused under its own
+/// rule, which clean-up keeps as the store names it.
+#[test]
+fn a_yes_that_loses_a_plural_is_refused_as_such() {
+    let c = chunk("Then the dinosaurs died", &[]);
+    let offers = [offer(&c, "dinosaurs", 0, "dinosaur")];
+    let answers = Answers::Given(vec![yes()]);
+    let settled = settle(&c, &offers, &offers, &answers, &Before::NONE, &context());
+    assert!(
+        matches!(
+            settled[..],
+            [NewProposal {
+                decided: Decided::Refused {
+                    rule: Refusal::TermHeard,
+                    similarity: Some(_),
+                    ..
+                },
+                ..
+            }]
+        ),
+        "{settled:?}"
+    );
+}
+
 /// A yes beside a change an earlier run applied is gated with that change
 /// in place: one that would read its word twice is refused as such, and
 /// the same yes beside other words is applied.

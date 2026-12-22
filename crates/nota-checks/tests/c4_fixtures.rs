@@ -122,14 +122,52 @@ fn starts(chunk: &Value) -> Vec<Option<usize>> {
         .collect()
 }
 
-/// How many candidates [`without_repeats`] left out, by the side they
-/// repeat.
+/// Bench candidates nota doesn't offer because their window is part of a
+/// term heard right, by window and term: "sglt2" of "sglt2 inhibitor", for
+/// "gliclazide".
+const IN_A_TERM: &[(&str, &str)] = &[("sglt2", "gliclazide")];
+
+/// Candidates nota offers that the bench didn't, by window and term, in
+/// chunks where it leaves one out as already there: "eu ace inhibitor" no
+/// longer takes the "eu" of "cop eu", and "lack insulin glargine" no longer
+/// takes one of the chunk's six places.
+const FREED: &[(&str, &str)] = &[("cop eu", "copd"), ("ranolol", "atenolol")];
+
+/// Whether `want` lists `found`'s window and term.
+fn in_bench(want: &[Found], found: &Found) -> bool {
+    want.iter().any(|w| w.0 == found.0 && w.1 == found.1)
+}
+
+/// Whether a window and term are in `list`.
+fn in_list(list: &[(&str, &str)], found: &Found) -> bool {
+    list.contains(&(found.0.as_str(), found.1.as_str()))
+}
+
+/// Whether `window` holds `term` already, for the fixtures' terms: its
+/// words among others, or with the last one's "s" ("NSAIDs").
+fn already_there(window: &str, term: &str) -> bool {
+    let words = |s: &str| {
+        let lower = s.to_ascii_lowercase();
+        let words: Vec<&str> = lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        format!(" {} ", words.join(" "))
+    };
+    let (window, term) = (words(window), words(term));
+    (window != term && window.contains(&term)) || window.contains(&format!("{}s ", term.trim_end()))
+}
+
+/// How many candidates [`as_nota_offers`] left out, by why.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct LeftOut {
     /// Terms that repeat the words just before their window.
     before: usize,
     /// Terms that repeat the words just after it, and not those before.
     after: usize,
+    /// Terms the window holds already, or that would replace part of one
+    /// heard right ([`IN_A_TERM`]).
+    there: usize,
 }
 
 /// `want`, the bench's candidates for `text`, without those nota passes
@@ -137,11 +175,13 @@ struct LeftOut {
 /// window and goes on past them ("beta blocker" for "blocker" after
 /// "beta"), or ends with the words just after it and has words of its own
 /// before them ("chronic kidney disease" for "chronic kidney" before
-/// "disease"), which a yes would make read twice (the spec, C4, "New
-/// here"). The bench offered them; the counts left out are returned too.
+/// "disease"), which a yes would make read twice; and a term its window
+/// holds already ("a heart failure"), which a yes would make lose a word or
+/// a plural (the spec, C4, "Ported"). The bench offered them; the counts
+/// left out are returned too.
 /// `at` gives each candidate's first word's index, where the fixture
 /// records it.
-fn without_repeats(text: &str, want: Vec<Found>, at: &[Option<usize>]) -> (Vec<Found>, LeftOut) {
+fn as_nota_offers(text: &str, want: Vec<Found>, at: &[Option<usize>]) -> (Vec<Found>, LeftOut) {
     let mut left_out = LeftOut::default();
     let kept: Vec<Found> = want
         .into_iter()
@@ -155,6 +195,11 @@ fn without_repeats(text: &str, want: Vec<Found>, at: &[Option<usize>]) -> (Vec<F
             } else if repeats_after(&text[place.end..], term) {
                 left_out.after += 1;
                 false
+            } else if already_there(window, term)
+                || IN_A_TERM.contains(&(window.as_str(), term.as_str()))
+            {
+                left_out.there += 1;
+                false
             } else {
                 true
             }
@@ -166,7 +211,7 @@ fn without_repeats(text: &str, want: Vec<Found>, at: &[Option<usize>]) -> (Vec<F
 
 /// Every invented chunk gets the bench's candidates, in its order, with its
 /// scores to the last bits, but for those that repeat the words beside
-/// their window.
+/// their window or are there already, and the ones [`FREED`] by those.
 #[test]
 fn every_invented_chunk_gets_the_bench_candidates() {
     let fixture =
@@ -182,13 +227,19 @@ fn every_invented_chunk_gets_the_bench_candidates() {
     let mut wrong = Vec::new();
     let mut full = 0;
     let mut repeats = LeftOut::default();
+    let mut freed = 0;
     for chunk in chunks {
         let text = chunk["text"].as_str().expect("a text");
         full += usize::from(listed(chunk).len() == nota_checks::MAX_CANDIDATES);
-        let (want, left_out) = without_repeats(text, listed(chunk), &starts(chunk));
+        let (want, left_out) = as_nota_offers(text, listed(chunk), &starts(chunk));
         repeats.before += left_out.before;
         repeats.after += left_out.after;
-        let got = found(&lookup, text);
+        repeats.there += left_out.there;
+        let mut got = found(&lookup, text);
+        let all = got.len();
+        // Only in a chunk that leaves one out, and never one the bench has.
+        got.retain(|g| left_out.there == 0 || !in_list(FREED, g) || in_bench(&want, g));
+        freed += all - got.len();
         if !same(&got, &want, 1e-12) {
             wrong.push(format!("{text:?}\n  got   {got:?}\n  bench {want:?}"));
         }
@@ -203,6 +254,9 @@ fn every_invented_chunk_gets_the_bench_candidates() {
     // "disease"); a fixture with none on a side couldn't show they're
     // passed over.
     assert_eq!((repeats.before, repeats.after), (9, 4), "{repeats:?}"); // check-bound
+    // And 44 whose term the window holds already, or that are part of one
+    // heard right, which free two others.
+    assert_eq!((repeats.there, freed), (44, FREED.len())); // check-bound
     assert_eq!(wrong, Vec::<String>::new());
 }
 
@@ -240,7 +294,7 @@ fn with_differences(at: (u64, u64), mut want: Vec<Found>) -> Vec<Found> {
 
 /// Every chunk of the bench gets the candidates the bench offered, but for
 /// the differences the spec explains and those that repeat the words
-/// beside their window.
+/// beside their window or are there already.
 #[test]
 #[ignore = "needs the local bench fixtures"]
 fn every_bench_chunk_gets_the_bench_candidates() {
@@ -264,9 +318,10 @@ fn every_bench_chunk_gets_the_bench_candidates() {
         );
         let want = listed(chunk);
         offered += want.len();
-        let (want, left_out) = without_repeats(text, with_differences(at, want), &starts(chunk));
+        let (want, left_out) = as_nota_offers(text, with_differences(at, want), &starts(chunk));
         repeats.before += left_out.before;
         repeats.after += left_out.after;
+        repeats.there += left_out.there;
         let got = found(&lookup, text);
         // The bench's scores are rounded to three places.
         if !same(&got, &want, 0.000_5 + 1e-9) {
@@ -280,6 +335,8 @@ fn every_bench_chunk_gets_the_bench_candidates() {
     // after "type" (excerpt 8400, chunk 16), and no term that repeats the
     // words after its window.
     assert_eq!((repeats.before, repeats.after), (1, 0), "{repeats:?}"); // check-bound
+    // The terms its windows hold already ("only ankle swelling").
+    assert_eq!(repeats.there, 5); // check-bound
     assert_eq!(wrong, Vec::<String>::new());
 }
 

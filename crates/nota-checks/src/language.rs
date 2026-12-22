@@ -70,6 +70,26 @@ impl Language for English {
     }
 }
 
+/// Whether `word` is the regular English plural of `singular`, both
+/// lowercase: with "s"; with "es" after "s", "x", "z", "ch", "sh" or "o";
+/// or with "ies" for a "y" after a consonant. After "ch" and "o" either
+/// ending is regular ("epochs", "branches"; "ginkgos", "mosquitoes"), and so
+/// is an "s" on such a "y", as a name takes it ("the Kennedys"). A plural of
+/// any other kind ("phyla", "mice") isn't regular.
+pub(crate) fn is_english_plural(word: &str, singular: &str) -> bool {
+    let ends = |endings: &[&str]| endings.iter().any(|e| singular.ends_with(e));
+    match word.strip_prefix(singular) {
+        // "y" to "ies" is the one that changes the word itself.
+        None => singular.strip_suffix('y').is_some_and(|stem| {
+            stem.ends_with(|c: char| c.is_alphabetic() && !"aeiou".contains(c))
+                && word.strip_prefix(stem) == Some("ies")
+        }),
+        Some("s") => !singular.is_empty() && !ends(&["s", "x", "z", "sh"]),
+        Some("es") => ends(&["s", "x", "z", "ch", "sh", "o"]),
+        Some(_) => false,
+    }
+}
+
 /// English's rules, built once for every test in the binary that needs
 /// them: unpacking the word list takes a while.
 #[cfg(test)]
@@ -91,5 +111,52 @@ mod tests {
         assert!(english.may_open_on("a") && english.may_open_on("A"));
         assert!(!english.may_open_on("the") && !english.may_open_on("an"));
         assert_eq!(english.code(), "en");
+    }
+
+    /// The regular plurals, by ending.
+    #[test]
+    fn a_regular_plural_is_known_by_its_ending() {
+        for (plural, singular) in [
+            ("prokaryotes", "prokaryote"),
+            ("nsaids", "nsaid"),
+            ("epochs", "epoch"),
+            ("ginkgos", "ginkgo"),
+            ("assays", "assay"),
+            ("kennedys", "kennedy"),
+            ("viruses", "virus"),
+            ("matrixes", "matrix"),
+            ("waltzes", "waltz"),
+            ("branches", "branch"),
+            ("rashes", "rash"),
+            ("mosquitoes", "mosquito"),
+            ("phylogenies", "phylogeny"),
+        ] {
+            assert!(is_english_plural(plural, singular), "{plural}");
+        }
+    }
+
+    /// Anything else isn't: the word itself, an irregular plural, another
+    /// ending, and an ending the word doesn't take.
+    #[test]
+    fn other_forms_are_not_a_regular_plural() {
+        for (word, singular) in [
+            ("prokaryote", "prokaryote"),
+            ("prokaryote", "prokaryotes"),
+            ("prokaryotic", "prokaryote"),
+            ("phyla", "phylum"),
+            ("viruss", "virus"),
+            ("matrixs", "matrix"),
+            ("waltzs", "waltz"),
+            ("rashs", "rash"),
+            ("genees", "gene"),
+            ("assaies", "assay"),
+            ("glycoproteinies", "glycoprotein"),
+            ("2ies", "2y"),
+            ("ies", "y"),
+            ("s", ""),
+            ("es", ""),
+        ] {
+            assert!(!is_english_plural(word, singular), "{word}");
+        }
     }
 }

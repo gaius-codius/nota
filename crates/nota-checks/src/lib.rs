@@ -25,6 +25,9 @@
 //!   the chunk's other fixes, reads words twice beside it, or whose
 //!   replacement doubles a run of words its candidate's term doesn't hold
 //!   ([`Rejection::ReadsTwice`]).
+//! - Neither source offers a term its span holds already, beside other
+//!   words or in its plural, and the gate refuses a fix that rests on one
+//!   ([`Rejection::TermHeard`]): it would lose a word or the plural.
 //!
 //! ```
 //! use nota_checks::letter_similarity;
@@ -51,6 +54,7 @@
 //! ```
 
 mod gate;
+mod heard;
 mod hotword_diff;
 mod language;
 mod lookup;

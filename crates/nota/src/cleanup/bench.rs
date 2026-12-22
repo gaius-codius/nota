@@ -9,7 +9,7 @@
 //! (the terms). The bench applied each yes whose C1 score was at least
 //! 0.6 (`pick.py`'s F output); nota's gate applies a yes on the same
 //! score, and every chunk reads the same, with C3 on as without, but for
-//! [`REPEATS`].
+//! [`DIFFERENCES`].
 
 use std::path::{Path, PathBuf};
 
@@ -33,18 +33,27 @@ fn read(path: &Path) -> Value {
     serde_json::from_str(&text).expect("fixture is JSON")
 }
 
-/// The bench chunks where the bench applied a fix that repeats the words
-/// just before it, which nota's lookup doesn't offer (the code checks
-/// spec, C4, "New here"): excerpt, chunk, the bench's text there and
-/// nota's.
-const REPEATS: &[(u64, u64, &str, &str)] = &[(8400, 16, "type type 2 diabetes", "type 2 diabetes")];
+/// The bench chunks nota deliberately reads otherwise: excerpt, chunk, the
+/// bench's text there and nota's.
+/// - 8400/16: the fix repeats the words just before it, so nota's lookup
+///   doesn't offer it (the code checks spec, C4, "New here").
+/// - 4800/11: the fix loses a plural, since the window holds the term
+///   already, so the lookup doesn't offer it either (same place).
+/// - 4800/15: the bench looked for its window's words with one space
+///   between them, and missed them across a comma. nota finds them, since
+///   #359.
+const DIFFERENCES: &[(u64, u64, &str, &str)] = &[
+    (8400, 16, "type type 2 diabetes", "type 2 diabetes"),
+    (4800, 11, "caused by NSAID.", "caused by NSAIDs."),
+    (4800, 15, "breath, extension", "breathlessness"),
+];
 
-/// `want`, the bench's text for the chunk at `at`, with [`REPEATS`]'
-/// text there in nota's place. Each listed repeat must be in the text, so
-/// the list can't go stale unseen.
-fn without_repeats(at: (u64, u64), want: &str) -> String {
+/// `want`, the bench's text for the chunk at `at`, with nota's text in
+/// place of the bench's where [`DIFFERENCES`] lists it. Each listed text
+/// must be in the bench's, so the list can't go stale unseen.
+fn with_differences(at: (u64, u64), want: &str) -> String {
     let mut want = want.to_owned();
-    for &(excerpt, chunk, bench, nota) in REPEATS {
+    for &(excerpt, chunk, bench, nota) in DIFFERENCES {
         if (excerpt, chunk) == at {
             assert!(want.contains(bench), "{at:?} doesn't read {bench:?}");
             want = want.replacen(bench, nota, 1);
@@ -98,7 +107,7 @@ fn agrees_with(tag: &str, precheck: Precheck) -> Vec<Proposal> {
             chunk["excerpt"].as_u64().expect("an excerpt"),
             chunk["chunk"].as_u64().expect("a chunk"),
         );
-        let want = without_repeats(at, chunk["result"].as_str().expect("a result"));
+        let want = with_differences(at, chunk["result"].as_str().expect("a result"));
         if *got != want {
             wrong.push(format!("{at:?}\n  nota  {got}\n  bench {want}"));
         }

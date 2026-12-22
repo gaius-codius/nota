@@ -340,8 +340,27 @@ fn fixture() -> Value {
     read(&bench_fixtures().join("c2_gate_u.json"))
 }
 
+/// The runs whose chunk 8400/2 has a fix nota refuses and the bench
+/// accepted: the words it was offered for are the term, heard right, and
+/// the fix changes only a number after them (the spec, C2, "New here").
+const TERM_HEARD: [&str; 2] = ["q4-fx-both 8400/2", "q4-fx-lookup 8400/2"];
+
+/// `case` with the refusal nota gives where [`TERM_HEARD`] lists it: the
+/// bench's one accepted fix there, refused, and the chunk's text left as
+/// it was heard.
+fn with_term_heard(mut case: Case) -> Case {
+    if TERM_HEARD.contains(&case.at.as_str()) {
+        let mut accepted = case.fixes.iter_mut().filter(|f| f.want == [None]);
+        let fix = accepted.next().expect("an accepted fix");
+        assert!(accepted.next().is_none(), "{}: more than one", case.at);
+        fix.want = vec![Some(Rejection::TermHeard)];
+        case.result.clone_from(&case.text);
+    }
+    case
+}
+
 /// Every fix in every logged fix run is decided, scored and placed as the
-/// bench's gate U did.
+/// bench's gate U did, but for [`TERM_HEARD`].
 #[test]
 #[ignore = "needs the local bench fixtures"]
 fn every_bench_fix_is_gated_as_the_bench_did() {
@@ -352,7 +371,7 @@ fn every_bench_fix_is_gated_as_the_bench_did() {
     for (run, chunks) in runs {
         for chunk in chunks.as_array().unwrap() {
             fixes += chunk["fixes"].as_array().unwrap().len();
-            bad.extend(mismatches(&bench_case(run, chunk)));
+            bad.extend(mismatches(&with_term_heard(bench_case(run, chunk))));
         }
     }
     // 16 fix runs with 1,270 fixes; an empty export would pass vacuously.

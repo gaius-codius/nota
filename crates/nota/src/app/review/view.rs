@@ -744,7 +744,10 @@ fn fixed_once(proposal: &Proposal, proposals: &[Proposal]) -> bool {
 /// Why a yes the gate refused by `rule` stands at `outcome`: past the card
 /// cap, unless the rule itself kept it off the cards; otherwise the rule.
 fn refused_why(rule: Refusal, outcome: TermOutcome) -> String {
-    let rule_says_more = matches!(rule, Refusal::ReadsTwice | Refusal::AlreadyChanged);
+    let rule_says_more = matches!(
+        rule,
+        Refusal::ReadsTwice | Refusal::AlreadyChanged | Refusal::TermHeard
+    );
     if outcome == TermOutcome::OverCap && !rule_says_more {
         return "past the card cap".to_owned();
     }
@@ -762,6 +765,7 @@ pub(super) const fn refusal_words(rule: Refusal) -> &'static str {
         Refusal::WindowElsewhere => "its reading changes other words",
         Refusal::AlreadyChanged => "those words were already changed",
         Refusal::ReadsTwice => "it would read words twice",
+        Refusal::TermHeard => "the term is already there",
     }
 }
 

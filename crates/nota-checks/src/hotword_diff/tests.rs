@@ -86,6 +86,22 @@ fn a_term_already_heard_is_not_proposed_again() {
     assert_eq!(changes(&got), Vec::<String>::new());
 }
 
+/// T2's hotword offers on words heard right: a listed term isn't proposed
+/// for its own plural, alone or beside another word.
+#[test]
+fn a_term_is_not_proposed_for_its_plural() {
+    for heard in ["the dinosaurs died", "the dinosaurs. They died"] {
+        let got = found(heard, "the dinosaur died", &["dinosaur"]);
+        assert_eq!(changes(&got), Vec::<String>::new(), "{heard}");
+    }
+    // Misheard, it is.
+    let got = found("the dinosores died", "the dinosaur died", &["dinosaur"]);
+    assert_eq!(
+        changes(&got),
+        ["dinosores -> dinosaur (dinosaur, dinosaur)"]
+    );
+}
+
 /// A difference that brings in a listed word but sounds unlike what was
 /// heard (C1 under 0.6) is refused: a long span replaced by one term.
 #[test]

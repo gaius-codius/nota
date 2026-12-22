@@ -18,6 +18,9 @@
 //! - no applied fix's replacement holds a run of words followed at once by
 //!   the same run, unless its candidate's term holds that doubled run as
 //!   a stretch of its words;
+//! - no applied fix's words hold its candidate's term already, beside other
+//!   words, in a hyphenated word or in its plural, unless its replacement
+//!   is the same words;
 //! - with earlier fixes in place ([`gate_changed`]), no applied fix
 //!   overlaps one, the revised text is the text given with the earlier
 //!   and applied fixes' ranges replaced, no applied fix reads words twice
@@ -466,6 +469,60 @@ fn any_doubled_case() -> impl Strategy<Value = Case> {
     })
 }
 
+/// Terms for the held cases, and heard words for each: some that hold it
+/// already, by a neighbour, a hyphen or a plural, and some misheard.
+const HELD_WORDS: &[(&str, &[&str])] = &[
+    (
+        "mass extinction",
+        &[
+            "a mass extinction",
+            "mass extinctions",
+            "mass extinction",
+            "mars extinction",
+        ],
+    ),
+    ("Holocene", &["mid-Holocene", "Holocene's", "Holoseen"]),
+    ("phylogeny", &["phylogenies", "the phylogeny", "philogeny"]),
+    ("virus", &["viruses", "virus-like", "viris"]),
+];
+
+/// A case of held terms: a chunk of the words for some of [`HELD_WORDS`]'
+/// terms, each term offered for its words, sometimes with a second
+/// candidate of any term, and a yes to each.
+fn any_held_case() -> impl Strategy<Value = Case> {
+    let piece = prop::sample::select(HELD_WORDS).prop_flat_map(|(term, heard)| {
+        let other = prop::option::of(prop::sample::select(HELD_WORDS).prop_map(|(t, _)| t));
+        (Just(term), prop::sample::select(heard), other)
+    });
+    prop::collection::vec(piece, 1..4).prop_map(|pieces| {
+        let chunk: Vec<&str> = pieces.iter().map(|&(_, heard, _)| heard).collect();
+        let offer = |heard: &str, term: &str| Offered {
+            window: heard.to_owned(),
+            term: term.to_owned(),
+        };
+        Case {
+            chunk: chunk.join(" and "),
+            offered: pieces
+                .iter()
+                .flat_map(|&(term, heard, other)| {
+                    other
+                        .into_iter()
+                        .chain([term])
+                        .map(move |t| offer(heard, t))
+                })
+                .collect(),
+            proposals: pieces
+                .iter()
+                .map(|&(term, heard, _)| Proposal {
+                    heard: heard.to_owned(),
+                    replacement: term.to_owned(),
+                    at: None,
+                })
+                .collect(),
+        }
+    })
+}
+
 /// A case with earlier fixes: a chunk of [`REPEAT_PIECES`], some of
 /// [`REPEAT_FIXES`] placed in it as an earlier call's fixes (at the first
 /// place their words are, unchecked, so some read words twice already),
@@ -779,6 +836,37 @@ fn doubles_beyond(replacement: &[String], term: &[String]) -> bool {
     })
 }
 
+/// `s`'s words with a single space around each, apostrophes dropped.
+fn plain_spaced(s: &str) -> String {
+    let words = plain_repeat_words(s).join(" ").replace('\'', "");
+    format!(" {words} ")
+}
+
+/// Whether `heard` holds `term` already, read the plain way: both as
+/// [`plain_spaced`] gives them, `heard` has the term's words among others,
+/// or has them with a plural's ending.
+pub(crate) fn plain_holds(heard: &str, term: &str) -> bool {
+    let (heard, term) = (plain_spaced(heard), plain_spaced(term));
+    let stem = term.trim_end();
+    if stem.is_empty() {
+        return false;
+    }
+    let ends = |endings: &[&str]| endings.iter().any(|e| stem.ends_with(e));
+    let mut plurals = Vec::new();
+    if !ends(&["s", "x", "z", "sh"]) {
+        plurals.push(format!("{stem}s "));
+    }
+    if ends(&["s", "x", "z", "ch", "sh", "o"]) {
+        plurals.push(format!("{stem}es "));
+    }
+    if let Some(y) = stem.strip_suffix('y')
+        && y.ends_with(|c: char| c.is_alphabetic() && !"aeiou".contains(c))
+    {
+        plurals.push(format!("{y}ies "));
+    }
+    (heard != term && heard.contains(&term)) || plurals.iter().any(|p| heard.contains(p))
+}
+
 /// The problems with `gated` as the gate's answer to `case`, by the
 /// contract above; none for a good answer.
 fn problems(case: &Case, gated: &Gated) -> Vec<String> {
@@ -802,6 +890,10 @@ fn problems(case: &Case, gated: &Gated) -> Vec<String> {
         );
         if doubles_beyond(&replacement, &term) {
             bad.push(format!("doubles words outside its term: {fix:?}"));
+        }
+        let kept = plain_spaced(fix.heard()) == plain_spaced(fix.replacement());
+        if !kept && plain_holds(fix.heard(), &fix.offered().term) {
+            bad.push(format!("its words hold its term already: {fix:?}"));
         }
     }
     let expected = splice(&case.chunk, gated, &mut bad);
@@ -911,6 +1003,14 @@ proptest! {
         prop_assert_eq!(problems(&case, &gated), Vec::<String>::new());
     }
 
+    /// On cases built of words that hold a term already, the contract
+    /// holds: no applied fix's words hold its term.
+    #[test]
+    fn the_gate_keeps_its_contract_where_words_hold_their_term(case in any_held_case()) {
+        let gated = gate(&case.chunk, &case.offered, &case.proposals);
+        prop_assert_eq!(problems(&case, &gated), Vec::<String>::new());
+    }
+
     /// On cases of any text, no input panics and the contract holds.
     #[test]
     fn the_gate_keeps_its_contract_on_any_text(case in any_text_case()) {
@@ -1009,15 +1109,16 @@ fn rule_index(rule: Rejection) -> usize {
         Rejection::WindowElsewhere => 5,
         Rejection::AlreadyChanged => 6,
         Rejection::ReadsTwice => 7,
+        Rejection::TermHeard => 8,
     }
 }
 
 /// What 1024 of `strategy`'s cases reached: how many proposals were applied,
 /// how many of those in a chunk with a character of more than one byte
 /// before the fix, and which rules refused one.
-fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize, [bool; 8]) {
+fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize, [bool; 9]) {
     let mut runner = TestRunner::deterministic();
-    let (mut applied, mut multibyte, mut seen) = (0, 0, [false; 8]);
+    let (mut applied, mut multibyte, mut seen) = (0, 0, [false; 9]);
     // 1024, not 512: rule 5's inner part (#321) refuses one more of the
     // vocabulary's proposals, which left 512 cases one applied fix short.
     for _ in 0..1024 {
@@ -1050,7 +1151,8 @@ fn the_cases_reach_every_verdict() {
     // unit test covers. ReadsTwice is reached by a replacement that
     // doubles a word ("kelvin-kelvin"); the repeat cases reach it beside
     // other fixes (`the_repeat_cases_reach_fixes_side_by_side_and_read_twice`).
-    assert_eq!(seen, [true, true, false, true, true, true, true, true]); // check-bound
+    let all_but_too_long = [true, true, false, true, true, true, true, true, true];
+    assert_eq!(seen, all_but_too_long); // check-bound
 }
 
 /// The any-text cases apply fixes, some after a character of more than one
@@ -1070,7 +1172,9 @@ fn the_text_cases_apply_fixes_in_unicode_text() {
 fn the_cases_reach_named_places_both_ways() {
     let mut runner = TestRunner::deterministic();
     let (mut applied, mut not_found) = (0, 0);
-    for _ in 0..512 {
+    // 1024, not 512: rule 4 refuses a term the words hold already (#392),
+    // which left 512 cases one applied fix short.
+    for _ in 0..1024 {
         let case = any_placed_case().new_tree(&mut runner).unwrap().current();
         let gated = gate(&case.chunk, &case.offered, &case.proposals);
         for (proposal, decision) in case.proposals.iter().zip(gated.decisions()) {
@@ -1135,6 +1239,28 @@ fn the_doubled_cases_apply_doubled_terms_and_refuse_doubled_runs() {
     // 178 applied and 159 refused with this seed.
     assert!(held >= 100, "{held} doubled terms applied"); // check-bound
     assert!(refused >= 100, "{refused} doubled runs refused"); // check-bound
+}
+
+/// The held cases refuse proposals whose words hold their term and apply
+/// ones whose words are misheard, so their property isn't passing on cases
+/// that are all refused, or that never hold a term.
+#[test]
+fn the_held_cases_refuse_terms_already_there_and_fix_misheard_ones() {
+    let mut runner = TestRunner::deterministic();
+    let (mut applied, mut held) = (0, 0);
+    for _ in 0..512 {
+        let case = any_held_case().new_tree(&mut runner).unwrap().current();
+        let gated = gate(&case.chunk, &case.offered, &case.proposals);
+        applied += gated.applied().count();
+        held += gated
+            .decisions()
+            .iter()
+            .filter(|d| d.rejection() == Some(Rejection::TermHeard))
+            .count();
+    }
+    // 406 applied and 603 refused with this seed.
+    assert!(applied >= 300, "{applied} applied"); // check-bound
+    assert!(held >= 450, "{held} refused for a term already there"); // check-bound
 }
 
 /// The earlier cases refuse proposals that read words twice only because

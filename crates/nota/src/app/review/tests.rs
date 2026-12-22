@@ -1007,6 +1007,11 @@ fn each_decision_says_why_in_words() {
         rule: Refusal::ReadsTwice,
         similarity: None,
     };
+    let there = Decided::Refused {
+        yes: None,
+        rule: Refusal::TermHeard,
+        similarity: Some(0.9),
+    };
     let sure = |similarity| Decided::Unchanged {
         yes: None,
         similarity,
@@ -1031,6 +1036,10 @@ fn each_decision_says_why_in_words() {
         (
             says(reads_twice, TermOutcome::OverCap),
             "the decider said yes, but it would read words twice",
+        ),
+        (
+            says(there, TermOutcome::OverCap),
+            "the decider said yes, but the term is already there",
         ),
         (says(refused(), TermOutcome::OverCap), "past the card cap"),
         (

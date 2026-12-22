@@ -678,7 +678,7 @@ fn a_reviewed_card_holds_its_words() {
     let fixture = Fixture::new("reviewed-card", &chunks, &["chronic kidney disease"]);
     let fake = Fake::saying_yes([
         ("chronic conditions", "chronic kidney disease"),
-        ("chronic conditions", "chronic condition"),
+        ("chronic conditions", "chronic contusions"),
     ]);
     let mut clean_up = fixture.clean_up(Gives::Fake(fake));
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
@@ -696,7 +696,7 @@ fn a_reviewed_card_holds_its_words() {
             db.learn(
                 SESSION,
                 "chronic conditions",
-                "chronic condition",
+                "chronic contusions",
                 Verdict::Accepted,
                 at,
             )
@@ -717,13 +717,13 @@ fn a_reviewed_card_holds_its_words() {
     let written = fixture.revisions()[1];
     assert_eq!(
         added,
-        [(CHUNK, "chronic condition", Outcome::Applied(Some(written)))]
+        [(CHUNK, "chronic contusions", Outcome::Applied(Some(written)))]
     );
     assert_eq!(
         fixture.shown(),
         [
             "patients with chronic conditions here",
-            "more chronic condition here"
+            "more chronic contusions here"
         ]
     );
 }
@@ -743,7 +743,7 @@ fn a_card_a_later_fix_covers_is_superseded() {
     let fixture = Fixture::new("superseded-card", &chunks, &["chronic kidney disease"]);
     let fake = Fake::saying_yes([
         ("chronic conditions", "chronic kidney disease"),
-        ("chronic conditions", "chronic condition"),
+        ("chronic conditions", "chronic contusions"),
         ("patients", "haemoglobin"),
     ]);
     let mut clean_up = fixture.clean_up(Gives::Fake(fake));
@@ -758,7 +758,7 @@ fn a_card_a_later_fix_covers_is_superseded() {
             db.learn(
                 SESSION,
                 "chronic conditions",
-                "chronic condition",
+                "chronic contusions",
                 Verdict::Accepted,
                 at,
             )?;
@@ -786,8 +786,8 @@ fn a_card_a_later_fix_covers_is_superseded() {
         added,
         [
             (0, "haemoglobin", Outcome::Card),
-            (0, "chronic condition", Outcome::Applied(Some(written))),
-            (CHUNK, "chronic condition", Outcome::Applied(Some(written))),
+            (0, "chronic contusions", Outcome::Applied(Some(written))),
+            (CHUNK, "chronic contusions", Outcome::Applied(Some(written))),
         ]
     );
     let cards = proposals
@@ -798,8 +798,8 @@ fn a_card_a_later_fix_covers_is_superseded() {
     assert_eq!(
         fixture.shown(),
         [
-            "patients with chronic condition here",
-            "more chronic condition here"
+            "patients with chronic contusions here",
+            "more chronic contusions here"
         ]
     );
 }
@@ -815,7 +815,7 @@ fn a_review_leaves_the_same_words_elsewhere_free_to_fix() {
     let fixture = Fixture::new("held-once", &chunks, &["chronic kidney disease"]);
     let fake = Fake::saying_yes([
         ("chronic conditions", "chronic kidney disease"),
-        ("chronic conditions", "chronic condition"),
+        ("chronic conditions", "chronic contusions"),
     ]);
     let mut clean_up = fixture.clean_up(Gives::Fake(fake));
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
@@ -833,7 +833,7 @@ fn a_review_leaves_the_same_words_elsewhere_free_to_fix() {
             db.learn(
                 SESSION,
                 "chronic conditions",
-                "chronic condition",
+                "chronic contusions",
                 Verdict::Accepted,
                 at,
             )
@@ -856,7 +856,7 @@ fn a_review_leaves_the_same_words_elsewhere_free_to_fix() {
     );
     assert_eq!(
         fixture.shown(),
-        ["chronic conditions here and chronic condition there"]
+        ["chronic conditions here and chronic contusions there"]
     );
 }
 
@@ -906,7 +906,7 @@ fn a_time_asked_beside_a_held_one_names_its_place() {
             db.learn(
                 SESSION,
                 "chronic conditions",
-                "chronic condition",
+                "chronic contusions",
                 Verdict::Accepted,
                 at,
             )
@@ -916,7 +916,7 @@ fn a_time_asked_beside_a_held_one_names_its_place() {
     // The second run asks only about the time no review holds.
     assert_eq!(
         asked_candidates(&fake).last().unwrap(),
-        &["chronic conditions -> chronic condition (2 of 2)"]
+        &["chronic conditions -> chronic contusions (2 of 2)"]
     );
 }
 
@@ -2674,7 +2674,7 @@ fn a_later_yes_after_a_card_kept_on_review_is_applied() {
 }
 
 /// Acceptance (#360), the card placing: a shown card is checked against
-/// the text Review left. A fix of "statins" to "statin" lets the card
+/// the text Review left. A fix of "statins" to "stating" lets the card
 /// "take statins" for "tapir" be shown just before it; once the user
 /// undoes the fix, the card would read "statins" twice, so a later run's
 /// end supersedes it.
@@ -2685,18 +2685,18 @@ fn a_card_a_fix_undone_on_review_would_make_read_twice_is_superseded() {
         &["she has tapir", "statins daily"],
         &["amlodipine"],
     );
-    learn(&fixture, "statins", "statin");
-    run_saying_yes(&fixture, "statins", "statin");
+    learn(&fixture, "statins", "stating");
+    run_saying_yes(&fixture, "statins", "stating");
     learn(&fixture, "tapir", "take statins");
     run_saying_yes(&fixture, "tapir", "take statins");
     assert_eq!(
         fixture.shown(),
-        ["she has tapir", "statin daily"],
+        ["she has tapir", "stating daily"],
         "{:?}",
         outcomes(&fixture)
     );
     assert_eq!(outcome_of(&fixture, "tapir", "take statins"), Outcome::Card);
-    on_review(&fixture, "statins", "statin", OnReview::Undo);
+    on_review(&fixture, "statins", "stating", OnReview::Undo);
     // A run with nothing new to ask still places the cards again.
     run_saying_yes(&fixture, "tapir", "take statins");
     assert_eq!(fixture.shown(), ["she has tapir", "statins daily"]);

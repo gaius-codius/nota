@@ -39,12 +39,22 @@
 //!   on either side is a term said twice, and is offered. Each side is read
 //!   as the gate reads a fix's, so a word across the window's edge is cut
 //!   there.
+//! - **Terms already there.** A term the window holds beside other words
+//!   ("a mass extinction"), as part of a hyphenated word ("mid-Holocene"),
+//!   or in its plural ("prokaryotes") is passed over too, for an alias as
+//!   for a score: a yes would lose the word beside it, or the plural
+//!   ([`crate::heard`]). Nor is the next best term offered on score: words
+//!   that read as a term already are right, so a scored window that touches
+//!   them is offered only a longer term that holds theirs ("congestive
+//!   heart failure" for "congested heart failure"). An alias, which someone
+//!   gave for its exact words, may still offer another term for them.
 //!
 //! The same text and terms always give the same candidates.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
+use crate::heard;
 use crate::language::Language;
 use crate::phonetic::{self, Sounds};
 use crate::repeat;
@@ -211,6 +221,8 @@ struct Entry {
     letters: String,
     /// Its words, as the repeat check takes them.
     words: Vec<String>,
+    /// Its words, as the check for a term already there takes them.
+    held: heard::Words,
     /// How it sounds.
     sounds: Sounds,
     /// Its letter trigrams.
@@ -287,12 +299,15 @@ impl<'a> Lookup<'a> {
     /// windows come (fewer words first, then position), then scored
     /// candidates best first. `allows(window, term)` says
     /// whether `term` may be offered for `window`; a term it refuses is
-    /// passed over (the user's rejected pairs). So is a term that starts
-    /// with the words just before the window in `text`
-    /// and goes on past them ([`repeats_before`](crate::repeats_before)),
-    /// or ends with the words just after it and has words of its own before
-    /// them ([`repeats_after`](crate::repeats_after)), which a yes would
-    /// make read twice.
+    /// passed over (the user's rejected pairs). So is one that starts with
+    /// the words just before the window in `text` and goes on past them
+    /// ([`repeats_before`](crate::repeats_before)), or ends with the words
+    /// just after it and has words of its own before them
+    /// ([`repeats_after`](crate::repeats_after)), which a yes would make
+    /// read twice. So is a term the window holds already, beside other
+    /// words or in its plural; and on score, any term that would replace
+    /// words that read as a term already, unless it's a longer one that
+    /// holds theirs.
     #[must_use]
     pub fn find(&self, text: &str, allows: &dyn Fn(&str, &str) -> bool) -> Vec<Candidate> {
         let words: Vec<Word<'_>> = window_words(text)
@@ -306,6 +321,8 @@ impl<'a> Lookup<'a> {
         // The chunk's words for the repeat check, split once, and read on
         // each side of a window as the gate reads a fix's sides.
         let said = repeat::Split::new(text);
+        // Where the chunk already reads as a term or its plural.
+        let right = heard::places(text, self.entries.iter().map(|e| &e.held));
         // The repeat tests read no further from a window than a term's
         // count of words.
         let reach = self
@@ -336,11 +353,13 @@ impl<'a> Lookup<'a> {
                         && !repeat::repeats(&before, &e.words)
                         && !repeat::repeats_next(&after, &e.words)
                 };
+                let span = run[0].span.start..run[n - 1].span.end;
+                let keeps = |e: &Entry| right.iter().all(|place| place.kept_by(&span, &e.held));
                 if let Some(hit) = self.exact(&window, start, &fits) {
                     exact.push(hit);
                 } else if n <= MAX_WORDS
                     && !self.skipped(&window)
-                    && let Some(hit) = self.scored(&window, start, &fits)
+                    && let Some(hit) = self.scored(&window, start, &|e| fits(e) && keeps(e))
                 {
                     scored.push(hit);
                 }
@@ -390,12 +409,12 @@ impl<'a> Lookup<'a> {
         start: usize,
         fits: &dyn Fn(&Entry) -> bool,
     ) -> Option<Hit> {
-        let entry = self
-            .aliases
-            .get(&window.letters)?
+        let terms = self.aliases.get(&window.letters)?;
+        let heard = heard::Words::of(&window.text);
+        let entry = terms
             .iter()
             .map(|&i| &self.entries[i])
-            .find(|e| fits(e))?;
+            .find(|e| !heard::holds_term(&heard, &e.held) && fits(e))?;
         Some(window.hit(start, entry, Matched::Alias))
     }
 
@@ -442,6 +461,7 @@ impl Entry {
         Self {
             term: term.to_owned(),
             words: repeat::words(term),
+            held: heard::Words::of(term),
             sounds: language.sounds(term),
             trigrams: Trigrams::of(&letters),
             letters,

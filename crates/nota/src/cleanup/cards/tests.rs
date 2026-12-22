@@ -357,6 +357,27 @@ fn a_yes_that_reads_words_twice_is_no_card() {
     assert_eq!(placing.applied, [fix]);
 }
 
+/// A yes refused because its words hold the term is no card and takes no
+/// place under the cap: its card would offer to lose the plural.
+#[test]
+fn a_yes_on_a_term_heard_already_is_no_card() {
+    let (_dir, mut store) = library("term-heard");
+    let mut there = refused(3, "dinosaur", Some(0.9), None, None);
+    there.decided = Decided::Refused {
+        yes: Probability::new(0.9),
+        rule: Refusal::TermHeard,
+        similarity: Some(0.94),
+    };
+    store
+        .add_proposals(SESSION, &[there, refused(8, "next", Some(0.8), None, None)])
+        .unwrap();
+    let proposals = store.proposals(SESSION).unwrap();
+    let placing = placing(&proposals, Duration::from_secs(600), &[]);
+    // The cap is one card, which the lower-ranked yes takes.
+    assert_eq!(placing.cards, [proposals[1].id]);
+    assert_eq!(placing.over_cap, [proposals[0].id]);
+}
+
 /// Only a shared word leaves a yes out: one on the word just past a fix
 /// is ranked.
 #[test]
