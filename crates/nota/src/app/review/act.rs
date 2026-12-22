@@ -4,6 +4,14 @@
 //!
 //! A correction is one change to the text (or none, for "keep as heard"),
 //! the reviews it gives and the learned pairs it makes, written together.
+//!
+//! **A pair is learned only from a text that is the term**, or its plural.
+//! A fix can write words beside its term ("statins daily" for "stat ins
+//! delay"), or only a word of it. A pair holds the term alone, so one
+//! learned from such a text would write less, or more, the next time those
+//! words are heard. Rejecting such a text still rejects its term, or the
+//! fix would come back.
+//!
 //! The change is always on the final text's own words, so an undo and a
 //! fix accepted again are each a new revision on the newest, and both
 //! stay in the history.
@@ -12,6 +20,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use nota_checks::written_term;
+use nota_store::learned::match_key;
 use nota_store::{
     Change, ChunkKey, Correction, FinalLine, Proposal, Proposed, Reviewed, StoreError, Verdict,
 };
@@ -107,7 +116,7 @@ pub(super) fn correction(
         ReviewAction::Undo(id) => return Ok(Some(undo(find(*id)?, &stored.proposals, &chunks)?)),
         ReviewAction::Accept(id) => accept(find(*id)?),
         ReviewAction::Choose { card, chosen } => choose(find(*card)?, find(*chosen)?),
-        ReviewAction::Edit { card, text } => match edit(find(*card)?, text) {
+        ReviewAction::Edit { card, text } => match edit(find(*card)?, text, &chunks) {
             Some(correction) => correction,
             None => return Ok(None),
         },
@@ -200,22 +209,39 @@ fn undo(
     })
 }
 
-/// The text `proposed` writes, as what's before its term, the term as it's
-/// written there (in its plural, if a fix made it one), and what's after:
-/// `None` if the text hasn't the term.
+/// The text `replacement` where it's `term` alone, as the punctuation
+/// before the term, the term as it's written there (in its plural, if a fix
+/// made it one), and the punctuation after. `None` if the text hasn't the
+/// term, or has a letter or digit beside it: another word, or the rest of a
+/// longer one ("statin-induced").
 fn around_term<'a>(replacement: &'a str, term: &str) -> Option<(&'a str, &'a str, &'a str)> {
     let at = written_term(replacement, term)?;
     let (before, rest) = replacement.split_at_checked(at.start)?;
     let (written, after) = rest.split_at_checked(at.len())?;
-    Some((before, written, after))
+    let alone = !before
+        .chars()
+        .chain(after.chars())
+        .any(char::is_alphanumeric);
+    alone.then_some((before, written, after))
 }
 
-/// `proposed`'s term as its text writes it: in the plural, if the words it
-/// replaces were. All of the text if it hasn't the term, as one that brings
-/// in only a word of it.
-pub(super) fn term_written(proposed: &Proposed) -> &str {
+/// What Review shows `proposed` writes: its term, in the plural if its text
+/// has it so, where the text is the term alone, and else all of the text.
+/// It's also what a word typed on its card replaces.
+pub(super) fn text_shown(proposed: &Proposed) -> &str {
     around_term(&proposed.replacement, &proposed.term)
         .map_or(proposed.replacement.as_str(), |(_, written, _)| written)
+}
+
+/// Whether the text `proposed` writes is its term alone or the term's
+/// plural, so that its term may be learned for its heard words. They're
+/// compared as learned pairs are, so "GLP 1" is "GLP-1".
+fn writes_its_term(proposed: &Proposed) -> bool {
+    around_term(
+        &match_key(&proposed.replacement),
+        &match_key(&proposed.term),
+    )
+    .is_some()
 }
 
 /// The term the text `shown` on `proposed`'s words reads: its term where
@@ -229,10 +255,10 @@ fn shown_term<'a>(proposed: &'a Proposed, shown: &'a str) -> &'a str {
 }
 
 /// The word typed in `shown`, which [`edit`] made from `replacement` by
-/// putting it in place of `term`'s first occurrence, plural or not: what's
-/// left of `shown` between the replacement's text before and after the
-/// term, if `shown` starts and ends with those and has more; else all of
-/// `shown`, as a typed word replaces a replacement without the term.
+/// putting it in place of `term`, plural or not: what's left of `shown`
+/// between the punctuation around the term, if `shown` starts and ends with
+/// that and has more; else all of `shown`, as a typed word replaces all of a
+/// replacement that isn't the term alone.
 pub(super) fn typed_word<'a>(replacement: &str, term: &str, shown: &'a str) -> &'a str {
     around_term(replacement, term)
         .and_then(|(before, _, after)| shown.strip_prefix(before)?.strip_suffix(after))
@@ -241,58 +267,73 @@ pub(super) fn typed_word<'a>(replacement: &str, term: &str, shown: &'a str) -> &
 }
 
 /// Accepting `p`: its replacement in place of its words, and its term
-/// learned for its heard words.
+/// learned for its heard words, if the replacement [`writes_its_term`].
 fn accept(p: &Proposal) -> Correction {
+    let learned =
+        writes_its_term(&p.proposed).then(|| pair(p, &p.proposed.term, Verdict::Accepted));
     Correction {
         change: Some(change(p, p.proposed.replacement.clone())),
         reviews: vec![(p.id, Reviewed::Accepted)],
-        pairs: vec![pair(p, &p.proposed.term, Verdict::Accepted)],
+        pairs: learned.into_iter().collect(),
     }
 }
 
-/// Answering the card `card` with the candidate `chosen`: the chosen
-/// one's replacement in place of its words, accepted and learned, and the
-/// card, if it's another, rejected with its term rejected for its heard
-/// words.
+/// Answering the card `card` with the candidate `chosen`: the chosen one
+/// accepted ([`accept`]), and the card, if it's another, rejected with its
+/// term rejected for its heard words.
 fn choose(card: &Proposal, chosen: &Proposal) -> Correction {
-    let mut reviews = vec![(chosen.id, Reviewed::Accepted)];
-    let mut pairs = vec![pair(chosen, &chosen.proposed.term, Verdict::Accepted)];
+    let mut correction = accept(chosen);
     if card.id != chosen.id {
-        reviews.push((card.id, Reviewed::Rejected));
-        pairs.push(pair(card, &card.proposed.term, Verdict::Rejected));
+        correction.reviews.push((card.id, Reviewed::Rejected));
+        correction
+            .pairs
+            .push(pair(card, &card.proposed.term, Verdict::Rejected));
     }
-    Correction {
-        change: Some(change(chosen, chosen.proposed.replacement.clone())),
-        reviews,
-        pairs,
-    }
+    correction
 }
 
-/// Answering the card `card` with the word `typed`, trimmed: its
-/// replacement with the typed word in place of its term's first
-/// occurrence, in the plural if it's written so (or the typed word alone,
-/// if the replacement hasn't the term), the card accepted, and the typed
-/// word learned for its heard words. `None` for a blank word.
-fn edit(card: &Proposal, typed: &str) -> Option<Correction> {
+/// Answering the card `card` with the word `typed`, trimmed, in place of the
+/// text the card shows ([`text_shown`]): the term, with the punctuation
+/// around it kept, or all of a text that isn't the term alone. The card is
+/// accepted, and the typed word is learned for its heard words, unless it
+/// replaces more than them ([`heard_whole`]). `None` for a blank word.
+fn edit(
+    card: &Proposal,
+    typed: &str,
+    chunks: &BTreeMap<ChunkKey, Placed<'_>>,
+) -> Option<Correction> {
     let typed = typed.trim();
     if typed.is_empty() {
         return None;
     }
     let proposed = &card.proposed;
-    let text = match around_term(&proposed.replacement, &proposed.term) {
-        Some((before, _, after)) => format!("{before}{typed}{after}"),
-        None => typed.to_owned(),
+    let (text, learns) = match around_term(&proposed.replacement, &proposed.term) {
+        Some((before, _, after)) => (format!("{before}{typed}{after}"), true),
+        None => (typed.to_owned(), heard_whole(proposed, chunks)),
     };
-    // The text the card offers, typed out, is the card accepted: it learns
-    // the term as it's listed, as undoing that text rejects it.
+    // The text the card offers, typed out, is the card accepted: what it
+    // teaches is the term as it's listed or nothing, never the typed text.
     if text == proposed.replacement {
         return Some(accept(card));
     }
     Some(Correction {
         change: Some(change(card, text)),
         reviews: vec![(card.id, Reviewed::Accepted)],
-        pairs: vec![pair(card, typed, Verdict::Accepted)],
+        pairs: learns
+            .then(|| pair(card, typed, Verdict::Accepted))
+            .into_iter()
+            .collect(),
     })
+}
+
+/// Whether `proposed`'s heard words are all the words its text replaces. The
+/// lookup can match part of a word ("fallow" in "and/fallow"), and the text
+/// then holds the rest of the word too.
+fn heard_whole(proposed: &Proposed, chunks: &BTreeMap<ChunkKey, Placed<'_>>) -> bool {
+    chunks
+        .get(&proposed.chunk)
+        .and_then(|placed| original(placed.line, proposed.words))
+        .is_some_and(|words| match_key(&words) == match_key(&proposed.heard))
 }
 
 /// Keeping a card's words as heard: no change, and each of its

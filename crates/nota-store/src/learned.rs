@@ -4,9 +4,11 @@
 //! When the user picks a term for a span the engine got wrong, or types one
 //! (the correction card), the span and the term are an **accepted** pair:
 //! next time that span is heard, the term is an exact match, checked before
-//! any fuzzy lookup. When the user keeps what was heard instead, the span
-//! and each term offered for it are a **rejected** pair: that term is never
-//! offered for that span again.
+//! any fuzzy lookup. Accepting a fix whose text isn't the term alone or its
+//! plural makes no pair, since the term would write something else the next
+//! time (Review decides this). When the user keeps what was heard instead,
+//! the span and each term offered for it are a **rejected** pair: that term
+//! is never offered for that span again.
 //!
 //! Pairs hold across the library, not one session: they're the user's own
 //! vocabulary. A pair is never changed or deleted; a later choice on the
