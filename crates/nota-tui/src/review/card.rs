@@ -3,18 +3,31 @@
 //! place of them. Its keys come back as the [`ReviewAction`]s that answer
 //! it.
 
+use std::ops::Range;
+
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::text::{Line, Span};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::frame::{edge, fit, pad};
-use super::{CONTROL_OR_ALT, Card, CorrectionId, ReviewAction, clock, drawn};
+use super::{CONTROL_OR_ALT, Candidate, Card, CorrectionId, ReviewAction, clock, drawn};
 use crate::Theme;
 use crate::render::tail_within;
-use crate::text::{has_visible_text, is_drawn};
+use crate::text::{has_visible_text, is_drawn, wrap_hanging};
 
-/// The columns a candidate's term takes before `best match`.
+/// The columns a candidate's text takes before `best match`, if it isn't
+/// longer.
 const TERM_WIDTH: usize = 18;
+
+/// What follows the first candidate's text.
+const BEST_MATCH: &str = "best match";
+
+/// The columns before a candidate's text: a space and the pointer.
+const LEAD: usize = 3;
+
+/// The columns before the rest of a text too long for one row: further in
+/// than the reason under it, so the two don't read as one.
+const HANG: usize = LEAD + 2;
 
 /// The words before the word being typed.
 const TYPE_PROMPT: &str = "  type the word: ";
@@ -29,6 +42,17 @@ pub(super) struct CardState {
     row: usize,
     /// The word being typed after `e`, if it is.
     typing: Option<String>,
+}
+
+/// A card's rows, as drawn.
+#[derive(Debug, Default)]
+pub(super) struct CardRows {
+    /// The rows, borders included.
+    pub(super) lines: Vec<Line<'static>>,
+    /// Which of them the user is on, never empty for a card: the chosen
+    /// candidate's (with its reason), "keep as heard", or the word being
+    /// typed.
+    pub(super) current: Range<usize>,
 }
 
 /// What a key did on the card.
@@ -124,8 +148,8 @@ impl CardState {
         }
     }
 
-    /// `card`'s rows, `width` columns wide each, borders included.
-    pub(super) fn lines(&self, card: &Card, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    /// `card`'s rows, `width` columns wide each.
+    pub(super) fn rows(&self, card: &Card, width: usize, theme: &Theme) -> CardRows {
         let inner = width.saturating_sub(2);
         let mut heading = vec![Span::styled(
             format!("heard “{}”", drawn(&card.heard)),
@@ -135,7 +159,17 @@ impl CardState {
             heading.push(Span::styled(format!(" at {}", clock(at)), theme.text));
         }
         let mut lines = vec![edge(('╭', '╮'), heading, width, theme.accent)];
-        lines.extend(self.candidate_rows(card, inner, theme));
+        let mut current = 0..0;
+        for (index, candidate) in card.candidates.iter().enumerate() {
+            let start = lines.len();
+            lines.extend(self.candidate_rows(index, candidate, inner, theme));
+            if index == self.row {
+                current = start..lines.len();
+            }
+        }
+        if self.row == card.candidates.len() {
+            current = lines.len()..lines.len() + 1;
+        }
         let keep = vec![
             Span::raw(" "),
             self.pointer(card.candidates.len(), theme),
@@ -143,33 +177,56 @@ impl CardState {
         ];
         lines.push(body(keep, inner, theme));
         if let Some(typing) = &self.typing {
+            current = lines.len()..lines.len() + 1;
             lines.push(body(typed(typing, inner, theme), inner, theme));
         }
         lines.push(edge(('╰', '╯'), self.keys(theme), width, theme.accent));
-        lines
+        CardRows { lines, current }
     }
 
-    /// The card's candidates, each a row inside its borders of `inner`
-    /// columns, with the best match's reason under it.
-    fn candidate_rows(&self, card: &Card, inner: usize, theme: &Theme) -> Vec<Line<'static>> {
-        let mut lines = Vec::new();
-        for (index, candidate) in card.candidates.iter().enumerate() {
-            let mut spans = vec![
-                Span::raw(" "),
-                self.pointer(index, theme),
-                Span::styled(pad(&drawn(&candidate.term), TERM_WIDTH), theme.text),
+    /// The card's `candidate` numbered `index`, inside its borders of
+    /// `inner` columns: its text, wrapped so none of what choosing it writes
+    /// is cut, and the best match's reason under it.
+    fn candidate_rows(
+        &self,
+        index: usize,
+        candidate: &Candidate,
+        inner: usize,
+        theme: &Theme,
+    ) -> Vec<Line<'static>> {
+        let is_best = index == 0;
+        // Two spaces set the best match's label apart from its text.
+        let label = if is_best { BEST_MATCH.len() + 2 } else { 0 };
+        // A column is left free before the border.
+        let room = inner.saturating_sub(1);
+        let mut texts = wrap_hanging(
+            &drawn(&candidate.term),
+            room.saturating_sub(LEAD + label),
+            room.saturating_sub(HANG),
+        )
+        .into_iter();
+        let mut first = vec![Span::raw(" "), self.pointer(index, theme)];
+        let text = texts.next().unwrap_or_default();
+        if is_best {
+            first.push(Span::styled(
+                pad(&format!("{text} "), TERM_WIDTH),
+                theme.text,
+            ));
+            first.push(Span::styled(BEST_MATCH, theme.green));
+        } else {
+            first.push(Span::styled(text, theme.text));
+        }
+        let mut lines = vec![body(first, inner, theme)];
+        lines.extend(texts.map(|text| {
+            let spans = vec![Span::raw(" ".repeat(HANG)), Span::styled(text, theme.text)];
+            body(spans, inner, theme)
+        }));
+        if let Some(why) = candidate.why.as_ref().filter(|_| is_best) {
+            let spans = vec![
+                Span::raw(" ".repeat(LEAD)),
+                Span::styled(drawn(why), theme.text_secondary),
             ];
-            if index == 0 {
-                spans.push(Span::styled("best match", theme.green));
-            }
             lines.push(body(spans, inner, theme));
-            if let (0, Some(why)) = (index, &candidate.why) {
-                let spans = vec![
-                    Span::raw("   "),
-                    Span::styled(drawn(why), theme.text_secondary),
-                ];
-                lines.push(body(spans, inner, theme));
-            }
         }
         lines
     }
@@ -227,7 +284,6 @@ fn typed(typing: &str, inner: usize, theme: &Theme) -> Vec<Span<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review::Candidate;
 
     /// A card with two candidates.
     fn card() -> Card {

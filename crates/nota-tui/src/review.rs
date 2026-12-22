@@ -153,7 +153,8 @@ pub struct TextLine {
 pub struct Candidate {
     /// The correction choosing it accepts.
     pub id: CorrectionId,
-    /// The term.
+    /// What choosing it writes: the term, or all of the text where that
+    /// holds more than the term. Shown whole.
     pub term: String,
     /// Why it matched, in words (`sounds like “en-said” · pharmacy`):
     /// shown under the best match only. `None` for the others.
@@ -207,7 +208,8 @@ pub struct TermRow {
     pub at: Option<SessionTime>,
     /// The words as heard.
     pub heard: String,
-    /// The term offered for them, or the words the user typed.
+    /// What's written for them: the term offered, all of the fix's text
+    /// where that holds more than the term, or the words the user typed.
     pub term: String,
     /// Where it stands.
     pub outcome: TermOutcome,
@@ -500,6 +502,7 @@ impl Review {
         // A word being typed takes every other key, `q` and `esc` too.
         if self.card.is_typing() {
             let card = shown_card(&self.text, &self.reading, &self.cards)?;
+            self.reading.reveal_card();
             return self.card.typing_key(card, key);
         }
         if key.modifiers.intersects(CONTROL_OR_ALT) {
@@ -537,7 +540,10 @@ impl Review {
         if let Some(card) = card {
             match self.card.key(card, code) {
                 card::CardKey::Asks(action) => return Some(action),
-                card::CardKey::Taken => return None,
+                card::CardKey::Taken => {
+                    self.reading.reveal_card();
+                    return None;
+                }
                 card::CardKey::Passed => {}
             }
         }

@@ -141,6 +141,12 @@ impl Reading {
         self.reveal = Some(Reveal::Selection);
     }
 
+    /// Has the next draw bring the selection's card into view, with the row
+    /// the user is on.
+    pub(super) const fn reveal_card(&mut self) {
+        self.reveal = Some(Reveal::Selection);
+    }
+
     /// Drops the selection and has the next draw show line `line` at the
     /// top.
     pub(super) const fn scroll_to_line(&mut self, line: usize) {
@@ -169,6 +175,11 @@ impl Reading {
         match self.reveal.take() {
             Some(Reveal::Selection) => {
                 if let Some(rows) = self.selection_rows(layout) {
+                    self.scroll = into_view(self.scroll, rows, page);
+                }
+                // A card taller than the page shows its top, which may
+                // leave out the row the user is on.
+                if let Some(rows) = layout.current_rows() {
                     self.scroll = into_view(self.scroll, rows, page);
                 }
             }
@@ -265,6 +276,8 @@ struct Layout<'w> {
     wrapped: &'w Wrapped,
     /// The wrapped row the card follows, and how many rows it has.
     card: Option<(usize, usize)>,
+    /// Which of the card's rows the user is on.
+    current: Range<usize>,
 }
 
 /// What one of the panel's rows is.
@@ -280,6 +293,13 @@ impl Layout<'_> {
     /// How many rows there are, the card's included.
     fn len(&self) -> usize {
         self.wrapped.rows.len() + self.card.map_or(0, |(_, rows)| rows)
+    }
+
+    /// The rows, among these, of the card's that the user is on, if there's
+    /// a card.
+    fn current_rows(&self) -> Option<Range<usize>> {
+        let first = self.card?.0 + 1;
+        Some(first + self.current.start..first + self.current.end)
     }
 
     /// What row `place` is.
@@ -469,17 +489,18 @@ impl Review {
             _ => wrap_text(&self.text, width, self.reading.items.len()),
         };
         let card = shown_card(&self.text, &self.reading, &self.cards)
-            .map(|card| self.card.lines(card, width, &self.theme))
+            .map(|card| self.card.rows(card, width, &self.theme))
             .unwrap_or_default();
         let anchor = self.reading.rows_of(&wrapped).map(|(_, last)| last);
         let layout = Layout {
             wrapped: &wrapped,
             card: anchor
-                .filter(|_| !card.is_empty())
-                .map(|at| (at, card.len())),
+                .filter(|_| !card.lines.is_empty())
+                .map(|at| (at, card.lines.len())),
+            current: card.current,
         };
         self.reading.settle(&layout);
-        let in_view = self.draw_rows(panel, &layout, &card, buf);
+        let in_view = self.draw_rows(panel, &layout, &card.lines, buf);
         self.reading.wrapped = Some(wrapped);
         in_view
     }

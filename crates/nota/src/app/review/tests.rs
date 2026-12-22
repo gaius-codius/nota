@@ -1515,26 +1515,28 @@ fn undoing_a_typed_word_rejects_the_word() {
     );
 }
 
-/// The word typed in place of a term is found between the replacement's
-/// text around the term; where the text doesn't fit around it, or leaves
-/// nothing between, the whole text is the word.
+/// The word typed in place of a term is found between the punctuation
+/// around the term; where the text doesn't fit around it, or leaves nothing
+/// between, the whole text is the word.
 #[test]
-fn a_typed_word_is_found_between_the_text_around_the_term() {
-    let replacement = "the glycated form";
+fn a_typed_word_is_found_between_the_punctuation_around_the_term() {
+    let replacement = "(glycated),";
     let found = [
-        act::typed_word(replacement, "glycated", "the glycosylated form"),
-        act::typed_word(replacement, "glycated", "a glycosylated form"),
-        act::typed_word(replacement, "glycated", "the  form"),
+        act::typed_word(replacement, "glycated", "(glycosylated),"),
+        act::typed_word(replacement, "glycated", "glycosylated,"),
+        act::typed_word(replacement, "glycated", "(),"),
         act::typed_word("glycated", "glycosylated", "glucose"),
     ];
+    assert_eq!(found, ["glycosylated", "glycosylated,", "(),", "glucose"]);
+}
+
+/// A text with words beside its term is replaced whole by a typed word, so
+/// all of what's read there is the word, whatever it shares with that text.
+#[test]
+fn a_word_typed_over_words_beside_a_term_is_all_of_the_text() {
     assert_eq!(
-        found,
-        [
-            "glycosylated",
-            "a glycosylated form",
-            "the  form",
-            "glucose"
-        ]
+        act::typed_word("the glycated form", "glycated", "the glycosylated form"),
+        "the glycosylated form"
     );
 }
 
@@ -2228,4 +2230,164 @@ fn a_card_shows_the_boosted_words_it_writes() {
     };
     assert_eq!(shown("plural-case", "sampler", "Samplers,"), "Samplers");
     assert_eq!(shown("plural-word", "ankle splint", "splints"), "splints");
+}
+
+/// A card that writes words beside its term shows all of them, on the card
+/// and on its row on Terms.
+#[test]
+fn a_card_shows_the_words_it_writes_beside_its_term() {
+    let fixture = card_writing("wide-shown", "statins", "statins daily");
+    let view = fixture.data(FakePlayer::default()).read().unwrap();
+    assert_eq!(view.cards[0].candidates[0].term, "statins daily");
+    assert_eq!(view.terms[0].term, "statins daily");
+}
+
+/// The text the second chunk reads and the pairs held after `answer`, given
+/// the card's correction, on a card that writes `replacement` through
+/// `term`.
+fn answered(
+    name: &str,
+    (term, replacement): (&str, &str),
+    answer: impl Fn(CorrectionId) -> ReviewAction,
+) -> (String, Vec<(String, String, Verdict)>) {
+    let fixture = card_writing(name, term, replacement);
+    let mut data = fixture.data(FakePlayer::default());
+    data.act(answer(fixture.correction(0)));
+    assert_eq!(data.notice, None);
+    let read = fixture.text_at(1).swap_remove(1);
+    (read, fixture.pairs())
+}
+
+/// Accepting a card that writes words beside its term writes them and
+/// learns nothing, from the card and from Terms: the term alone would lose
+/// those words the next time.
+#[test]
+fn accepting_words_beside_a_term_learns_nothing() {
+    let wide = ("statins", "statins daily");
+    let written = ("check the statins daily today".to_owned(), vec![]);
+    let from_card = answered("wide-choose", wide, |card| ReviewAction::Choose {
+        card,
+        chosen: card,
+    });
+    assert_eq!(from_card, written);
+    let from_terms = answered("wide-accept", wide, ReviewAction::Accept);
+    assert_eq!(from_terms, written);
+}
+
+/// Accepting a text teaches its term when it's the term but for case,
+/// punctuation, spacing or a plural, and nothing when a letter stands
+/// beside the term or only a word of it is written.
+#[test]
+fn only_a_text_that_is_the_term_teaches_it() {
+    let teaches = [
+        ("statin", "Statin."),
+        ("statin", "\u{2018}statins\u{2019},"),
+        ("NSAID", "NSAIDs"),
+        ("phylogeny", "phylogenies"),
+        ("GLP-1", "GLP 1"),
+        ("beta-blocker", "Beta blockers,"),
+    ];
+    let nothing = [
+        ("statin", "the statin"),
+        ("statin", "statin 5"),
+        ("statin", "statin-induced"),
+        ("Wallace", "Wallace's"),
+        ("ankle splint", "splints"),
+    ];
+    let accept = |(n, pair): (usize, (&str, &str))| {
+        answered(&format!("teaches-{n}"), pair, ReviewAction::Accept).1
+    };
+    for (n, written) in teaches.into_iter().enumerate() {
+        assert_eq!(
+            accept((n, written)),
+            [pair("glycate", written.0, Verdict::Accepted)],
+            "{written:?}"
+        );
+    }
+    for (n, written) in nothing.into_iter().enumerate() {
+        assert_eq!(accept((n + teaches.len(), written)), [], "{written:?}");
+    }
+}
+
+/// A word typed on a card that writes words beside its term replaces all the
+/// card shows, and is learned as it was typed; undoing it rejects the same.
+#[test]
+fn a_word_typed_over_words_beside_a_term_replaces_them() {
+    let fixture = card_writing("wide-edit", "statins", "statins daily");
+    let mut data = fixture.data(FakePlayer::default());
+    let card = fixture.correction(0);
+    data.act(ReviewAction::Edit {
+        card,
+        text: "statins weekly".into(),
+    });
+    assert_eq!(fixture.text_at(1)[1], "check the statins weekly today");
+    data.act(ReviewAction::Undo(card));
+    assert_eq!(data.notice, None);
+    assert_eq!(
+        fixture.pairs(),
+        [
+            pair("glycate", "statins weekly", Verdict::Accepted),
+            pair("glycate", "statins weekly", Verdict::Rejected),
+        ]
+    );
+}
+
+/// Typing out all that a card shows accepts it, so it learns nothing where
+/// there are words beside the term.
+#[test]
+fn typing_the_words_a_card_shows_accepts_it() {
+    let wide = ("statins", "statins daily");
+    let typed = answered("wide-typed", wide, |card| ReviewAction::Edit {
+        card,
+        text: "statins daily".into(),
+    });
+    assert_eq!(typed, ("check the statins daily today".to_owned(), vec![]));
+}
+
+/// Undoing a text with words beside its term still rejects the term, so the
+/// fix isn't offered for those words again.
+#[test]
+fn undoing_words_beside_a_term_rejects_the_term() {
+    let fixture = card_writing("wide-undo", "statins", "statins daily");
+    let mut data = fixture.data(FakePlayer::default());
+    let card = fixture.correction(0);
+    data.act(ReviewAction::Accept(card));
+    data.act(ReviewAction::Undo(card));
+    assert_eq!(data.notice, None);
+    assert_eq!(fixture.text_at(2)[1], SECOND);
+    assert_eq!(
+        fixture.pairs(),
+        [pair("glycate", "statins", Verdict::Rejected)]
+    );
+}
+
+/// Choosing a candidate that writes words beside its term learns nothing
+/// for it, and still rejects the card's own term.
+#[test]
+fn choosing_words_beside_a_term_rejects_only_the_card() {
+    let fixture = Fixture::new("wide-chosen");
+    let on = (chunk(5), span(2, 2));
+    let mut wide = proposal(on.0, on.1, ("glycate", "statins"), refused());
+    wide.proposed.replacement = "statins daily".to_owned();
+    fixture.add(&[
+        proposal(on.0, on.1, ("glycate", "glycated"), refused()),
+        wide,
+    ]);
+    fixture.place(&Placing {
+        cards: vec![fixture.ids()[0]],
+        ..Placing::default()
+    });
+    let mut data = fixture.data(FakePlayer::default());
+    let (card, chosen) = (fixture.correction(0), fixture.correction(1));
+    data.act(ReviewAction::Choose { card, chosen });
+    assert_eq!(data.notice, None);
+    assert_eq!(fixture.text_at(1)[1], "check the statins daily today");
+    assert_eq!(
+        fixture.pairs(),
+        [pair("glycate", "glycated", Verdict::Rejected)]
+    );
+    assert_eq!(
+        fixture.reviews(),
+        [Some(Reviewed::Rejected), Some(Reviewed::Accepted)]
+    );
 }

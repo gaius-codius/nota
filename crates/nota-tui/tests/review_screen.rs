@@ -979,7 +979,7 @@ fn the_band_shows_the_stretch_in_view() {
 /// minimum up.
 #[test]
 fn every_state_draws_at_every_size() {
-    let states: [fn() -> Review; 6] = [
+    let states: [fn() -> Review; 8] = [
         review,
         || Review::new(ReviewHeader::default(), Theme::default()),
         || {
@@ -994,6 +994,12 @@ fn every_state_draws_at_every_size() {
             type_text(&mut review, &"long ".repeat(30));
             review
         },
+        || {
+            let mut review = with_long_card();
+            press(&mut review, KeyCode::Char('e'));
+            review
+        },
+        with_long_row,
         || {
             let mut review = review();
             press(&mut review, KeyCode::Tab);
@@ -1347,4 +1353,114 @@ fn the_text_wraps_again_when_the_window_widens() {
     let wide = draw(&mut review, 99, 20);
     assert!(!narrow.contains(sentence), "{narrow}");
     assert!(wide.contains(sentence), "{wide}");
+}
+
+/// The words "`word` 1" to "`word` `n`", as a text a fix writes.
+fn numbered(word: &str, n: usize) -> String {
+    let words: Vec<String> = (1..=n).map(|n| format!("{word}{n}")).collect();
+    words.join(" ")
+}
+
+/// Review with the card open, where both candidates write as much as a fix
+/// can (200 bytes).
+fn with_long_card() -> Review {
+    let mut cards = cards();
+    cards[0].candidates[0].term = numbered("glue", 29);
+    cards[0].candidates[1].term = numbered("clamp", 26);
+    let mut review = with_card();
+    review.set_cards(cards);
+    review
+}
+
+/// Review on the Terms tab, its selected card writing as much as a fix can.
+fn with_long_row() -> Review {
+    let mut rows = terms();
+    for row in &mut rows {
+        if row.outcome == TermOutcome::ToCheck {
+            row.term = numbered("glue", 29);
+        }
+    }
+    let mut review = review();
+    review.set_terms(rows, false);
+    press(&mut review, KeyCode::Tab);
+    review
+}
+
+/// The words starting with `word` on the screen, in reading order.
+fn words_drawn(buf: &Buffer, word: &str) -> String {
+    let words: Vec<String> = (0..buf.area.height)
+        .flat_map(|y| {
+            let words = row(buf, y);
+            let words = words.split_whitespace().filter(|w| w.starts_with(word));
+            words.map(str::to_owned).collect::<Vec<_>>()
+        })
+        .collect();
+    words.join(" ")
+}
+
+/// A card whose text holds words beside its term, too long for one row, and
+/// the row of the same card on Terms.
+#[test]
+fn review_card_long_text() {
+    let text = "dovetail and a second one cut at the other end of the board";
+    let mut cards = cards();
+    cards[0].candidates[0].term = text.into();
+    let mut review = with_card();
+    review.set_cards(cards);
+    insta::assert_snapshot!(draw(&mut review, 62, 20));
+}
+
+/// The selected row on Terms, too long for the list, has all its text under
+/// it.
+#[test]
+fn review_terms_long_text() {
+    let text = "dovetail and a second one cut at the other end of the board";
+    let mut rows = terms();
+    for row in &mut rows {
+        if row.outcome == TermOutcome::ToCheck {
+            row.term = text.into();
+        }
+    }
+    let mut review = review();
+    review.set_terms(rows, false);
+    press(&mut review, KeyCode::Tab);
+    insta::assert_snapshot!(draw(&mut review, 62, 20));
+}
+
+/// On the smallest screen, the card shows every word of the candidate
+/// chosen, however long it and the other are, and the row of "keep as heard"
+/// and of a word being typed once the user is on them.
+#[test]
+fn a_tall_card_shows_the_row_the_user_is_on() {
+    let mut review = with_long_card();
+    let shown = |review: &mut Review, word: &str| words_drawn(&draw_buffer(review, 60, 20), word);
+    assert_eq!(shown(&mut review, "glue"), numbered("glue", 29));
+    press(&mut review, KeyCode::Down);
+    assert_eq!(shown(&mut review, "clamp"), numbered("clamp", 26));
+    press(&mut review, KeyCode::Down);
+    assert_eq!(shown(&mut review, "keep"), "keep");
+    // Back up, then typing: its row is the card's last.
+    press(&mut review, KeyCode::Up);
+    press(&mut review, KeyCode::Up);
+    assert_eq!(shown(&mut review, "glue"), numbered("glue", 29));
+    press(&mut review, KeyCode::Char('e'));
+    type_text(&mut review, "tenon");
+    assert_eq!(shown(&mut review, "tenon"), "tenon▏");
+}
+
+/// On the smallest screen, the selected row on Terms has all it writes under
+/// it, though the row itself cuts it.
+#[test]
+fn a_cut_terms_row_shows_all_it_writes_under_it() {
+    let buf = draw_buffer(&mut with_long_row(), 60, 20);
+    let under: Vec<String> = (8..20)
+        .map(|y| row(&buf, y))
+        .take_while(|line| !line.contains("why:"))
+        .collect();
+    let words: Vec<&str> = under
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .filter(|word| word.starts_with("glue"))
+        .collect();
+    assert_eq!(words.join(" "), numbered("glue", 29));
 }
