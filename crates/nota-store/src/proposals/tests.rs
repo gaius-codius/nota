@@ -643,6 +643,7 @@ fn every_refusal_and_place_reads_back() {
         Refusal::WindowElsewhere,
         Refusal::AlreadyChanged,
         Refusal::ReadsTwice,
+        Refusal::TermHeard,
     ];
     let added: Vec<NewProposal> = rules
         .iter()

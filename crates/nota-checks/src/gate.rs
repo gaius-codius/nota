@@ -10,7 +10,8 @@
 //!    [`SIMILARITY_MIN`];
 //! 3. an **offered** candidate's term is inside the replacement (in C1's
 //!    letters, so case, spaces and punctuation don't count);
-//! 4. that candidate's window shares a word with the heard span;
+//! 4. that candidate's window shares a word with the heard span, and the
+//!    span doesn't hold the term already ([`Rejection::TermHeard`]);
 //!
 //! and, wherever it goes and once it's placed among the fixes placed
 //! before it:
@@ -88,6 +89,14 @@
 //!   reads. Rules 1 to 4 read only the chunk's own text, so a span is never
 //!   found, nor a fix placed, in a neighbour. [`would_read_twice`] puts one
 //!   reading that isn't gated, such as a card's, to the same test.
+//! - **A term already heard is refused** (#392, [`Rejection::TermHeard`]).
+//!   A candidate whose term the heard span holds, beside other words ("a
+//!   mass extinction"), as part of a hyphenated word ("mid-Holocene") or in
+//!   its plural ("prokaryotes"), lets nothing through: the fix would only
+//!   lose the word beside it, or the plural. Another candidate still may.
+//!   A span that is exactly the term isn't refused, nor a replacement with
+//!   the span's own words: nothing is lost. Holding is [`crate::heard`]'s,
+//!   which reads plurals as English's.
 //!
 //! What it shares with the bench, which callers should know:
 //! - A word boundary is the edge of the chunk or a character other than an
@@ -109,6 +118,7 @@
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+use crate::heard;
 use crate::repeat::{Readings, doubles_outside, readings};
 use crate::similarity::{Similarity, TooLong, letter_similarity, letters};
 
@@ -281,6 +291,13 @@ pub enum Rejection {
     /// An offered term is inside the replacement, but no such candidate's
     /// window shares a word with the heard span (rule 4).
     WindowElsewhere,
+    /// A candidate's term is inside the replacement and its window shares
+    /// a word with the heard span, but the span holds the term of each such
+    /// candidate already: beside other words, as part of a hyphenated word,
+    /// or in its plural (rule 4). The fix would lose those words, or the
+    /// plural. A replacement with the span's own words loses nothing, and
+    /// isn't refused for this.
+    TermHeard,
     /// Every rule held, but each match of the span (the one at the
     /// proposal's place, if it names one) overlaps a fix placed before it,
     /// in this call or an earlier one, so there was nothing left to
@@ -810,21 +827,28 @@ fn check<'a>(
 }
 
 /// Rules 3 and 4: the first of `offered` whose term is inside the
-/// replacement and whose window shares a word with the heard span, and
-/// whose term holds every doubled run of words in the replacement (rule
-/// 5's inner part); with no such term, the first that passes rules 3 and 4,
-/// and `true` for a replacement that doubles words outside its term.
+/// replacement and not in the heard span already, whose window shares a
+/// word with the span, and whose term holds every doubled run of words in
+/// the replacement (rule 5's inner part); with no such term, the first that
+/// passes rules 3 and 4, and `true` for a replacement that doubles words
+/// outside its term.
 ///
 /// # Errors
 ///
-/// [`Rejection::WindowElsewhere`] if a term is inside but no such window
-/// shares a word, and [`Rejection::NotOffered`] if no term is inside.
+/// [`Rejection::TermHeard`] if the heard span holds the term of every
+/// candidate that is inside and shares a word, [`Rejection::WindowElsewhere`]
+/// if a term is inside but no such window shares a word, and
+/// [`Rejection::NotOffered`] if no term is inside.
 fn offered_for<'a>(
     offered: &'a [Offered],
     proposal: &Proposal,
 ) -> Result<(&'a Offered, bool), Rejection> {
     let heard = words(&proposal.heard);
-    let mut inside = false;
+    let held = heard::Words::of(&proposal.heard);
+    let replacement = heard::Words::of(&proposal.replacement);
+    // What refuses it if no candidate lets it through: the furthest any
+    // got.
+    let mut refused = Rejection::NotOffered;
     // The first that passes rules 3 and 4, kept in case no term holds the
     // replacement's doubled runs.
     let mut first = None;
@@ -832,8 +856,14 @@ fn offered_for<'a>(
         if !holds(&proposal.replacement, &candidate.term) {
             continue;
         }
-        inside = true;
         if words(&candidate.window).is_disjoint(&heard) {
+            if refused == Rejection::NotOffered {
+                refused = Rejection::WindowElsewhere;
+            }
+            continue;
+        }
+        if heard::loses_to(&held, &replacement, &heard::Words::of(&candidate.term)) {
+            refused = Rejection::TermHeard;
             continue;
         }
         // "beri" and "beri beri" may both be offered for "beri beri": the
@@ -843,14 +873,7 @@ fn offered_for<'a>(
         }
         first.get_or_insert(candidate);
     }
-    if let Some(candidate) = first {
-        return Ok((candidate, true));
-    }
-    Err(if inside {
-        Rejection::WindowElsewhere
-    } else {
-        Rejection::NotOffered
-    })
+    first.map(|candidate| (candidate, true)).ok_or(refused)
 }
 
 /// Rule 3's test: whether `term` is inside `replacement`, in C1's letters

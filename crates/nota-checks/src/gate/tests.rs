@@ -288,6 +288,85 @@ fn the_fix_names_the_candidate_that_let_it_through() {
     assert_eq!(offered, [&here]);
 }
 
+/// The gate's decision on a yes to `term`, offered for all of `heard`.
+fn yes(heard: &str, term: &str) -> Decision {
+    one(heard, &[offer(heard, term)], propose(heard, term))
+}
+
+/// A term the span holds already is refused, with its score: beside
+/// another word, in a hyphenated word, and in its plural. Each is a fix T2
+/// applied that lost a word or a plural.
+#[test]
+fn a_term_the_span_already_holds_is_refused() {
+    for (heard, term) in [
+        ("a mass extinction", "mass extinction"),
+        ("across Wallace's line", "Wallace's Line"),
+        ("mid-Holocene", "Holocene"),
+        ("prokaryotes", "prokaryote"),
+        ("orogenies", "orogeny"),
+        ("the mass extinctions", "mass extinction"),
+    ] {
+        assert_eq!(
+            yes(heard, term),
+            Decision::rejected(Rejection::TermHeard, Some(score(heard, term))),
+            "{heard}"
+        );
+    }
+}
+
+/// A span that's exactly the term, but for case and punctuation, loses
+/// nothing to it, so its fix is let through.
+#[test]
+fn a_span_that_is_the_term_is_let_through() {
+    for (heard, term) in [("wallace's line", "Wallace's Line"), ("glp 1", "GLP-1")] {
+        assert_eq!(yes(heard, term).rejection(), None, "{heard}");
+    }
+}
+
+/// A replacement with the span's own words changes only their case or
+/// punctuation, so nothing is lost and it's let through.
+#[test]
+fn a_replacement_with_the_same_words_is_let_through() {
+    let gated = gate(
+        "across wallace's line",
+        &[offer("across wallace's line", "Wallace's Line")],
+        &[propose("across wallace's line", "across Wallace's Line")],
+    );
+    assert_eq!(gated.text(), "across Wallace's Line");
+}
+
+/// Another candidate for the same words still lets the fix through, and is
+/// the one it records: "failure" is there already, and "congestive heart
+/// failure" isn't.
+#[test]
+fn a_candidate_not_yet_heard_lets_the_fix_through() {
+    let heard = "congested heart failure";
+    let longer = offer(heard, "congestive heart failure");
+    let decision = one(
+        heard,
+        &[offer(heard, "heart failure"), longer.clone()],
+        propose(heard, "congestive heart failure"),
+    );
+    assert_eq!(decision.applied().map(AppliedFix::offered), Some(&longer));
+}
+
+/// A term already heard is the reason given whichever order the candidates
+/// come in: one offered for other words, before it or after it, doesn't
+/// hide it.
+#[test]
+fn a_term_already_heard_is_named_over_one_offered_elsewhere() {
+    let held = offer("prokaryotes", "prokaryote");
+    let elsewhere = offer("other words", "prokaryote");
+    for offered in [[held.clone(), elsewhere.clone()], [elsewhere, held]] {
+        let decision = one(
+            "prokaryotes",
+            &offered,
+            propose("prokaryotes", "prokaryote"),
+        );
+        assert_eq!(decision.rejection(), Some(Rejection::TermHeard));
+    }
+}
+
 /// The rules are checked in the bench's order: a span that isn't found is
 /// refused for that, though its score would also fail.
 #[test]

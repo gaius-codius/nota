@@ -260,7 +260,7 @@ pub(crate) fn words(s: &str) -> Vec<String> {
 /// any script, each lowercased as the gate's span match does, with an
 /// apostrophe between two of them kept inside the word ("patient's" is one
 /// word, so it isn't "s").
-fn spans(s: &str) -> Vec<(Range<usize>, String)> {
+pub(crate) fn spans(s: &str) -> Vec<(Range<usize>, String)> {
     let mut out = Vec::new();
     let mut word = String::new();
     let mut start = 0;

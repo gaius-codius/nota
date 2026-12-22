@@ -206,7 +206,7 @@ const fn said_name(said: Said) -> &'static str {
 }
 
 /// Every rule the gate refuses by, which a log's `rule` may name.
-pub(super) const REFUSALS: [Refusal; 8] = [
+pub(super) const REFUSALS: [Refusal; 9] = [
     Refusal::EmptySpan,
     Refusal::SpanNotFound,
     Refusal::TooLong,
@@ -215,6 +215,7 @@ pub(super) const REFUSALS: [Refusal; 8] = [
     Refusal::WindowElsewhere,
     Refusal::AlreadyChanged,
     Refusal::ReadsTwice,
+    Refusal::TermHeard,
 ];
 
 /// Where `rule` is in [`REFUSALS`]. Its match names every rule, so a rule
@@ -233,6 +234,7 @@ pub(super) const fn position(rule: Refusal) -> usize {
         Refusal::WindowElsewhere => 5,
         Refusal::AlreadyChanged => 6,
         Refusal::ReadsTwice => 7,
+        Refusal::TermHeard => 8,
     }
 }
 

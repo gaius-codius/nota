@@ -13,10 +13,11 @@
 //! ([`settle`], #367).
 //! At the end, the yeses the gate refused are ranked as "to
 //! check" cards up to the cap, leaving out those on words an applied fix
-//! changed or whose reading would read words twice in that text, a card
-//! shown before that the user hasn't reviewed is superseded
-//! for the same reasons, freeing its place, and the applied fixes become
-//! one new revision, together in one transaction ([`cards`]).
+//! changed, whose reading would read words twice in that text, or whose
+//! term was heard already. A card shown before that the user hasn't
+//! reviewed is superseded for the first two reasons, freeing its place. The
+//! applied fixes become one new revision, together with the cards in one
+//! transaction ([`cards`]).
 //!
 //! **Two sources of candidates.** C4's lookup offers terms from the
 //! session's packs and the learned pairs. Then the hotword diff compares

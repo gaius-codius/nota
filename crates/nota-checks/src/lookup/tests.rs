@@ -766,3 +766,121 @@ fn a_word_across_the_window_end_is_read_from_there() {
         pairs(&[("hart failyer", "heart failure")])
     );
 }
+
+/// `terms` with no aliases.
+fn listed(terms: &[&str]) -> Vec<Term> {
+    terms.iter().map(|t| term(t, &[])).collect()
+}
+
+/// T2's wrong fixes that lost a neighbouring word: a term of several words
+/// heard right isn't offered for a wider window, on either side.
+#[test]
+fn a_term_heard_right_beside_a_word_is_not_offered() {
+    let terms = listed(&["mass extinction", "Wallace's Line", "plate tectonics"]);
+    for text in [
+        "a mass extinction",
+        "across Wallace's line",
+        "Plate Tectonics came",
+    ] {
+        assert_eq!(offered(english(), &terms, text), pairs(&[]), "{text}");
+    }
+}
+
+/// A term that's part of a hyphenated word isn't offered for the word.
+#[test]
+fn a_term_in_a_hyphenated_word_is_not_offered() {
+    let terms = listed(&["Holocene"]);
+    assert_eq!(offered(english(), &terms, "mid-Holocene"), pairs(&[]));
+    // The same word misheard is.
+    assert_eq!(
+        offered(english(), &terms, "mid-Holoseen"),
+        pairs(&[("mid-Holoseen", "Holocene")])
+    );
+}
+
+/// A term's plural isn't changed to the term, alone or in a wider window.
+#[test]
+fn a_terms_plural_is_not_offered_the_term() {
+    let terms = listed(&["prokaryote", "orogeny", "mass extinction"]);
+    for text in ["prokaryotes", "orogenies", "past mass extinctions"] {
+        assert_eq!(offered(english(), &terms, text), pairs(&[]), "{text}");
+    }
+}
+
+/// Nor is another term offered in its place: with "ammonite" passed over,
+/// "ammonoid" is the next best for "ammonites", which was heard right.
+#[test]
+fn words_heard_right_are_not_offered_the_next_best_term() {
+    let ammonoid = listed(&["ammonoid"]);
+    assert_eq!(
+        offered(english(), &ammonoid, "ammonites"),
+        pairs(&[("ammonites", "ammonoid")])
+    );
+    let both = listed(&["ammonite", "ammonoid"]);
+    assert_eq!(offered(english(), &both, "ammonites"), pairs(&[]));
+}
+
+/// Part of a term heard right isn't taken for another term: "traps" is
+/// "Siberian traps"' own.
+#[test]
+fn part_of_a_term_heard_right_is_not_offered_another() {
+    let therapsid = listed(&["therapsid"]);
+    let text = "Siberian traps These";
+    assert_eq!(
+        offered(english(), &therapsid, text),
+        pairs(&[("traps These", "therapsid")])
+    );
+    let both = listed(&["Siberian Traps", "therapsid"]);
+    assert_eq!(offered(english(), &both, text), pairs(&[]));
+}
+
+/// A longer term that holds the one heard right is still offered: it puts
+/// right the word beside it and keeps the rest.
+#[test]
+fn a_longer_term_that_keeps_the_one_heard_is_offered() {
+    let terms = listed(&["heart failure", "congestive heart failure"]);
+    assert_eq!(
+        offered(english(), &terms, "congested heart failure"),
+        pairs(&[("congested heart failure", "congestive heart failure")])
+    );
+    // It would lose a plural heard right.
+    assert_eq!(
+        offered(english(), &terms, "congested heart failures"),
+        pairs(&[])
+    );
+}
+
+/// The chunk's own words say whether an alias's term is there already, so a
+/// curly apostrophe, which splits the window's words, doesn't hide it.
+#[test]
+fn an_alias_is_passed_over_for_a_term_with_a_curly_apostrophe() {
+    let terms = [term("Wallace's Line", &["across Wallace's line"])];
+    let fake = Fake::new(&[]);
+    for text in ["across Wallace's line", "across Wallace\u{2019}s line"] {
+        assert_eq!(offered(&fake, &terms, text), pairs(&[]), "{text}");
+    }
+}
+
+/// An alias of a term isn't matched where the term is heard already, and
+/// the next term with the alias is. An alias that holds another term is
+/// matched as any is: the user or the pack says what those words mean.
+#[test]
+fn an_alias_is_passed_over_only_for_a_term_already_there() {
+    let plural = [
+        term("ammonite", &["ammonites"]),
+        term("cephalopod", &["ammonites"]),
+    ];
+    let fake = Fake::new(&[]);
+    assert_eq!(
+        offered(&fake, &plural, "ammonites"),
+        pairs(&[("ammonites", "cephalopod")])
+    );
+    let other = [
+        term("heart failure", &[]),
+        term("HFrEF", &["weak heart failure"]),
+    ];
+    assert_eq!(
+        offered(&fake, &other, "weak heart failure"),
+        pairs(&[("weak heart failure", "HFrEF")])
+    );
+}

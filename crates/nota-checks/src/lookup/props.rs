@@ -7,15 +7,19 @@
 //! - no two candidates share a word, and each one's span holds its window;
 //! - no candidate's term repeats the words just before its window, nor
 //!   those just after it, and so no fix the gate applies on a yes to each
-//!   candidate does.
+//!   candidate does;
+//! - no candidate's words in the chunk hold its term already, beside other words, in
+//!   a hyphenated word or in its plural, and the gate refuses no yes to a
+//!   candidate for that.
 
 use proptest::prelude::*;
 use proptest::strategy::ValueTree;
 use proptest::test_runner::TestRunner;
 
 use super::*;
+use crate::gate::props::plain_holds;
 use crate::language::english;
-use crate::{Offered, Proposal, gate};
+use crate::{Offered, Proposal, Rejection, gate};
 
 /// Terms the lists are drawn from: one and several words, a digit.
 const TERMS: [&str; 13] = [
@@ -160,6 +164,29 @@ fn any_planted_after_text() -> impl Strategy<Value = String> {
         .prop_map(|(before, planted, after)| format!("{before} {planted} {after}"))
 }
 
+/// Phrases planted in a chunk that read as a term already, or nearly: as
+/// its plural, in a hyphenated word, beside a longer term, or misheard.
+const PLANTED_RIGHT: [&str; 8] = [
+    "NSAIDs",
+    "beta blockers",
+    "the heart failure",
+    "non-amlodipine",
+    "anti-NSAID",
+    "chronic kidney diseases",
+    "beta blukkers",
+    "amlodipins",
+];
+
+/// A chunk with one of [`PLANTED_RIGHT`] among words from [`any_text`].
+fn any_planted_right_text() -> impl Strategy<Value = String> {
+    (
+        any_text(),
+        proptest::sample::select(&PLANTED_RIGHT[..]),
+        any_text(),
+    )
+        .prop_map(|(before, planted, after)| format!("{before} {planted} {after}"))
+}
+
 /// The candidates `terms` offer in `text`, in English, with nothing
 /// rejected.
 fn find(terms: &[Term], text: &str) -> Vec<Candidate> {
@@ -251,6 +278,48 @@ proptest! {
             prop_assert!(!repeats_after(&text[fix.range().end..], fix.replacement()), "{:?}", fix);
         }
     }
+}
+
+proptest! {
+    /// No candidate's words in the chunk hold its term already, and so the gate
+    /// refuses no yes to one for that.
+    #[test]
+    fn no_candidate_is_there_already(terms in any_terms(), text in any_planted_right_text()) {
+        let found = find(&terms, &text);
+        for c in &found {
+            prop_assert!(!plain_holds(&text[c.span()], c.term()), "{:?}", c);
+        }
+        let gated = gate(&text, &offered(&found), &yeses(&found));
+        for decision in gated.decisions() {
+            prop_assert_ne!(decision.rejection(), Some(Rejection::TermHeard), "{:?}", found);
+        }
+    }
+}
+
+/// The chunks planted with words heard right reach the rule: in many, a
+/// window holds a listed term already, so the property above meets terms
+/// the lookup must pass over.
+#[test]
+fn the_planted_chunks_reach_words_heard_right() {
+    let mut runner = TestRunner::deterministic();
+    let mut reached = 0;
+    for _ in 0..512 {
+        // Drawn as the property draws them.
+        let (terms, text) = (any_terms(), any_planted_right_text())
+            .new_tree(&mut runner)
+            .unwrap()
+            .current();
+        // Whether a window of a scored size holds a term already.
+        let words = window_words(&text);
+        reached += usize::from((1..=MAX_WORDS).any(|n| {
+            words.windows(n).any(|run| {
+                let window = &text[run[0].1.start..run[n - 1].1.end];
+                terms.iter().any(|t| plain_holds(window, &t.term))
+            })
+        }));
+    }
+    // 180 of the 512 with this seed.
+    assert!(reached >= 130, "{reached} chunks hold a term already"); // check-bound
 }
 
 /// Whether `replacement` starts with the last words of `before` and goes
