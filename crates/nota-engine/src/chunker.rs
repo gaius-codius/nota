@@ -348,7 +348,7 @@ impl Chunker {
         let half_frame = SampleCount::new(frame.get() / 2);
         // A third of a frame at a time: a whole one could straddle a gap,
         // and miss it or cut at its edge.
-        let step = SampleCount::new((frame.get() / 3).max(1));
+        let step = SampleCount::new(frame.get().div_ceil(3));
         let mut best = (f64::INFINITY, cap_at);
         let mut from = window_start;
         while let Some(to) = from.checked_add(frame) {

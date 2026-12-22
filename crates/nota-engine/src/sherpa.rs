@@ -1106,6 +1106,28 @@ mod tests {
         assert!(plain_silent.abs_diff(reset_silent) <= 2 * WINDOW as u64);
     }
 
+    /// Only a start clamped to a reset is widened: not one later in the
+    /// audio, nor one at the start of the track.
+    #[test]
+    fn only_a_start_clamped_to_a_reset_is_widened() {
+        let Some((models, _)) = models_and_fixture() else {
+            return;
+        };
+        let mut detector = models.detector(SampleIndex::ZERO).unwrap();
+        detector.base = SampleIndex::new(100_000);
+        let start = |detector: &SileroDetector, start| {
+            detector.segment_start(SampleCount::new(start)).get()
+        };
+        assert_eq!(start(&detector, 0), 100_000);
+
+        detector.reset = true;
+        assert_eq!(start(&detector, 20_000), 120_000);
+        assert_eq!(start(&detector, 0), 100_000 - BACKDATE.get());
+        // Not before the end of the speech before it.
+        detector.segment_end = SampleIndex::new(98_000);
+        assert_eq!(start(&detector, 0), 98_000);
+    }
+
     fn tokens(tokens: &[&str]) -> Vec<String> {
         tokens.iter().map(|&t| t.to_owned()).collect()
     }
