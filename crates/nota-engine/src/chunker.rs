@@ -34,7 +34,9 @@ pub struct ChunkerConfig {
 
 impl ChunkerConfig {
     /// The live pass at `rate`: pauses of 0.15 s, a 3 s target, a 10 s cap,
-    /// and a fallback cut at the quietest 30 ms in the last 8 s.
+    /// and a fallback cut at the quietest 90 ms in the last 8 s. A
+    /// quiet 30 ms, which the final pass looks for, can be inside a word,
+    /// before a "t" say; 90 ms is likelier a gap between words.
     #[must_use]
     pub fn live(rate: SampleRate) -> Self {
         let hz = u64::from(rate.hz());
@@ -46,7 +48,7 @@ impl ChunkerConfig {
             target: SampleCount::new((hz * 3).max(4)),
             cap: SampleCount::new((hz * 10).max(5)),
             fallback_window: SampleCount::new((hz * 8).max(5)),
-            frame: SampleCount::new((hz * 3 / 100).max(1)),
+            frame: SampleCount::new((hz * 9 / 100).max(1)),
         }
     }
 

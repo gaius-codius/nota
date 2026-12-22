@@ -293,7 +293,7 @@ fn live_config_is_valid_at_any_rate() {
     assert_eq!(live.target().get(), 48_000);
     assert_eq!(live.cap().get(), LIVE_CAP);
     assert_eq!(live.fallback_window().get(), 128_000);
-    assert_eq!(live.frame().get(), 480);
+    assert_eq!(live.frame().get(), 1_440);
 }
 
 #[test]
@@ -474,6 +474,21 @@ proptest! {
             }
         }
     }
+}
+
+/// At the live cap, speech with no pause is cut in a 90 ms gap, as between
+/// two words, rather than in a deeper 30 ms dip, as inside one.
+#[test]
+fn live_speech_without_a_pause_is_cut_in_a_gap_not_a_dip() {
+    let config = ChunkerConfig::live(nota_core::SampleRate::SPEECH);
+    let mut chunker = Chunker::new(config, SampleIndex::ZERO);
+    let mut samples = vec![0.5; usize::try_from(LIVE_CAP).unwrap()];
+    samples[64_160..64_640].fill(0.0);
+    samples[118_400..119_840].fill(0.01);
+    let chunks = chunker.push(&samples, &Labels::default());
+    let cuts: Vec<_> = chunks.iter().map(Chunk::range).collect();
+    // The middle of the gap.
+    assert_eq!(cuts, [range(0, 119_120)]);
 }
 
 /// 10 s at 16 kHz: no live chunk is longer.
