@@ -9,7 +9,8 @@
 //! 2. C1 ([`letter_similarity`], heard span first) is at least
 //!    [`SIMILARITY_MIN`];
 //! 3. an **offered** candidate's term is inside the replacement (in C1's
-//!    letters, so case, spaces and punctuation don't count);
+//!    letters, so case, spaces and punctuation don't count), or its regular
+//!    English plural is;
 //! 4. that candidate's window shares a word with the heard span, and the
 //!    span doesn't hold the term already ([`Rejection::TermHeard`]);
 //!
@@ -98,6 +99,12 @@
 //!   the span's own words: nothing is lost. Holding is [`crate::heard`]'s,
 //!   which reads plurals as English's.
 //!
+//! - **An offered term's plural is let in as the term is** (#393). A fix on
+//!   words heard as a plural writes the term's plural, which clean-up makes
+//!   before it asks ([`Language::plural_for`](crate::Language::plural_for)).
+//!   Most plurals hold the term's letters, so the bench's rule 3 takes them;
+//!   "phylogenies" for "phylogeny" doesn't.
+//!
 //! What it shares with the bench, which callers should know:
 //! - A word boundary is the edge of the chunk or a character other than an
 //!   ASCII letter, digit or `'` (or `İ`, `ı`, `ſ` and the Kelvin sign, which
@@ -139,8 +146,8 @@ pub struct Offered {
 
 /// What a model proposed: a span of the chunk as it heard it, the text to
 /// put there, and where the span is, if the proposal says. A yes to a
-/// candidate is the proposal of its window as the span and its term as the
-/// replacement, at the window's place.
+/// candidate is the proposal of its window as the span and its term, or the
+/// term's plural, as the replacement, at the window's place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proposal {
     /// The span of the chunk to replace.
@@ -286,7 +293,7 @@ pub enum Rejection {
     TooLong,
     /// C1 is below [`SIMILARITY_MIN`] (rule 2).
     Dissimilar,
-    /// No offered term is inside the replacement (rule 3).
+    /// No offered term, nor its plural, is inside the replacement (rule 3).
     NotOffered,
     /// An offered term is inside the replacement, but no such candidate's
     /// window shares a word with the heard span (rule 4).
@@ -826,12 +833,12 @@ fn check<'a>(
     })
 }
 
-/// Rules 3 and 4: the first of `offered` whose term is inside the
-/// replacement and not in the heard span already, whose window shares a
-/// word with the span, and whose term holds every doubled run of words in
-/// the replacement (rule 5's inner part); with no such term, the first that
-/// passes rules 3 and 4, and `true` for a replacement that doubles words
-/// outside its term.
+/// Rules 3 and 4: the first of `offered` whose term, or its plural, is
+/// inside the replacement and not in the heard span already, whose window
+/// shares a word with the span, and whose term holds every doubled run of
+/// words in the replacement (rule 5's inner part); with no such term, the
+/// first that passes rules 3 and 4, and `true` for a replacement that
+/// doubles words outside its term.
 ///
 /// # Errors
 ///
@@ -853,7 +860,11 @@ fn offered_for<'a>(
     // replacement's doubled runs.
     let mut first = None;
     for candidate in offered {
-        if !holds(&proposal.replacement, &candidate.term) {
+        let term = heard::Words::of(&candidate.term);
+        // Its plural too: "phylogenies" doesn't hold "phylogeny".
+        let plural =
+            letters(&candidate.term).next().is_some() && heard::holds_plural(&replacement, &term);
+        if !holds(&proposal.replacement, &candidate.term) && !plural {
             continue;
         }
         if words(&candidate.window).is_disjoint(&heard) {
@@ -862,7 +873,7 @@ fn offered_for<'a>(
             }
             continue;
         }
-        if heard::loses_to(&held, &replacement, &heard::Words::of(&candidate.term)) {
+        if heard::loses_to(&held, &replacement, &term) {
             refused = Rejection::TermHeard;
             continue;
         }
@@ -876,9 +887,9 @@ fn offered_for<'a>(
     first.map(|candidate| (candidate, true)).ok_or(refused)
 }
 
-/// Rule 3's test: whether `term` is inside `replacement`, in C1's letters
-/// (case, spaces and punctuation don't count). A term with no letters or
-/// digits is inside nothing, though in Python an empty string is inside
+/// Rule 3's test for a term as it's listed: whether `term` is inside
+/// `replacement`, in C1's letters (case, spaces and punctuation don't
+/// count). A term with no letters or digits is inside nothing, though in Python an empty string is inside
 /// every replacement.
 pub(crate) fn holds(replacement: &str, term: &str) -> bool {
     let term: Vec<u8> = letters(term).collect();

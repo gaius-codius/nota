@@ -1255,3 +1255,27 @@ fn a_reading_is_checked_against_the_fixes_beside_it() {
         Err(NotInText { range: 0..7 })
     );
 }
+
+/// A replacement with an offered term's plural is let through, even one
+/// that changes the term's last letter; a word that is only like the plural
+/// is refused as not offered.
+#[test]
+fn an_offered_terms_plural_is_let_through() {
+    let offered = [offer("filogenees", "phylogeny")];
+    let chunk = "two filogenees here";
+    let gated = gate(chunk, &offered, &[propose("filogenees", "phylogenies")]);
+    assert_eq!(gated.text(), "two phylogenies here");
+    let near = one(chunk, &offered, propose("filogenees", "phylogenie"));
+    assert_eq!(near.rejection(), Some(Rejection::NotOffered));
+}
+
+/// A term with no ASCII letters counts for nothing in the plural too.
+#[test]
+fn the_plural_of_a_term_with_no_letters_counts_for_nothing() {
+    let decision = one(
+        "the bets",
+        &[offer("the bets", "\u{3b2}")],
+        propose("the bets", "the \u{3b2}s"),
+    );
+    assert_eq!(decision.rejection(), Some(Rejection::NotOffered));
+}

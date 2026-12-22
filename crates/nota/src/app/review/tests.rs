@@ -2072,3 +2072,94 @@ fn a_card_offers_only_proposals_on_its_chunk_and_its_words() {
         .collect();
     assert_eq!(terms, ["glycated", "glycerin"]);
 }
+
+/// The session with a card on "glycate" that writes `replacement` through
+/// `term`.
+fn card_writing(name: &str, term: &str, replacement: &str) -> Fixture {
+    let fixture = Fixture::new(name);
+    let mut card = proposal(chunk(5), span(2, 2), ("glycate", term), refused());
+    card.proposed.replacement = replacement.to_owned();
+    fixture.add(&[card]);
+    fixture.place(&Placing {
+        cards: fixture.ids(),
+        ..Placing::default()
+    });
+    fixture
+}
+
+/// A card and its row on Terms show the plural the fix writes, and
+/// accepting it writes that, learning the term as it's listed.
+#[test]
+fn a_card_shows_the_plural_it_writes() {
+    let fixture = card_writing("plural-card", "phylogeny", "phylogenies,");
+    let mut data = fixture.data(FakePlayer::default());
+    let view = data.read().unwrap();
+    assert_eq!(view.cards[0].candidates[0].term, "phylogenies");
+    assert_eq!(view.terms[0].term, "phylogenies");
+    data.act(ReviewAction::Accept(fixture.correction(0)));
+    assert_eq!(data.notice, None);
+    assert_eq!(fixture.text_at(1)[1], "check the phylogenies, today");
+    assert_eq!(data.read().unwrap().terms[0].term, "phylogenies");
+    assert_eq!(
+        fixture.pairs(),
+        [pair("glycate", "phylogeny", Verdict::Accepted)]
+    );
+}
+
+/// A word typed on a card that writes a plural replaces the whole plural,
+/// and undoing it rejects the word as it was typed.
+#[test]
+fn a_word_typed_over_a_plural_replaces_all_of_it() {
+    let fixture = card_writing("plural-edit", "priapulid", "(priapulids,");
+    let mut data = fixture.data(FakePlayer::default());
+    let card = fixture.correction(0);
+    data.act(ReviewAction::Edit {
+        card,
+        text: "priapulans".into(),
+    });
+    assert_eq!(fixture.text_at(1)[1], "check the (priapulans, today");
+    data.act(ReviewAction::Undo(card));
+    assert_eq!(data.notice, None);
+    assert_eq!(
+        fixture.pairs(),
+        [
+            pair("glycate", "priapulans", Verdict::Accepted),
+            pair("glycate", "priapulans", Verdict::Rejected),
+        ]
+    );
+}
+
+/// Typing out the plural a card offers is accepting it: the term is learned
+/// as it's listed, and undoing it rejects the same pair.
+#[test]
+fn typing_the_plural_a_card_offers_accepts_it() {
+    let fixture = card_writing("plural-typed", "phylogeny", "phylogenies");
+    let mut data = fixture.data(FakePlayer::default());
+    let card = fixture.correction(0);
+    data.act(ReviewAction::Edit {
+        card,
+        text: "phylogenies".into(),
+    });
+    data.act(ReviewAction::Undo(card));
+    assert_eq!(data.notice, None);
+    assert_eq!(
+        fixture.pairs(),
+        [
+            pair("glycate", "phylogeny", Verdict::Accepted),
+            pair("glycate", "phylogeny", Verdict::Rejected),
+        ]
+    );
+}
+
+/// A card shows the text it writes where its capitals aren't the term's,
+/// and where it writes only a word of the term.
+#[test]
+fn a_card_shows_the_boosted_words_it_writes() {
+    let shown = |name: &str, term: &str, replacement: &str| {
+        let fixture = card_writing(name, term, replacement);
+        let view = fixture.data(FakePlayer::default()).read().unwrap();
+        view.terms[0].term.clone()
+    };
+    assert_eq!(shown("plural-case", "sampler", "Samplers,"), "Samplers");
+    assert_eq!(shown("plural-word", "ankle splint", "splints"), "splints");
+}

@@ -101,9 +101,13 @@ pub(crate) fn loses_to(heard: &Words, replacement: &Words, term: &Words) -> bool
 /// Whether `heard` reads somewhere as `term`'s plural, and `replacement`
 /// nowhere does.
 pub(crate) fn loses_plural(heard: &Words, replacement: &Words, term: &Words) -> bool {
-    let plural =
-        |words: &Words| readings(&words.0, &term.0).any(|(_, reading)| reading == Reading::Plural);
-    plural(heard) && !plural(replacement)
+    holds_plural(heard, term) && !holds_plural(replacement, term)
+}
+
+/// Whether `words` read somewhere as `term` with its last word in its
+/// regular plural.
+pub(crate) fn holds_plural(words: &Words, term: &Words) -> bool {
+    readings(&words.0, &term.0).any(|(_, reading)| reading == Reading::Plural)
 }
 
 /// Where a text already reads as a term, or as its plural.

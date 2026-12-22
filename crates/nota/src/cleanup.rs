@@ -86,9 +86,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nota_checks::{
-    Bar, Candidate as Found, English, HotwordList, KEEP, KEEP_RARE, LOW_LOG_PROB_PERCENT, Language,
-    Lookup, LowLogProb, MAX_CANDIDATES, Matched, PreCheck, SIMILARITY_MIN, Signal, Skipped, Term,
-    hotword_candidates, precheck,
+    Bar, Candidate as Found, English, HotwordCandidate, HotwordList, KEEP, KEEP_RARE,
+    LOW_LOG_PROB_PERCENT, Language, Lookup, LowLogProb, MAX_CANDIDATES, Matched, PreCheck,
+    SIMILARITY_MIN, Signal, Skipped, Term, hotword_candidates, precheck,
 };
 use nota_core::decide::{Candidate, DecideError, Decider, Question, QuestionError};
 use nota_core::messages::{Hotword, MAX_HOTWORDS};
@@ -526,7 +526,8 @@ impl Screen {
                 continue;
             }
             // Scored as the gate scores a yes: the heard words against the
-            // text it would put in (the term, for the lookup's offers).
+            // text it would put in (the term or its plural, for the
+            // lookup's offers).
             match precheck(
                 &offer.window,
                 &offer.replacement,
@@ -691,7 +692,8 @@ pub(crate) fn offering_in(
     chunks
         .into_iter()
         .map(|chunk| {
-            let mut offered = offers(&chunk, lookup.find(chunk.text(), allows), origins);
+            let found = lookup.find(chunk.text(), allows);
+            let mut offered = offers(english, &chunk, found, origins);
             if let Some(boosted) =
                 hotword.and_then(|(diff, texts)| texts.get(&chunk.key()).map(|text| (diff, text)))
             {
@@ -700,7 +702,7 @@ pub(crate) fn offering_in(
                 // with more is no question at all: the lookup's come first,
                 // and the diff's fill what's left.
                 let room = nota_core::decide::MAX_CANDIDATES.saturating_sub(offered.len());
-                let more = hotword_offers(&chunk, text, &offered, diff);
+                let more = hotword_offers(english, &chunk, text, &offered, diff);
                 offered.extend(more.into_iter().take(room));
             }
             (chunk, offered)
@@ -708,25 +710,77 @@ pub(crate) fn offering_in(
         .collect()
 }
 
-/// The candidates the lookup gave in `chunk`, as offers. The lookup's
-/// spans are always inside the chunk's words.
-fn offers(chunk: &Chunk, found_in: Vec<Found>, origins: &BTreeMap<String, Origin>) -> Vec<Offer> {
+/// The candidates the lookup gave in `chunk`, as offers, each putting in
+/// its term as [`lookup_text`] writes it. The lookup's spans are always
+/// inside the chunk's words.
+fn offers(
+    english: &English,
+    chunk: &Chunk,
+    found_in: Vec<Found>,
+    origins: &BTreeMap<String, Origin>,
+) -> Vec<Offer> {
     found_in
         .into_iter()
         .filter_map(|c| {
             let words = chunk.words(&c.span())?;
+            let origin = origins.get(c.term()).cloned().unwrap_or(Origin::Learned);
             Some(Offer {
                 window: c.window().to_owned(),
                 span: c.span(),
                 words,
                 term: c.term().to_owned(),
-                replacement: c.term().to_owned(),
+                replacement: lookup_text(english, chunk, &c, &origin),
                 inside: c.term().to_owned(),
                 found: found(c.matched()),
-                origin: origins.get(c.term()).cloned().unwrap_or(Origin::Learned),
+                origin,
             })
         })
         .collect()
+}
+
+/// What a yes to the lookup's candidate `c` in `chunk` writes: its term, in
+/// the plural if the words it replaces end as one. A word only the user's
+/// learned pairs give (`origin`), matched on the words they gave it for, is
+/// written as the pair has it: that's how they typed it, unless they
+/// accepted it from a pack the session hasn't, which a pair doesn't say.
+fn lookup_text(english: &English, chunk: &Chunk, c: &Found, origin: &Origin) -> String {
+    let as_learned = *origin == Origin::Learned && c.matched() == Matched::Alias;
+    // The chunk's own words, as the gate reads them: the window's are cut
+    // at any character that isn't ASCII.
+    let heard = chunk.text().get(c.span()).unwrap_or(c.window());
+    let plural = (!as_learned).then(|| english.plural_for(heard, c.term()));
+    plural.flatten().unwrap_or_else(|| c.term().to_owned())
+}
+
+/// What a yes to the hotword diff's candidate writes: the boosted words
+/// `replacement`, with the term in the plural if they end in it and the
+/// words `heard` end as a plural. They may bring in only one `word` of
+/// `term`; that takes the plural if it's the term's last. The boost favours
+/// the term as it's listed, so its singular there says little about what was
+/// said.
+fn boosted_text(
+    english: &English,
+    heard: &str,
+    replacement: &str,
+    (term, word): (&str, &str),
+) -> String {
+    let words = replacement.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let ending_in = |term: &str| {
+        words
+            .len()
+            .checked_sub(term.len())
+            .and_then(|at| words.split_at_checked(at))
+            .filter(|(before, own)| {
+                own.eq_ignore_ascii_case(term) && !before.ends_with(char::is_alphanumeric)
+            })
+    };
+    let last = term.rsplit(|c: char| !c.is_alphanumeric()).next();
+    let is_last = last.is_some_and(|last| last.eq_ignore_ascii_case(word));
+    let ending = ending_in(term).or_else(|| ending_in(word).filter(|_| is_last));
+    match ending.and_then(|(before, own)| Some((before, english.plural_for(heard, own)?))) {
+        Some((before, plural)) => format!("{before}{plural}{}", &replacement[words.len()..]),
+        None => replacement.to_owned(),
+    }
 }
 
 /// What a chunk's hotword offers are found from.
@@ -742,9 +796,16 @@ pub(crate) struct Diff<'a> {
 
 /// The hotword diff's candidates in `chunk`, against what the hotword pass
 /// heard there (`boosted`), as offers, leaving out any the lookup offered
-/// already in `lookup` (the same words and term). A chunk too long to
-/// compare gives none.
-fn hotword_offers(chunk: &Chunk, boosted: &str, lookup: &[Offer], diff: &Diff<'_>) -> Vec<Offer> {
+/// already in `lookup` (the same words and term). Each puts in the boosted
+/// words as [`boosted_text`] writes them. A chunk too long to compare gives
+/// none.
+fn hotword_offers(
+    english: &English,
+    chunk: &Chunk,
+    boosted: &str,
+    lookup: &[Offer],
+    diff: &Diff<'_>,
+) -> Vec<Offer> {
     let heard = chunk.word_texts();
     let beam: Vec<&str> = boosted.split_whitespace().collect();
     let Ok(candidates) = hotword_candidates(&heard, &beam, diff.list) else {
@@ -753,6 +814,10 @@ fn hotword_offers(chunk: &Chunk, boosted: &str, lookup: &[Offer], diff: &Diff<'_
     candidates
         .into_iter()
         .filter(|c| (diff.allows)(&c.heard_text, &c.term))
+        .map(|c| HotwordCandidate {
+            replacement: boosted_text(english, &c.heard_text, &c.replacement, (&c.term, &c.word)),
+            ..c
+        })
         // One the decider's question can't hold (a span or replacement too
         // long) would make the whole chunk's question fail, its lookup
         // offers with it: it's left out alone.
@@ -1168,7 +1233,8 @@ fn question(ask: &Ask<'_>) -> Result<Question, String> {
         .asked
         .iter()
         .map(|o| {
-            // The text a yes would put in: the term, for the lookup's.
+            // The text a yes would put in: the term or its plural, for the
+            // lookup's.
             let candidate = Candidate::new(o.window.clone(), o.replacement.clone(), None)?;
             Ok(match repeats::occurrence(text, &o.window, o.span.start) {
                 Some(at) => candidate.at(at),

@@ -177,7 +177,8 @@ pub(crate) struct Offer {
     /// The term offered.
     pub(crate) term: String,
     /// The text a yes puts in place of the heard words: the term, for the
-    /// lookup's; the boosted words, for the diff's.
+    /// lookup's; the boosted words, for the diff's; either in the plural if
+    /// the heard words end as one (#393).
     pub(crate) replacement: String,
     /// What the gate's offered list holds as the term, which it looks for
     /// inside a yes's replacement: the term, for the lookup's; for the

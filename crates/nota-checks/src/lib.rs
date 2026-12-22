@@ -11,6 +11,8 @@
 //! - C1, letter similarity: [`letter_similarity`].
 //! - C2, the candidate gate: [`gate()`], whose [`AppliedFix`] is the only way
 //!   a fix is applied.
+//! - The term's plural, for a fix on words heard as one:
+//!   [`Language::plural_for`], and [`written_term`] to find it again.
 //! - C3, the similarity pre-check: [`precheck()`], whose
 //!   [`Skipped`] is the only way a candidate goes unasked.
 //! - C4, the term lookup: [`Lookup`], with a [`Language`]'s rules
@@ -59,6 +61,7 @@ mod hotword_diff;
 mod language;
 mod lookup;
 mod phonetic;
+mod plural;
 mod precheck;
 mod repeat;
 mod similarity;
@@ -79,6 +82,7 @@ pub use lookup::{
     SHORT_WORD_LEN, Score, Term,
 };
 pub use phonetic::Sounds;
+pub use plural::written_term;
 pub use precheck::{Asked, LOW_LOG_PROB_PERCENT, LowLogProb, PreCheck, Signal, Skipped, precheck};
 pub use repeat::{repeats_after, repeats_before};
 pub use similarity::{MAX_LETTERS, Similarity, TooLong, letter_similarity};
