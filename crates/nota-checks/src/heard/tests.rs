@@ -75,3 +75,46 @@ fn a_term_with_no_words_is_not_held() {
     assert!(!holds("any words", "--"));
     assert!(!holds("", ""));
 }
+
+/// Whether putting `term` in place of the first `window` in `text` keeps
+/// every place there that reads as "heart failure".
+fn kept(text: &str, window: &str, term: &str) -> bool {
+    let start = text.find(window).expect("the window is in the text");
+    let known = Words::of("heart failure");
+    let right = places(text, [&known].into_iter());
+    assert!(!right.is_empty(), "{text:?} doesn't read as the term"); // check-bound
+    let (span, term) = (start..start + window.len(), Words::of(term));
+    right.iter().all(|place| place.kept_by(&span, &term))
+}
+
+/// Words that read as a term are kept by a window clear of them on either
+/// side, and by a longer term that holds theirs over a window that holds
+/// them and more, on either side.
+#[test]
+fn a_longer_term_over_more_words_keeps_a_place() {
+    let longer = "congestive heart failure";
+    assert!(kept("congested heart failure", "congested", longer));
+    assert!(kept("heart failure congested", "congested", longer));
+    assert!(kept(
+        "congested heart failure",
+        "congested heart failure",
+        longer
+    ));
+    assert!(kept(
+        "heart failure clinnic",
+        "heart failure clinnic",
+        "heart failure clinic"
+    ));
+}
+
+/// They aren't kept by a term that doesn't hold theirs, by a window that
+/// cuts them on either side, or by one that is just them, in the plural.
+#[test]
+fn a_place_is_not_kept_by_part_of_it_or_another_term() {
+    let longer = "congestive heart failure";
+    let (before, after) = ("congested heart failure", "heart failure clinnic");
+    assert!(!kept(before, before, "congenital heart defect"));
+    assert!(!kept(before, "congested heart", longer));
+    assert!(!kept(after, "failure clinnic", "heart failure clinic"));
+    assert!(!kept("two heart failures", "heart failures", longer));
+}
