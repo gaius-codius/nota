@@ -152,6 +152,22 @@ impl Live {
         &self.slept
     }
 
+    /// Whether `track`'s new `epoch` breaks off from the audio before it, so
+    /// a stretch may be missing between them. Asked before the epoch is
+    /// given to [`Self::recorder`]. The first epoch of a track that joins has
+    /// no audio before it, and one that follows straight on (drift
+    /// corrected) misses none. One moved to the old audio's end (a reopened
+    /// stream whose stamps overlapped it) starts there too, but its audio
+    /// comes from another device or after a stretch missed.
+    pub(crate) fn breaks_off(&self, track: TrackId, epoch: &Epoch) -> bool {
+        self.followers.get(&track).is_some_and(|follower| {
+            let old_end = follower
+                .current()
+                .and_then(|current| current.time_of(epoch.first_sample()));
+            !epoch.overrun().is_zero() || old_end != Some(epoch.start())
+        })
+    }
+
     /// What to do about something the recorder reported about `track`.
     pub(crate) fn recorder(&mut self, track: Option<TrackId>, event: RecorderEvent) -> Actions {
         let mut actions = Actions::default();
@@ -182,17 +198,8 @@ impl Live {
             (Some(track), RecorderEvent::Epoch(epoch)) => {
                 // A follower that refuses is out of step; its text is then
                 // placed by the epochs it has, which is the best it knows.
+                let straight_on = !self.breaks_off(track, &epoch);
                 if let Some(follower) = self.followers.get_mut(&track) {
-                    // An epoch that follows straight on (drift corrected)
-                    // breaks nothing the engine is hearing. One moved to
-                    // the old audio's end (a reopened stream whose stamps
-                    // overlapped it) starts there too, but its audio comes
-                    // from another device or after a stretch missed.
-                    let straight_on = epoch.overrun().is_zero()
-                        && follower
-                            .current()
-                            .and_then(|current| current.time_of(epoch.first_sample()))
-                            == Some(epoch.start());
                     let followed = follower.follow(&epoch).is_ok();
                     if !followed || !straight_on {
                         actions.flush = Some(track);

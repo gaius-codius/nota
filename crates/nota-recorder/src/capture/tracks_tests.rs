@@ -742,6 +742,56 @@ fn the_first_epoch_opens_at_the_first_buffer() {
     drop(writer);
 }
 
+/// Sends 1.7 s of unbroken buffers stamped as `PipeWire` stamps a healthy
+/// stream's: the first six with no delay, as it hasn't measured one yet,
+/// and the rest with a delay of one buffer.
+struct Healthy;
+
+impl CaptureBackend for Healthy {
+    type Stream = Feeder;
+
+    fn start(
+        &self,
+        _: &Source,
+        _: SampleRate,
+        events: CaptureSender,
+    ) -> Result<Feeder, CaptureError> {
+        Ok(Feeder(Some(thread::spawn(move || {
+            // Buffers of 43 ms, the first delivered at 1 s.
+            for n in 0..40 {
+                let cycle = Duration::from_millis(1_000 + n * 43);
+                let delay = Duration::from_millis(if n < 6 { 0 } else { 43 });
+                let capture = cycle.checked_sub(delay).unwrap();
+                let delivery = Some(Delivery { cycle, capture });
+                events.audio_delivered(&samples(MIC, n * 43, 43), delivery);
+            }
+        }))))
+    }
+}
+
+/// A healthy stream keeps the epoch it joined with past its first second:
+/// the stamps settling as it starts isn't taken for a loss.
+#[test]
+fn a_healthy_stream_starts_with_one_epoch() {
+    let fs = FakeFs::with_dirs([dir()]);
+    let clock = Arc::new(FakeClock::new(SessionTime::ZERO));
+    let (starter, seen, recorder, _) = record_joining(&fs, &clock, &[(MIC, Source::Microphone)]);
+    drop(starter.start(&Healthy));
+    let (writer, result) = recorder.join().unwrap();
+    result.unwrap();
+    assert_eq!(writer.next_sample(MIC), Some(SampleIndex::new(40 * 43)));
+    let epochs: Vec<_> = seen
+        .iter()
+        .filter_map(|(_, event)| match event {
+            RecorderEvent::Epoch(e) => Some((e.id(), e.start(), e.first_sample())),
+            _ => None,
+        })
+        .collect();
+    // The first buffer's audio began a buffer before it was delivered.
+    let began = SessionTime::from_nanos(957_000_000);
+    assert_eq!(epochs, [(EpochId::new(0), began, SampleIndex::ZERO)]);
+}
+
 #[test]
 fn a_closed_channel_ends_recording() {
     let fs = FakeFs::with_dirs([dir()]);

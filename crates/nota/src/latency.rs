@@ -13,7 +13,8 @@
 //!
 //! Anything that keeps text from the screen is logged too: a transcript that
 //! couldn't be placed, audio the engine skipped, the engine going offline, a
-//! stream that failed or moved to a new epoch.
+//! stream that failed or broke off into a new epoch. A track's first epoch
+//! isn't logged, nor one that only corrects its drift: neither misses audio.
 //!
 //! The log is kept in memory and written once the recording has stopped,
 //! so measuring adds no disk work while it runs.
@@ -57,7 +58,8 @@ pub(crate) enum Problem {
     Skipped,
     /// The engine went down.
     Offline,
-    /// A stream moved to a new epoch after an overrun, or couldn't.
+    /// A stream broke off into a new epoch (after lost audio, a new device
+    /// or a suspend), or couldn't open one.
     Epoch,
     /// A stream failed.
     Failed,

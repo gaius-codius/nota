@@ -58,7 +58,7 @@ pub(super) fn spawn_live(
         .name("nota-live".into())
         .spawn(move || {
             for input in &inputs {
-                let noted = Noted::of(&input);
+                let noted = Noted::of(&input, &live);
                 let actions = match input {
                     LiveInput::Recorder(track, event) => live.recorder(track, event),
                     LiveInput::Engine(event) => live.engine(event),
@@ -101,7 +101,7 @@ pub(super) fn spawn_live(
             while let Ok(input) = inputs.recv_timeout(LATE_WAIT) {
                 if let Some(log) = log.as_mut() {
                     // The screen has closed: text from now on never shows.
-                    match Noted::of(&input) {
+                    match Noted::of(&input, &live) {
                         Noted::Heard(track) => log.problem(Problem::Late, Some(track), clock.now()),
                         Noted::Problem(problem, track) => log.problem(problem, track, clock.now()),
                         Noted::Nothing => {}
@@ -135,7 +135,8 @@ enum Noted {
 }
 
 impl Noted {
-    fn of(input: &LiveInput) -> Self {
+    /// What to note about `input`, asked before `live` is given it.
+    fn of(input: &LiveInput, live: &Live) -> Self {
         match input {
             LiveInput::Engine(EngineEvent::Transcript(t)) => Self::Heard(t.track()),
             LiveInput::Engine(EngineEvent::Skipped { track, .. }) => {
@@ -144,10 +145,16 @@ impl Noted {
             LiveInput::Engine(EngineEvent::Status(EngineStatus::Offline(_))) => {
                 Self::Problem(Problem::Offline, None)
             }
-            LiveInput::Recorder(
-                track,
-                RecorderEvent::Epoch(_) | RecorderEvent::EpochRefused(_),
-            ) => Self::Problem(Problem::Epoch, *track),
+            // Not a track's first epoch, nor one that only corrects drift:
+            // neither misses any audio.
+            LiveInput::Recorder(Some(track), RecorderEvent::Epoch(epoch))
+                if live.breaks_off(*track, epoch) =>
+            {
+                Self::Problem(Problem::Epoch, Some(*track))
+            }
+            LiveInput::Recorder(track, RecorderEvent::EpochRefused(_)) => {
+                Self::Problem(Problem::Epoch, *track)
+            }
             LiveInput::Recorder(track, RecorderEvent::CaptureFailed(_)) => {
                 Self::Problem(Problem::Failed, *track)
             }
@@ -620,6 +627,109 @@ mod tests {
              text\t1\t500\t2500\t4200\t4230\n\
              late\t0\t-\t-\t4200\t-\n"
         );
+    }
+
+    /// Which of a track's epochs the latency log counts as a problem. In a
+    /// module of its own, so its helpers count as test code to clippy.
+    #[cfg(test)]
+    mod epochs_logged {
+        use nota_core::{Drift, EpochId, FakeClock, SampleIndex, SessionTime};
+
+        use super::*;
+
+        /// The problem lines a live thread logs, at 4.2 s, for `events` of a mic
+        /// that joins the recording, as `nota record`'s tracks do.
+        fn problems_logged(events: Vec<RecorderEvent>) -> Vec<String> {
+            let at = SessionTime::from_nanos(4_200_000_000);
+            let (inputs, received) = mpsc::channel();
+            let (ui, _screen) = mpsc::channel();
+            let (save, _saved) = mpsc::channel();
+            let live = spawn_live(
+                Live::new(&[]),
+                None,
+                received,
+                ui,
+                save,
+                Arc::new(FakeClock::new(at)),
+                Some(LatencyLog::new(PathBuf::new())),
+            )
+            .unwrap();
+            for event in events {
+                inputs.send(LiveInput::Recorder(Some(MIC), event)).unwrap();
+            }
+            inputs.send(LiveInput::Done).unwrap();
+            drop(inputs);
+            let log = live.join().unwrap().log.unwrap().contents(&[], "");
+            log.lines().skip(1).map(str::to_owned).collect()
+        }
+
+        /// `timeline`, new to this recording, with its first epoch opened at
+        /// 500 ms.
+        fn joined(mut timeline: TrackTimeline) -> TrackTimeline {
+            let at = SessionTime::from_nanos(500_000_000);
+            timeline.open_epoch(at, SampleIndex::ZERO, RATE).unwrap();
+            timeline
+        }
+
+        /// `timeline`'s epochs as the recorder reports them, the first as its
+        /// track joins.
+        fn epochs_of(timeline: &TrackTimeline) -> Vec<RecorderEvent> {
+            let epochs = timeline.epochs().iter();
+            epochs.map(|&e| RecorderEvent::Epoch(e)).collect()
+        }
+
+        /// A track's first epoch has no audio before it to miss, so a healthy
+        /// recording logs no problem, whatever the epoch's number: a resumed
+        /// session's are above zero.
+        #[test]
+        fn a_tracks_first_epoch_is_not_logged_as_a_problem() {
+            let fresh = TrackTimeline::new(MIC);
+            let resumed = TrackTimeline::starting_after(MIC, EpochId::new(4)).unwrap();
+            for timeline in [fresh, resumed] {
+                assert_eq!(problems_logged(epochs_of(&joined(timeline))), [""; 0]);
+            }
+        }
+
+        /// An epoch that corrects the device's drift follows straight on, so it
+        /// keeps no text from the screen.
+        #[test]
+        fn a_drift_correction_is_not_logged_as_a_problem() {
+            let mut timeline = joined(TrackTimeline::new(MIC));
+            let drift = Drift::from_ppb(-100_000).unwrap();
+            timeline.retime(SampleIndex::new(16_000), drift).unwrap();
+            assert_eq!(timeline.epochs().len(), 2);
+            assert_eq!(problems_logged(epochs_of(&timeline)), [""; 0]);
+        }
+
+        /// Audio lost partway opens an epoch after a gap, logged once: the
+        /// track's first epoch, reported just before, adds no line.
+        #[test]
+        fn an_epoch_after_lost_audio_is_logged_as_a_problem() {
+            let mut timeline = joined(TrackTimeline::new(MIC));
+            // The first second of audio ends at 1.5 s; the next came at 1.6 s.
+            let resumed = SessionTime::from_nanos(1_600_000_000);
+            timeline
+                .open_epoch(resumed, SampleIndex::new(16_000), RATE)
+                .unwrap();
+            assert_eq!(
+                problems_logged(epochs_of(&timeline)),
+                ["epoch\t0\t-\t-\t4200\t-"]
+            );
+        }
+
+        /// An epoch the timeline refused leaves the audio after a loss timed as
+        /// if none was lost, so it's logged though no epoch opened.
+        #[test]
+        fn a_refused_epoch_is_logged_as_a_problem() {
+            let mut timeline = joined(TrackTimeline::new(MIC));
+            // Before the first epoch's audio ends, by far more than drift.
+            let refused = timeline
+                .open_epoch(SessionTime::ZERO, SampleIndex::new(16_000), RATE)
+                .unwrap_err();
+            let mut events = epochs_of(&timeline);
+            events.push(RecorderEvent::EpochRefused(refused));
+            assert_eq!(problems_logged(events), ["epoch\t0\t-\t-\t4200\t-"]);
+        }
     }
 
     /// GAI-204: text the engine sends after recording is done (its answer

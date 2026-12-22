@@ -32,9 +32,11 @@
 #     (drawn - chunk start <= 15 s);
 #   - every text was drawn, nothing kept text from the screen (a dropped
 #     transcript, text after the screen closed, skipped audio, the engine
-#     offline, a new epoch, a failed stream), no gap over 1 s between texts once speech has started (a
-#     chunk with speech that never showed), and the last text reaches to
-#     within 2 s of the end of its speech;
+#     offline, a stream that broke off into a new epoch or failed; a
+#     track's first epoch and one that only corrects drift miss no audio,
+#     and aren't logged), no gap over 1 s between texts once speech has
+#     started (a chunk with speech that never showed), and the last text
+#     reaches to within 2 s of the end of its speech;
 #   - nota exits 0 after the SIGHUP (everything published), and the default
 #     sink is unchanged (the sinks are created at the lowest priority).
 # In continuous speech there's no pause to cut at early: the chunker cuts
