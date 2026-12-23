@@ -32,6 +32,11 @@
 //! other: these are the yeses a person can settle. One whose words another
 //! yes then changed is left out as above.
 //!
+//! **Unsure yeses** (#412). So is one the gate refused only because the
+//! decider wasn't sure enough of it ([`Refusal::UnsureYes`]). The ranking
+//! puts it after the yeses with a higher probability, so over the cap these
+//! are the first to go unasked.
+//!
 //! **One card for one place.** The gate places none of the yeses it
 //! refuses, so two can be on overlapping words: the lookup's "samples now"
 //! and the hotword diff's "samples". Only the best ranked is a card; the
@@ -59,12 +64,13 @@
 //! ([`super::settle`], #360), as the gate reads them: a word the user
 //! accepted or typed on Review counts, and a fix they undid doesn't. A
 //! card the gate refused for an earlier rule never met rule 5, one on known
-//! words met it only as the text stood then, and a fix applied since, beside it or just across a
-//! chunk's edge, can change what it reads beside: a card "type" for
-//! "tyype" just before a later fix's "type 2 diabetes". A card shown
-//! already that fails it, if not reviewed, is superseded as one on changed
-//! words is, freeing its place; a refused yes still to rank that fails it
-//! is left out, as one that reads twice is. The test is the gate's as it
+//! words or an unsure yes met it only as the text stood then, and a fix
+//! applied since, beside it or just across a chunk's edge, can change what
+//! it reads beside: a card "type" for "tyype" just before a later fix's
+//! "type 2 diabetes". A card shown already that fails it, if not reviewed,
+//! is superseded as one on changed words is, freeing its place; a refused
+//! yes still to rank that fails it is left out, as one that reads twice is.
+//! The test is the gate's as it
 //! stands, so a card that would read twice beside the text alone is left
 //! out too: the lookup offers inside one chunk, so one can repeat a
 //! neighbour's last words. A card whose words a fix

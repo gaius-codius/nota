@@ -25,7 +25,9 @@
 //! and last, once every other rule has let it through:
 //!
 //! 6. its heard words aren't all known ones ([`HeardWords::AllKnown`]),
-//!    unless it changes nothing ([`Rejection::KnownWords`]).
+//!    unless it changes nothing ([`Rejection::KnownWords`]);
+//! 7. the model was sure enough of its yes ([`Yes::Sure`]), unless it
+//!    changes nothing ([`Rejection::UnsureYes`]).
 //!
 //! **Only the gate makes an [`AppliedFix`]:** its fields are private and its
 //! one constructor is in this module, so holding one proves the rules
@@ -112,10 +114,15 @@
 //! - **Rule 6 is new** (#396). A small model says yes to words that were
 //!   heard right, so a yes on words that are all known is refused, for a
 //!   person to check. The caller says which words those are
-//!   ([`crate::heard_words`]): the gate has no word list. It's the last
-//!   rule, so a yes another rule refuses keeps that rule's name, and a yes
-//!   it refuses takes no place: another on overlapping words may still be
-//!   applied.
+//!   ([`crate::heard_words`]): the gate has no word list. It comes after
+//!   rules 1 to 5, so a yes one of them refuses keeps that rule's name, and
+//!   a yes it refuses takes no place: another on overlapping words may still
+//!   be applied.
+//! - **Rule 7 is new** (#412). On the recording that led to it, 8 of the
+//!   default model's 10 wrong fixes rested on a yes below [`YES_MIN`], and 4
+//!   of its 22 right ones, so such a yes is refused, for a person to check.
+//!   The caller says which yeses those are ([`Yes::given`]). It's the last
+//!   rule, and a yes it refuses takes no place either.
 //!
 //! What it shares with the bench, which callers should know:
 //! - A word boundary is the edge of the chunk or a character other than an
@@ -146,6 +153,12 @@ use crate::similarity::{Similarity, TooLong, letter_similarity, letters};
 /// spec, "Measuring the thresholds").
 pub const SIMILARITY_MIN: f64 = 0.6; // check-bound
 
+/// The least probability of a yes that may change words without a person's
+/// check (rule 7). It was chosen from three recordings' yeses by the default
+/// local model, `Qwen3.5-4B` at `Q4_K_M` (#412); another model's probabilities
+/// would need their own measurement.
+pub const YES_MIN: f64 = 0.85; // check-bound
+
 /// A candidate code offered for a chunk: a window of the heard text, and a
 /// term it may have been meant as (C4's lookup).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +187,9 @@ pub struct Proposal {
     /// Whether the span's words may be changed without a person's check
     /// (rule 6).
     pub words: HeardWords,
+    /// Whether the model was sure enough to change them without one
+    /// (rule 7).
+    pub yes: Yes,
 }
 
 /// What a proposal's heard words say about whether they were misheard: a
@@ -186,6 +202,38 @@ pub enum HeardWords {
     /// A word is nearly unknown, or the words are a listed mishearing (an
     /// alias, or a pair the user taught): a yes may change them.
     Suspect,
+}
+
+/// Whether a model's yes is enough to change words by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Yes {
+    /// It is: the model was sure enough, or gave no probability to judge it
+    /// by, or the caller holds the candidate to no bar (a listed
+    /// mishearing).
+    Sure,
+    /// The model gave it a probability below [`YES_MIN`]: it's refused
+    /// ([`Rejection::UnsureYes`]).
+    Unsure,
+}
+
+impl Yes {
+    /// The yes a model gave `probability`, if it gave one.
+    ///
+    /// ```
+    /// use nota_checks::{YES_MIN, Yes};
+    ///
+    /// assert_eq!(Yes::given(Some(YES_MIN)), Yes::Sure);
+    /// assert_eq!(Yes::given(Some(0.849)), Yes::Unsure);
+    /// assert_eq!(Yes::given(None), Yes::Sure);
+    /// ```
+    #[must_use]
+    pub fn given(probability: Option<f64>) -> Self {
+        if probability.is_none_or(|p| p >= YES_MIN) {
+            Self::Sure
+        } else {
+            Self::Unsure
+        }
+    }
 }
 
 /// A fix an earlier gate call placed in a chunk: where, in the chunk's
@@ -345,23 +393,26 @@ pub enum Rejection {
     /// on past them, or ends with the words just after it and has words of
     /// its own before them.
     ReadsTwice,
-    /// Every other rule held, but the heard words are all known ones and
-    /// the replacement would change them (rule 6).
+    /// Rules 1 to 5 held, but the heard words are all known ones and the
+    /// replacement would change them (rule 6).
     KnownWords,
+    /// Every other rule held, but the model wasn't sure enough of its yes
+    /// and the replacement would change the words (rule 7).
+    UnsureYes,
 }
 
 /// A fix the gate applied: the chunk's text at `range` gives way to the
 /// replacement, through an offered candidate.
 ///
 /// Only [`gate()`] makes one: the fields are private and the one constructor
-/// is the gate's own, so a value of this type shows the six rules held.
+/// is the gate's own, so a value of this type shows the seven rules held.
 /// Reached through the gate, it compiles:
 ///
 /// ```
-/// use nota_checks::{AppliedFix, HeardWords, Offered, Proposal, gate, letter_similarity};
+/// use nota_checks::{AppliedFix, HeardWords, Offered, Proposal, Yes, gate, letter_similarity};
 ///
 /// let offered = [Offered { window: "amylo diping".to_owned(), term: "amlodipine".to_owned() }];
-/// let proposal = Proposal { heard: "amylo diping".to_owned(), replacement: "amlodipine".to_owned(), at: None, words: HeardWords::Suspect };
+/// let proposal = Proposal { heard: "amylo diping".to_owned(), replacement: "amlodipine".to_owned(), at: None, words: HeardWords::Suspect, yes: Yes::Sure };
 /// let gated = gate("start amylo diping daily", &offered, &[proposal]);
 /// let fix: &AppliedFix = gated.applied().next().unwrap();
 /// assert_eq!(fix.range(), 6..18);
@@ -373,7 +424,7 @@ pub enum Rejection {
 /// only in how it builds the fix, so privacy is what's left to fail):
 ///
 /// ```compile_fail,E0451
-/// use nota_checks::{AppliedFix, HeardWords, Offered, Proposal, gate, letter_similarity};
+/// use nota_checks::{AppliedFix, HeardWords, Offered, Proposal, Yes, gate, letter_similarity};
 ///
 /// let offered = Offered { window: "amylo diping".to_owned(), term: "amlodipine".to_owned() };
 /// let fix = AppliedFix {
@@ -383,18 +434,18 @@ pub enum Rejection {
 ///     offered,
 ///     similarity: letter_similarity("amylo diping", "amlodipine").unwrap(),
 /// };
-/// # let _ = (gate, Proposal { heard: String::new(), replacement: String::new(), at: None, words: HeardWords::Suspect });
+/// # let _ = (gate, Proposal { heard: String::new(), replacement: String::new(), at: None, words: HeardWords::Suspect, yes: Yes::Sure });
 /// ```
 ///
 /// or by its constructor:
 ///
 /// ```compile_fail,E0624
-/// use nota_checks::{AppliedFix, HeardWords, Offered, Proposal, gate, letter_similarity};
+/// use nota_checks::{AppliedFix, HeardWords, Offered, Proposal, Yes, gate, letter_similarity};
 ///
 /// let offered = Offered { window: "amylo diping".to_owned(), term: "amlodipine".to_owned() };
 /// let similarity = letter_similarity("amylo diping", "amlodipine").unwrap();
 /// let fix = AppliedFix::new(6..18, "amylo diping", "amlodipine", &offered, similarity);
-/// # let _ = (gate, Proposal { heard: String::new(), replacement: String::new(), at: None, words: HeardWords::Suspect });
+/// # let _ = (gate, Proposal { heard: String::new(), replacement: String::new(), at: None, words: HeardWords::Suspect, yes: Yes::Sure });
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppliedFix {
@@ -412,7 +463,7 @@ pub struct AppliedFix {
 
 impl AppliedFix {
     /// A fix of the chunk's `heard` text at `range`; only the gate calls
-    /// it, once all six rules held.
+    /// it, once all seven rules held.
     fn new(
         range: Range<usize>,
         heard: &str,
@@ -559,8 +610,8 @@ impl Gated {
 /// Rules 1 to 4 check each proposal against the chunk as given. An earlier
 /// fix changes where a later one may go (it can't overlap it), and the
 /// words a later one is placed beside (rule 5); a proposal that names its
-/// place goes there or nowhere. Rule 6 comes last, and a proposal it
-/// refuses changes nothing for a later one.
+/// place goes there or nowhere. Rules 6 and 7 come last, and a proposal
+/// they refuse changes nothing for a later one.
 #[must_use]
 pub fn gate(chunk: &str, offered: &[Offered], proposals: &[Proposal]) -> Gated {
     gate_changed(&Changed::unchanged(chunk), offered, proposals)
@@ -808,11 +859,11 @@ fn decide<'p>(
         return Decision::rejected(Rejection::ReadsTwice, Some(passed.similarity));
     };
     let heard = &chunk[range.clone()];
-    // Rule 6, last and before the fix takes its place: a yes refused here
-    // is one every other rule let through, and leaves its words free for
-    // the next. One that changes nothing asks nothing of anyone.
-    if proposal.words == HeardWords::AllKnown && heard != proposal.replacement {
-        return Decision::rejected(Rejection::KnownWords, Some(passed.similarity));
+    // Rules 6 and 7, last and before the fix takes its place: a yes refused
+    // here is one rules 1 to 5 let through, and leaves its words free for
+    // the next.
+    if let Some(rule) = needs_check(proposal, heard) {
+        return Decision::rejected(rule, Some(passed.similarity));
     }
     placed.push(Placed {
         range: range.clone(),
@@ -828,6 +879,21 @@ fn decide<'p>(
     Decision {
         similarity: Some(passed.similarity),
         verdict: Verdict::Applied(fix),
+    }
+}
+
+/// Rules 6 and 7: the one that leaves `proposal`, which would replace
+/// `heard`, for a person to check, if either does. One that changes nothing
+/// asks nothing of anyone.
+fn needs_check(proposal: &Proposal, heard: &str) -> Option<Rejection> {
+    if heard == proposal.replacement {
+        None
+    } else if proposal.words == HeardWords::AllKnown {
+        Some(Rejection::KnownWords)
+    } else if proposal.yes == Yes::Unsure {
+        Some(Rejection::UnsureYes)
+    } else {
+        None
     }
 }
 

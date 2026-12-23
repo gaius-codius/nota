@@ -192,7 +192,7 @@ fn proposals_record_that_the_pre_check_ran() {
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
     assert_eq!(
         fixture.proposals()[0].proposed.thresholds,
-        "similarity_min=0.6;keep=0.58;keep_rare=0.42;max_candidates=6;known_zipf=1.5;card_every_s=300;\
+        "similarity_min=0.6;keep=0.58;keep_rare=0.42;max_candidates=6;known_zipf=1.5;yes_min=0.85;card_every_s=300;\
          precheck=on;low_log_prob_percent=5"
     );
 }

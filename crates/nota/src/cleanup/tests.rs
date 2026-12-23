@@ -1145,7 +1145,7 @@ fn proposals_record_their_thresholds() {
     assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
     assert_eq!(
         fixture.proposals()[0].proposed.thresholds,
-        "similarity_min=0.6;keep=0.58;keep_rare=0.42;max_candidates=6;known_zipf=1.5;card_every_s=300;\
+        "similarity_min=0.6;keep=0.58;keep_rare=0.42;max_candidates=6;known_zipf=1.5;yes_min=0.85;card_every_s=300;\
          precheck=off"
     );
 }
@@ -3256,6 +3256,101 @@ fn cards_for_known_words_keep_to_the_cap() {
         [
             ("nailer".to_owned(), known, Outcome::Card),
             ("nailer".to_owned(), known, Outcome::OverCap),
+        ]
+    );
+}
+
+/// Runs clean-up on `fixture` with a decider that says yes to `term` for
+/// `heard`, with the probability `yes`.
+fn run_saying_yes_at(fixture: &Fixture, heard: &str, term: &str, yes: Option<f64>) {
+    let fake = Fake::with_probabilities([(heard, term, yes)]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    assert_eq!(run(&mut clean_up, fixture), JobEnd::Done);
+}
+
+/// Acceptance (#412): a yes to a scored candidate below the bar changes
+/// nothing and is a card, stored with that as its reason and with the
+/// probability it was given.
+#[test]
+fn an_unsure_yes_is_a_card() {
+    let fixture = Fixture::new("unsure-scored", &[AMLODIPINE], &["amlodipine"]);
+    run_saying_yes_at(&fixture, "amylo diping", "amlodipine", Some(0.849));
+    assert_eq!(fixture.shown(), [AMLODIPINE]);
+    let unsure = Some(Refusal::UnsureYes);
+    assert_eq!(
+        refusals(&fixture),
+        [("amylo diping".to_owned(), unsure, Outcome::Card)]
+    );
+    let Decided::Refused { yes, .. } = fixture.proposals()[0].decided else {
+        panic!("{:?}", fixture.proposals());
+    };
+    assert_eq!(yes, nota_core::decide::Probability::new(0.849));
+}
+
+/// Acceptance (#412): so is an unsure yes to the hotword diff's offer.
+#[test]
+fn an_unsure_hotword_yes_is_a_card() {
+    let fixture = Fixture::new("unsure-hotword", &["start the stns"], &["statin"]);
+    fixture.boosted(&[Some("start the Statin")]);
+    run_saying_yes_at(&fixture, "stns", "Statins", Some(0.849));
+    assert_eq!(fixture.shown(), ["start the stns"]);
+    let unsure = Some(Refusal::UnsureYes);
+    assert_eq!(
+        refusals(&fixture),
+        [("stns".to_owned(), unsure, Outcome::Card)]
+    );
+}
+
+/// Acceptance (#412): a yes at the bar is applied, and so is one the decider
+/// gave no probability, as a cloud decider's.
+#[test]
+fn a_yes_at_the_bar_or_with_no_probability_is_applied() {
+    for (name, yes) in [("bar-at", Some(0.85)), ("bar-none", None)] {
+        let fixture = Fixture::new(name, &[AMLODIPINE], &["amlodipine"]);
+        run_saying_yes_at(&fixture, "amylo diping", "amlodipine", yes);
+        assert_eq!(fixture.shown(), ["start amlodipine daily"], "{yes:?}");
+    }
+}
+
+/// Acceptance (#412): a listed mishearing isn't held to the bar: a pair the
+/// user taught, or an alias in the pack.
+#[test]
+fn an_unsure_yes_on_a_listed_mishearing_is_applied() {
+    let taught = Fixture::new("unsure-taught", &[AMLODIPINE], &["amlodipine"]);
+    learn(&taught, "amylo diping", "amlodipine");
+    let listed = Fixture::new("unsure-alias", &[AMLODIPINE], &["amlodipine\tamylo diping"]);
+    for fixture in [taught, listed] {
+        run_saying_yes_at(&fixture, "amylo diping", "amlodipine", Some(0.5));
+        assert_eq!(
+            fixture.proposals()[0].proposed.found,
+            nota_store::Found::Alias
+        );
+        assert_eq!(fixture.shown(), ["start amlodipine daily"]);
+    }
+}
+
+/// Acceptance (#412): cards for unsure yeses share the cap with the rest,
+/// the likeliest first: a session with room for one shows the later, surer
+/// yes and stores the other as over it, its reason kept.
+#[test]
+fn cards_for_unsure_yeses_keep_to_the_cap() {
+    let fixture = Fixture::new(
+        "unsure-cap",
+        &[AMLODIPINE, "the semaglotide dose"],
+        &["amlodipine", "semaglutide"],
+    );
+    let fake = Fake::with_probabilities([
+        ("amylo diping", "amlodipine", Some(0.6)),
+        ("semaglotide", "semaglutide", Some(0.8)),
+    ]);
+    let mut clean_up = fixture.clean_up(Gives::Fake(fake));
+    assert_eq!(run(&mut clean_up, &fixture), JobEnd::Done);
+    let unsure = Some(Refusal::UnsureYes);
+    assert_eq!(
+        refusals(&fixture),
+        [
+            ("amylo diping".to_owned(), unsure, Outcome::OverCap),
+            ("semaglotide".to_owned(), unsure, Outcome::Card),
         ]
     );
 }

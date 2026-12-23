@@ -10,6 +10,8 @@
 //!   its heard span, term and offered words;
 //! - no answer is never applied, and neither is a no;
 //! - only a yes is applied, refused or covered;
+//! - a fix is applied only on a yes sure enough, unless the words are a
+//!   listed mishearing;
 //! - an applied fix changes the text, names words no review holds, and
 //!   reads with its term in place;
 //! - an applied fix's change holds the words it was offered at, never
@@ -65,13 +67,14 @@ fn any_offers(chunk: Chunk) -> impl Strategy<Value = Vec<Offer>> {
             1..=3_usize,
             prop::sample::select(&TERMS[..]),
             any::<bool>(),
+            prop::sample::select(vec![Found::Alias, Found::Hotword]),
         ),
         0..8,
     )
     .prop_map(move |picks| {
         picks
             .into_iter()
-            .map(|(first, len, term, known)| {
+            .map(|(first, len, term, known, found)| {
                 let last = (first + len - 1).min(chunk.spans.len() - 1);
                 let words = span(position(first), position(last));
                 let bytes = chunk.bytes(words);
@@ -87,7 +90,7 @@ fn any_offers(chunk: Chunk) -> impl Strategy<Value = Vec<Offer>> {
                     } else {
                         HeardWords::Suspect
                     },
-                    found: Found::Alias,
+                    found,
                     origin: Origin::Learned,
                 }
             })
@@ -195,6 +198,9 @@ proptest! {
                 let was = &chunk.text()[chunk.bytes(words)];
                 prop_assert_ne!(was, p.proposed.replacement.as_str());
                 prop_assert_eq!(offer.heard, HeardWords::Suspect);
+                let given = said.as_ref().ok().and_then(|said| said.yes);
+                let sure = given.is_none_or(|yes| yes.get() >= 0.85);
+                prop_assert!(sure || offer.found == Found::Alias, "{:?} on {:?}", said, offer);
                 prop_assert!(p.proposed.replacement.contains(offer.term.as_str()));
                 // Fixes merged into one change agree on its text.
                 let text = changes.entry(words).or_insert(&p.proposed.replacement);

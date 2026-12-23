@@ -31,7 +31,9 @@
 //!   words or in its plural, and the gate refuses a fix that rests on one
 //!   ([`Rejection::TermHeard`]): it would lose a word or the plural.
 //! - The gate refuses a yes on words that are all known
-//!   ([`heard_words`], [`Rejection::KnownWords`]), for a person to check.
+//!   ([`heard_words`], [`Rejection::KnownWords`]), and one the model gave a
+//!   probability below [`YES_MIN`] ([`Rejection::UnsureYes`]), for a person
+//!   to check.
 //!
 //! ```
 //! use nota_checks::letter_similarity;
@@ -71,7 +73,8 @@ mod words;
 
 pub use gate::{
     AppliedFix, Changed, Decision, Earlier, Gated, HeardWords, NotInText, Offered, Proposal,
-    Rejection, SIMILARITY_MIN, Verdict, gate, gate_changed, in_word, would_read_twice,
+    Rejection, SIMILARITY_MIN, Verdict, YES_MIN, Yes, gate, gate_changed, in_word,
+    would_read_twice,
 };
 pub use hotword_diff::{
     HotwordCandidate, HotwordList, MAX_WORDS as MAX_HOTWORD_DIFF_WORDS, MIN_LISTED_WORD,
