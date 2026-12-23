@@ -13,7 +13,7 @@
 #                so chunks are cut at pauses about 3-4 s in
 #   continuous   with every pause over 50 ms cut to 50 ms (the detector
 #                needs 150 ms for a pause), so the chunker reaches its 10 s
-#                cap and cuts at the widest short pause in it
+#                cap and cuts at the quietest 90 ms before it
 # With --tracks 1, the mic records the speech and the system audio is a
 # node that doesn't exist, so it isn't recorded. With --tracks 2, both
 # record the same speech from two sinks, the system audio starting

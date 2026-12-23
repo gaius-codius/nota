@@ -28,18 +28,26 @@ const RATE_HZ: i32 = 16_000;
 /// Silero's window: 512 samples (32 ms) at 16 kHz.
 const WINDOW: usize = 512;
 
-/// How far the detector's settled silence trails the audio it has seen, in
-/// samples. Speech is confirmed only after 0.25 s of it, and a segment's
-/// start is then backdated by that plus two windows (about 0.31 s), so
+/// How far each window Silero reads overlaps the next: 64 samples.
+/// sherpa-onnx counts them as part of its window, so it holds back the last
+/// 512 samples fed until the next are in.
+const CONTEXT: usize = 64;
+
+/// How far the detector's settled silence trails the audio it has seen
+/// while it hears no speech, in samples. Speech confirmed later starts at
+/// most [`BACKDATE`] (about 0.35 s) before the audio fed by then, so
 /// anything older than 0.5 s that isn't in a segment is silence.
 const SETTLE_LAG: SampleCount = SampleCount::new(8_000);
 
 /// How long a pause must last before the detector may be reset.
 const RESET_PAUSE: SampleCount = SampleCount::new(2 * SETTLE_LAG.get());
 
-/// How far sherpa-onnx backdates a segment's start from where speech is
-/// confirmed: two windows plus the minimum speech (0.25 s).
-const BACKDATE: SampleCount = SampleCount::new(2 * WINDOW as u64 + 4_000);
+/// How far a segment's start is behind the audio fed when sherpa-onnx
+/// confirms its speech: the minimum speech (0.25 s) and two of its windows,
+/// context included, which it backdates the start by, and the one window it
+/// is still holding back.
+const BACKDATE: SampleCount =
+    SampleCount::new(4_000 + 2 * (WINDOW + CONTEXT) as u64 + WINDOW as u64);
 
 /// Reset the detector, during a pause, once it has counted this many
 /// samples, about an hour. sherpa-onnx counts samples in an `i32`, which
@@ -589,10 +597,14 @@ impl SileroDetector {
         }
         // In track samples, so a reset (which zeroes `processed`) can't
         // move it.
-        let settled = self
-            .base
-            .saturating_add(self.onset.unwrap_or(self.processed))
-            .saturating_sub(SETTLE_LAG);
+        let settled = match self.onset {
+            // The speech being heard starts here, so a pause before it is
+            // settled now. Left until its segment is finished, a short
+            // pause would be known only when this speech ends, and the
+            // chunker couldn't cut in it before then.
+            Some(onset) => self.segment_start(onset.saturating_sub(BACKDATE)),
+            None => now.saturating_sub(SETTLE_LAG),
+        };
         self.silent_until = self.silent_until.max(settled);
         // Reset only well into a pause: a speech candidate the model hasn't
         // confirmed yet would otherwise be forgotten.
@@ -613,20 +625,27 @@ impl SileroDetector {
         while let Some(segment) = self.vad.front() {
             let start = SampleCount::new(u64::try_from(segment.start()).unwrap_or(0));
             let len = SampleCount::new(u64::try_from(segment.n()).unwrap_or(0));
-            let mut from = self.base.saturating_add(start);
-            let to = from.saturating_add(len);
-            // After a reset, sherpa-onnx clamps a backdated start to where
-            // it was reset; the speech may have begun up to `BACKDATE`
-            // earlier, though not before the speech before it.
-            if start == SampleCount::ZERO && self.reset {
-                from = from.saturating_sub(BACKDATE).max(self.segment_end);
-            }
+            let from = self.segment_start(start);
+            let to = self.base.saturating_add(start).saturating_add(len);
             self.segment_end = self.segment_end.max(to);
             self.speech_until = self.speech_until.max(to);
             if let Some(range) = SampleRange::new(from, to) {
                 labels.segments.push(range);
             }
             self.vad.pop();
+        }
+    }
+
+    /// The track sample a segment starts at, from its `start` in
+    /// sherpa-onnx's count. After a reset, sherpa-onnx clamps a backdated
+    /// start to where it was reset; the speech may have begun up to
+    /// [`BACKDATE`] earlier, though not before the speech before it.
+    fn segment_start(&self, start: SampleCount) -> SampleIndex {
+        let from = self.base.saturating_add(start);
+        if start == SampleCount::ZERO && self.reset {
+            from.saturating_sub(BACKDATE).max(self.segment_end)
+        } else {
+            from
         }
     }
 
@@ -912,7 +931,7 @@ mod tests {
         let mut segments = Vec::new();
         let mut silent = first;
         let mut fed = first;
-        let mut collect = |labels: Labels, fed: u64, segments: &mut Vec<(u64, u64)>| {
+        let mut collect = |labels: Labels, reset, fed: u64, segments: &mut Vec<(u64, u64)>| {
             assert!(
                 labels.silent_until.get() >= silent,
                 "silent_until went back"
@@ -921,9 +940,15 @@ mod tests {
                 labels.silent_until.get() <= fed,
                 "silent_until past the audio"
             );
-            silent = labels.silent_until.get();
             for s in labels.segments {
                 let (from, to) = (s.start().get(), s.end().get());
+                // A start widened to cover what a reset hid may reach back
+                // over silence already reported, by at most the widening.
+                let widened = if reset { BACKDATE.get() } else { 0 };
+                assert!(
+                    from + widened >= silent,
+                    "{from}..{to} was called silence up to {silent}"
+                );
                 assert!(
                     from >= first && to <= fed + 2 * WINDOW as u64,
                     "{from}..{to}"
@@ -934,14 +959,15 @@ mod tests {
                 );
                 segments.push((from, to));
             }
+            silent = labels.silent_until.get();
         };
         for piece in audio.chunks(1_600) {
             fed += piece.len() as u64;
             let labels = detector.accept(piece);
-            collect(labels, fed, &mut segments);
+            collect(labels, detector.reset, fed, &mut segments);
         }
         let labels = detector.flush();
-        collect(labels, fed, &mut segments);
+        collect(labels, detector.reset, fed, &mut segments);
         (segments, silent)
     }
 
@@ -974,6 +1000,33 @@ mod tests {
                 assert!(covered, "loud frame at {at} marked silent; {segments:?}");
             }
         }
+    }
+
+    /// A pause too short to settle on its own (0.25 s, under the 0.5 s
+    /// lag) is settled when the speech after it is confirmed, exactly up to
+    /// where that speech's segment will start, not when that speech ends.
+    #[test]
+    fn a_short_pause_is_settled_once_speech_resumes() {
+        let Some((models, audio)) = models_and_fixture() else {
+            return;
+        };
+        let (sentences, _) = detect(models.detector(SampleIndex::ZERO).unwrap(), 0, &audio);
+        let sentence = |k: usize| {
+            let (from, to) = sentences[k];
+            &audio[usize::try_from(from).unwrap()..usize::try_from(to).unwrap()]
+        };
+        let (pause, tail) = (vec![0.0; 4_000], vec![0.0; 16_000]);
+        let joined = [sentence(0), &pause, sentence(1), &tail].concat();
+        let (segments, _) = detect(models.detector(SampleIndex::ZERO).unwrap(), 0, &joined);
+        let [_, (resumed, ended)] = segments[..] else {
+            panic!("{segments:?}");
+        };
+
+        // What's settled halfway through the second sentence.
+        let halfway = usize::try_from(u64::midpoint(resumed, ended)).unwrap();
+        let mut detector = models.detector(SampleIndex::ZERO).unwrap();
+        let settled = detector.accept(&joined[..halfway]).silent_until;
+        assert_eq!(settled.get(), resumed, "{segments:?}");
     }
 
     /// The detector is told the rate, threads and provider outright. With
@@ -1051,6 +1104,28 @@ mod tests {
             );
         }
         assert!(plain_silent.abs_diff(reset_silent) <= 2 * WINDOW as u64);
+    }
+
+    /// Only a start clamped to a reset is widened: not one later in the
+    /// audio, nor one at the start of the track.
+    #[test]
+    fn only_a_start_clamped_to_a_reset_is_widened() {
+        let Some((models, _)) = models_and_fixture() else {
+            return;
+        };
+        let mut detector = models.detector(SampleIndex::ZERO).unwrap();
+        detector.base = SampleIndex::new(100_000);
+        let start = |detector: &SileroDetector, start| {
+            detector.segment_start(SampleCount::new(start)).get()
+        };
+        assert_eq!(start(&detector, 0), 100_000);
+
+        detector.reset = true;
+        assert_eq!(start(&detector, 20_000), 120_000);
+        assert_eq!(start(&detector, 0), 100_000 - BACKDATE.get());
+        // Not before the end of the speech before it.
+        detector.segment_end = SampleIndex::new(98_000);
+        assert_eq!(start(&detector, 0), 98_000);
     }
 
     fn tokens(tokens: &[&str]) -> Vec<String> {
@@ -1319,8 +1394,9 @@ mod tests {
     #[test]
     fn reset_after_is_an_hour_and_backdate_matches_sherpa() {
         assert_eq!(RESET_AFTER.get(), 57_600_000);
-        // sherpa-onnx: start = tail - 2 * window - min_speech_samples.
-        assert_eq!(BACKDATE.get(), 5_024);
+        // sherpa-onnx: start = tail - 2 * window - min_speech_samples, its
+        // window being 576 samples and its tail 512 behind the audio fed.
+        assert_eq!(BACKDATE.get(), 5_664);
         assert_eq!(RESET_PAUSE.get(), 16_000);
         assert!(SETTLE_LAG.get() > BACKDATE.get() + 2 * WINDOW as u64);
     }
