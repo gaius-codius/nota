@@ -246,9 +246,9 @@ fn in_continuous_speech_cuts_at_the_quietest_frame_before_the_cap() {
         *s = 0.0;
     }
     let chunks = run(config, 0, &samples, &mut detector, &[100]);
-    // Frames from 20: 20..24, 24..28, 28..32; the quietest is 24..28 (two
-    // dipped samples) or 28..32 (two); the earlier wins, cut at its middle.
-    assert_eq!(chunks[0].range(), range(0, 26));
+    // Frames of 4 from 20, one sample apart; the quietest is the dip itself,
+    // 26..30, cut at its middle.
+    assert_eq!(chunks[0].range(), range(0, 28));
 }
 
 #[test]
@@ -291,9 +291,9 @@ fn live_config_is_valid_at_any_rate() {
     let live = ChunkerConfig::live(nota_core::SampleRate::SPEECH);
     assert_eq!(live.min_pause().get(), 2_400);
     assert_eq!(live.target().get(), 48_000);
-    assert_eq!(live.cap().get(), 160_000);
+    assert_eq!(live.cap().get(), LIVE_CAP);
     assert_eq!(live.fallback_window().get(), 128_000);
-    assert_eq!(live.frame().get(), 480);
+    assert_eq!(live.frame().get(), 1_440);
 }
 
 #[test]
@@ -476,14 +476,55 @@ proptest! {
     }
 }
 
+/// At the live cap, speech with no pause is cut in a 90 ms gap, as between
+/// two words, rather than in a deeper 30 ms dip, as inside one.
+#[test]
+fn live_speech_without_a_pause_is_cut_in_a_gap_not_a_dip() {
+    let config = ChunkerConfig::live(nota_core::SampleRate::SPEECH);
+    let mut chunker = Chunker::new(config, SampleIndex::ZERO);
+    let mut samples = vec![0.5; usize::try_from(LIVE_CAP).unwrap()];
+    samples[64_160..64_640].fill(0.0);
+    samples[118_400..119_840].fill(0.01);
+    let chunks = chunker.push(&samples, &Labels::default());
+    let cuts: Vec<_> = chunks.iter().map(Chunk::range).collect();
+    // The middle of the gap.
+    assert_eq!(cuts, [range(0, 119_120)]);
+}
+
+/// Wherever a 90 ms gap falls, the live fallback cuts within 15 ms of its
+/// middle, never at its edge.
+#[test]
+fn the_live_fallback_finds_a_gap_wherever_it_falls() {
+    let config = ChunkerConfig::live(nota_core::SampleRate::SPEECH);
+    for offset in (0..1_440).step_by(90) {
+        let from = 118_400 + offset;
+        let mut samples = vec![0.5; usize::try_from(LIVE_CAP).unwrap()];
+        samples[from..from + 1_440].fill(0.01);
+        let mut chunker = Chunker::new(config, SampleIndex::ZERO);
+        let chunks = chunker.push(&samples, &Labels::default());
+        let cut = usize::try_from(chunks[0].range().end().get()).unwrap();
+        assert!(
+            cut.abs_diff(from + 720) <= 240,
+            "gap at {from}, cut at {cut}"
+        );
+    }
+}
+
+/// 10 s at 16 kHz: no live chunk is longer.
+const LIVE_CAP: u64 = 160_000;
+
 /// 25 s at 16 kHz: no final-pass chunk is longer.
 const FINAL_CAP: u64 = 400_000;
 
-/// Speech at 16 kHz as a lecture has it, cut with the final pass's config:
-/// stretches of up to 40 s (longer than the cap, so some must be cut in
-/// speech) between pauses of up to 3 s, pushed in blocks of up to 1.25 s,
-/// with the detector up to half a second late.
-fn final_pass_scenario() -> impl Strategy<Value = (u64, u64, Vec<(u64, u64)>, Vec<usize>, u64)> {
+/// The first sample, the length, the speech, the push sizes and the
+/// detector's lag.
+type LectureScenario = (u64, u64, Vec<(u64, u64)>, Vec<usize>, u64);
+
+/// Speech at 16 kHz as a lecture has it: stretches of up to 40 s (longer
+/// than any cap, so some must be cut in speech) between pauses of up to 3 s,
+/// pushed in blocks of up to 1.25 s, with the detector up to half a second
+/// late.
+fn lecture_scenario() -> impl Strategy<Value = LectureScenario> {
     (
         0_u64..10_000_000,
         prop::collection::vec((1_600_u64..48_000, 1_600_u64..640_000), 0..6),
@@ -510,24 +551,45 @@ proptest! {
     /// longer than 25 s, and the chunks still tile the stream.
     #[test]
     fn no_final_pass_chunk_is_longer_than_25_s(
-        (first, len, truth, pushes, lag) in final_pass_scenario()
+        scenario in lecture_scenario()
     ) {
         let config = ChunkerConfig::final_pass(nota_core::SampleRate::SPEECH);
-        let mut detector = FakeDetector::new(first, truth, config.min_pause().get(), lag);
-        let samples = audio(first, len, &detector);
-        let chunks = run(config, first, &samples, &mut detector, &pushes);
-        let mut next = first;
-        for chunk in &chunks {
-            prop_assert_eq!(chunk.range().start().get(), next);
-            prop_assert!(!chunk.range().is_empty());
-            prop_assert!(
-                chunk.range().len().get() <= FINAL_CAP,
-                "{:?} is {} samples", chunk.range(), chunk.range().len().get()
-            );
-            next = chunk.range().end().get();
-        }
-        prop_assert_eq!(next, first + len);
+        tiles_within(config, FINAL_CAP, scenario)?;
     }
+
+    /// With the live config, no chunk is longer than 10 s, and the chunks
+    /// still tile the stream.
+    #[test]
+    fn no_live_chunk_is_longer_than_10_s(scenario in lecture_scenario()) {
+        let config = ChunkerConfig::live(nota_core::SampleRate::SPEECH);
+        tiles_within(config, LIVE_CAP, scenario)?;
+    }
+}
+
+/// Cuts the scenario's speech with `config` and checks that the chunks tile
+/// the stream, none empty and none longer than `cap`.
+fn tiles_within(
+    config: ChunkerConfig,
+    cap: u64,
+    (first, len, truth, pushes, lag): LectureScenario,
+) -> Result<(), TestCaseError> {
+    let mut detector = FakeDetector::new(first, truth, config.min_pause().get(), lag);
+    let samples = audio(first, len, &detector);
+    let chunks = run(config, first, &samples, &mut detector, &pushes);
+    let mut next = first;
+    for chunk in &chunks {
+        prop_assert_eq!(chunk.range().start().get(), next);
+        prop_assert!(!chunk.range().is_empty());
+        prop_assert!(
+            chunk.range().len().get() <= cap,
+            "{:?} is {} samples",
+            chunk.range(),
+            chunk.range().len().get()
+        );
+        next = chunk.range().end().get();
+    }
+    prop_assert_eq!(next, first + len);
+    Ok(())
 }
 
 /// Speech in segments of at most `longest` samples with pauses of at least
