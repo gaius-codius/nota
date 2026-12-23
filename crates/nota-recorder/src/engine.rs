@@ -12,7 +12,9 @@
 //!   [`EngineConfig::max_backoff`], is cut to at most 2 s when a new engine
 //!   says hello, and resets once it confirms audio;
 //! - keeps each track's unconfirmed audio and resends it to the new engine,
-//!   so transcription resumes from the last sample the engine confirmed;
+//!   so transcription resumes from the last sample the engine confirmed,
+//!   after the last 30 s or so it confirmed of the same stream, as context
+//!   for its speech detector ([`ToEngine::Context`]);
 //! - passes text on only once the engine has confirmed it, so no text is
 //!   lost or repeated across a restart;
 //! - reports [`EngineStatus::Offline`] (the "⚠ transcriber offline" state)
@@ -1162,7 +1164,7 @@ mod tests {
         assert_eq!(OfflineReason::Hung.to_string(), "stopped answering");
         assert_eq!(
             OfflineReason::Version(ProtocolVersion::new(7)).to_string(),
-            "speaks protocol v7, nota needs v4"
+            "speaks protocol v7, nota needs v5"
         );
         assert_eq!(
             OfflineReason::Protocol("bad".into()).to_string(),

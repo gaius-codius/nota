@@ -20,7 +20,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nota_core::decide::{Answer, Decision};
-use nota_core::messages::{FromEngine, HeardWord, Hotword, ProtocolVersion, ToEngine, Transcript};
+use nota_core::messages::{
+    AudioChunk, FromEngine, HeardWord, Hotword, ProtocolVersion, ToEngine, Transcript,
+};
 use nota_core::protocol::{Frame, FrameReader, WireMessage, encode};
 use nota_core::{
     Clock, Drift, EpochAnchor, EpochId, LogProb, SampleIndex, SampleRange, SampleRate, SessionTime,
@@ -185,9 +187,9 @@ fn journal_seeds(here: &Path) -> Result<()> {
 
 /// Writes the engine-protocol seeds in `dir`: the current version's
 /// handshake; a hotwords message with two hotwords, `amlodipine` and
-/// `varicose veins`; and a transcript of "hi yo" over samples 0..16 whose
-/// first word has the log-probability −0.5 and whose second has none, so a
-/// run reaches the word fields from the start.
+/// `varicose veins`; two samples of context; and a transcript of "hi yo"
+/// over samples 0..16 whose first word has the log-probability −0.5 and
+/// whose second has none, so a run reaches the word fields from the start.
 fn protocol_seeds(dir: &Path) -> Result<()> {
     ensure_dir(dir)?;
     frame_seed::<FromEngine>(dir, "hello", &Frame::Hello(ProtocolVersion::CURRENT))?;
@@ -200,6 +202,15 @@ fn protocol_seeds(dir: &Path) -> Result<()> {
         "hotwords",
         &Frame::Message(ToEngine::Hotwords(hotwords)),
     )?;
+
+    let context = AudioChunk::new(
+        TrackId::new(0),
+        SampleIndex::new(512),
+        SampleRate::SPEECH,
+        vec![1, -2],
+    )
+    .ok_or("context past the last sample")?;
+    frame_seed(dir, "context", &Frame::Message(ToEngine::Context(context)))?;
 
     let range = |start, end| {
         SampleRange::new(SampleIndex::new(start), SampleIndex::new(end)).ok_or("a reversed range")

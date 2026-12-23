@@ -12,6 +12,7 @@
 //! | `0x01` | to engine | [`ToEngine::Audio`] | track `u32`, first sample `u64`, rate `u32`, samples `i16`… |
 //! | `0x02` | to engine | [`ToEngine::Flush`] | track `u32` |
 //! | `0x03` | to engine | [`ToEngine::Hotwords`] | count `u32`, then each hotword's length in bytes `u16` and its UTF-8 text |
+//! | `0x04` | to engine | [`ToEngine::Context`] | as `0x01` |
 //! | `0x81` | from engine | [`FromEngine::Transcript`] | track `u32`, start `u64`, end `u64`, word count `u32`, the words, UTF-8 text… |
 //! | `0x82` | from engine | [`FromEngine::Confirmed`] | track `u32`, up to `u64` |
 //! | `0x83` | from engine | [`FromEngine::LeftOut`] | as `0x03`: count `u32`, then each term's length in bytes `u16` and its UTF-8 text |
@@ -19,9 +20,9 @@
 //! Each word of a transcript is its first sample `u64`, its end `u64`, its
 //! log-probability (the `f32` bits of a [`LogProb`], or
 //! [`UNKNOWN_LOG_PROB`] if the engine gave none) `u32`, its text's length
-//! in bytes `u32`, then its UTF-8 text. Version 3 had no left-out terms,
-//! version 2 no hotwords, version 1 no log-probabilities, and version 0 no
-//! word count or words.
+//! in bytes `u32`, then its UTF-8 text. Version 4 had no context, version 3
+//! no left-out terms, version 2 no hotwords, version 1 no
+//! log-probabilities, and version 0 no word count or words.
 //!
 //! All integers are little-endian. Each side sends `Hello` first and refuses
 //! a peer whose version isn't [`ProtocolVersion::CURRENT`]; the magic bytes
@@ -50,8 +51,8 @@ use crate::time::{SampleIndex, SampleRange, SampleRate};
 /// The largest frame body, in bytes: 1 MiB.
 pub const MAX_BODY_LEN: usize = 1 << 20;
 
-/// The most samples one [`ToEngine::Audio`] frame can carry, about 32 s at
-/// 16 kHz. Split longer audio into several chunks.
+/// The most samples one [`ToEngine::Audio`] or [`ToEngine::Context`] frame
+/// can carry, about 32 s at 16 kHz. Split longer audio into several chunks.
 pub const MAX_AUDIO_SAMPLES: usize = (MAX_BODY_LEN - AUDIO_FIXED_LEN) / 2;
 
 /// The longest transcript text one frame can carry, in bytes, with no
@@ -64,6 +65,7 @@ const TAG_HELLO: u8 = 0x00;
 const TAG_AUDIO: u8 = 0x01;
 const TAG_FLUSH: u8 = 0x02;
 const TAG_HOTWORDS: u8 = 0x03;
+const TAG_CONTEXT: u8 = 0x04;
 const TAG_TRANSCRIPT: u8 = 0x81;
 const TAG_CONFIRMED: u8 = 0x82;
 const TAG_LEFT_OUT: u8 = 0x83;
@@ -112,53 +114,69 @@ mod sealed {
 impl WireMessage for ToEngine {
     fn encode_body(&self, out: &mut Vec<u8>) -> Result<(), EncodeError> {
         match self {
-            Self::Audio(chunk) => {
-                if chunk.samples().len() > MAX_AUDIO_SAMPLES {
-                    return Err(EncodeError::TooLarge);
-                }
-                out.push(TAG_AUDIO);
-                out.extend_from_slice(&chunk.track().get().to_le_bytes());
-                out.extend_from_slice(&chunk.range().start().get().to_le_bytes());
-                out.extend_from_slice(&chunk.rate().hz().to_le_bytes());
-                for sample in chunk.samples() {
-                    out.extend_from_slice(&sample.to_le_bytes());
-                }
-            }
+            Self::Audio(chunk) => encode_audio(TAG_AUDIO, chunk, out)?,
             Self::Flush { track } => {
                 out.push(TAG_FLUSH);
                 out.extend_from_slice(&track.get().to_le_bytes());
             }
             Self::Hotwords(hotwords) => encode_hotwords(TAG_HOTWORDS, hotwords, out)?,
+            Self::Context(chunk) => encode_audio(TAG_CONTEXT, chunk, out)?,
         }
         Ok(())
     }
 
     fn decode_body(tag: u8, fields: &mut Fields<'_>) -> Result<Self, DecodeError> {
         match tag {
-            TAG_AUDIO => {
-                let track = TrackId::new(fields.u32()?);
-                let first = SampleIndex::new(fields.u64()?);
-                let hz = fields.u32()?;
-                let rate = SampleRate::new(hz).ok_or(DecodeError::BadRate(hz))?;
-                let bytes = fields.rest();
-                let (pairs, odd) = bytes.as_chunks::<2>();
-                if !odd.is_empty() {
-                    return Err(DecodeError::OddAudioLength);
-                }
-                let samples = pairs.iter().map(|&pair| i16::from_le_bytes(pair)).collect();
-                let chunk = AudioChunk::new(track, first, rate, samples)
-                    .ok_or(DecodeError::RangeOverflow)?;
-                Ok(Self::Audio(chunk))
-            }
+            TAG_AUDIO => decode_audio(fields).map(Self::Audio),
             TAG_FLUSH => {
                 let track = TrackId::new(fields.u32()?);
                 fields.end()?;
                 Ok(Self::Flush { track })
             }
             TAG_HOTWORDS => decode_hotwords(fields).map(Self::Hotwords),
+            TAG_CONTEXT => decode_audio(fields).map(Self::Context),
             other => Err(DecodeError::UnknownTag(other)),
         }
     }
+}
+
+/// Appends `tag` and `chunk` to `out`: the fields of [`ToEngine::Audio`]
+/// and of [`ToEngine::Context`].
+///
+/// # Errors
+///
+/// [`EncodeError::TooLarge`] past [`MAX_AUDIO_SAMPLES`].
+fn encode_audio(tag: u8, chunk: &AudioChunk, out: &mut Vec<u8>) -> Result<(), EncodeError> {
+    if chunk.samples().len() > MAX_AUDIO_SAMPLES {
+        return Err(EncodeError::TooLarge);
+    }
+    out.push(tag);
+    out.extend_from_slice(&chunk.track().get().to_le_bytes());
+    out.extend_from_slice(&chunk.range().start().get().to_le_bytes());
+    out.extend_from_slice(&chunk.rate().hz().to_le_bytes());
+    for sample in chunk.samples() {
+        out.extend_from_slice(&sample.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// The audio in the fields [`encode_audio`] writes after its tag.
+///
+/// # Errors
+///
+/// If the rate is out of range, the samples' bytes don't pair up, or the
+/// last sample's index would overflow.
+fn decode_audio(fields: &mut Fields<'_>) -> Result<AudioChunk, DecodeError> {
+    let track = TrackId::new(fields.u32()?);
+    let first = SampleIndex::new(fields.u64()?);
+    let hz = fields.u32()?;
+    let rate = SampleRate::new(hz).ok_or(DecodeError::BadRate(hz))?;
+    let (pairs, odd) = fields.rest().as_chunks::<2>();
+    if !odd.is_empty() {
+        return Err(DecodeError::OddAudioLength);
+    }
+    let samples = pairs.iter().map(|&pair| i16::from_le_bytes(pair)).collect();
+    AudioChunk::new(track, first, rate, samples).ok_or(DecodeError::RangeOverflow)
 }
 
 /// Appends `tag` and a list of `hotwords` to `out`: the fields of
@@ -631,7 +649,20 @@ mod tests {
     #[test]
     fn hello_layout() {
         let bytes = encode::<ToEngine>(&Frame::Hello(ProtocolVersion::CURRENT)).unwrap();
-        assert_eq!(bytes, [7, 0, 0, 0, 0x00, b'n', b'o', b't', b'a', 4, 0]);
+        assert_eq!(bytes, [7, 0, 0, 0, 0x00, b'n', b'o', b't', b'a', 5, 0]);
+    }
+
+    /// A context frame is an audio frame under its own tag, and reads back
+    /// as context.
+    #[test]
+    fn context_layout() {
+        let audio = encode(&Frame::Message(ToEngine::Audio(chunk(0x0102, vec![1, -2])))).unwrap();
+        let frame = Frame::Message(ToEngine::Context(chunk(0x0102, vec![1, -2])));
+        let bytes = encode(&frame).unwrap();
+        let mut want = audio;
+        want[4] = 0x04;
+        assert_eq!(bytes, want);
+        assert_eq!(decode_body::<ToEngine>(&bytes[4..]), Ok(frame));
     }
 
     /// A hotwords frame is its count, then each hotword's length and text,

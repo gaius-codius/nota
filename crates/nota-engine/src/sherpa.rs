@@ -15,7 +15,7 @@ use sherpa_onnx::{
     VadModelConfig, VoiceActivityDetector,
 };
 
-use nota_core::messages::Hotword;
+use nota_core::messages::{CONTEXT_STEP, Hotword};
 
 use crate::EngineError;
 use crate::child::{Detector, Heard, Models, TimedWord, Transcriber};
@@ -27,6 +27,9 @@ const RATE_HZ: i32 = 16_000;
 
 /// Silero's window: 512 samples (32 ms) at 16 kHz.
 const WINDOW: usize = 512;
+
+// The recorder starts a restarted detector's context on this window's step.
+const _: () = assert!(CONTEXT_STEP.get() == WINDOW as u64);
 
 /// How far each window Silero reads overlaps the next: 64 samples.
 /// sherpa-onnx counts them as part of its window, so it holds back the last

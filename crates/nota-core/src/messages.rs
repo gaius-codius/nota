@@ -16,7 +16,11 @@ pub struct ProtocolVersion(u16);
 
 impl ProtocolVersion {
     /// The version these messages are.
-    pub const CURRENT: Self = Self(4);
+    pub const CURRENT: Self = Self(5);
+
+    /// The version before the recorder could give a restarted engine the
+    /// audio before the first it resends.
+    pub const WITHOUT_CONTEXT: Self = Self(4);
 
     /// The version before a boosting engine said which hotwords it left
     /// out.
@@ -59,7 +63,21 @@ pub enum ToEngine {
     /// on: the hotword pass sends them first to each engine it starts. An
     /// engine that doesn't boost ignores them.
     Hotwords(Vec<Hotword>),
+    /// Audio an earlier engine confirmed, which ends where the track's next
+    /// [`ToEngine::Audio`] starts. A restarted engine is sent it before
+    /// that audio, so its speech detector starts there as it would have
+    /// carried on. Only the detector hears it: the engine never sends text
+    /// for it or confirms it. It starts a whole number of
+    /// [`CONTEXT_STEP`]s after its stream does, and the track has no
+    /// stream open in the engine when it comes.
+    Context(AudioChunk),
 }
+
+/// The step a [`ToEngine::Context`] starts on, counted from the start of
+/// its stream: the speech detector's window, 512 samples. On that step a
+/// new detector's windows fall where the old one's did; off it, they hear
+/// the same speech at other samples, and the cuts move.
+pub const CONTEXT_STEP: SampleCount = SampleCount::new(512);
 
 /// The most hotwords one [`ToEngine::Hotwords`] carries: more than a whole
 /// pack (the pharmacy pack has about 3,900 terms), and with each at
@@ -147,7 +165,8 @@ pub enum FromEngine {
     /// Text for a run of a track's samples.
     Transcript(Transcript),
     /// Every sample of `track` before `up_to` has been transcribed. After a
-    /// restart, the recorder resends audio from here.
+    /// restart, the recorder resends audio from here, with some of what
+    /// came before it as [`ToEngine::Context`].
     Confirmed {
         /// The track.
         track: TrackId,
@@ -488,12 +507,14 @@ mod tests {
 
     #[test]
     fn protocol_version() {
-        assert_eq!(ProtocolVersion::CURRENT.get(), 4);
+        assert_eq!(ProtocolVersion::CURRENT.get(), 5);
+        assert_eq!(ProtocolVersion::WITHOUT_CONTEXT.get(), 4);
         assert_eq!(ProtocolVersion::WITHOUT_LEFT_OUT.get(), 3);
         assert_eq!(ProtocolVersion::WITHOUT_HOTWORDS.get(), 2);
         assert_eq!(ProtocolVersion::WITHOUT_LOG_PROBS.get(), 1);
         assert_eq!(ProtocolVersion::WITHOUT_WORDS.get(), 0);
         assert_eq!(ProtocolVersion::new(4).get(), 4);
+        assert_ne!(ProtocolVersion::WITHOUT_CONTEXT, ProtocolVersion::CURRENT);
         assert_ne!(ProtocolVersion::WITHOUT_LEFT_OUT, ProtocolVersion::CURRENT);
         assert_ne!(ProtocolVersion::WITHOUT_HOTWORDS, ProtocolVersion::CURRENT);
         assert_ne!(ProtocolVersion::WITHOUT_WORDS, ProtocolVersion::CURRENT);

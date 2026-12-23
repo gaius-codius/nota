@@ -393,7 +393,7 @@ fn a_mismatched_or_missing_hello_is_refused_before_loading() {
     );
     assert_eq!(
         err.to_string(),
-        "the recorder speaks protocol v1, this engine v4"
+        "the recorder speaks protocol v1, this engine v5"
     );
     assert!(matches!(refuse(&flush()), EngineError::Protocol(_)));
     assert!(matches!(refuse(&[1, 2]), EngineError::Read(_)));
@@ -533,4 +533,94 @@ fn an_engine_that_does_not_boost_says_nothing_of_hotwords() {
     let (result, frames) = run_on(&input);
     result.unwrap();
     assert_eq!(frames, [Frame::Hello(ProtocolVersion::CURRENT)]);
+}
+
+/// `samples` as context from sample `first`, at `rate`.
+fn context(first: u64, rate: SampleRate, samples: Vec<i16>) -> Vec<u8> {
+    let chunk = AudioChunk::new(TRACK, SampleIndex::new(first), rate, samples).unwrap();
+    encode(&Frame::Message(ToEngine::Context(chunk))).unwrap()
+}
+
+/// The transcripts' ranges and texts in `frames`, and the confirmations.
+fn answers(frames: &[Frame<FromEngine>]) -> (Vec<(SampleRange, &str)>, Vec<u64>) {
+    let mut texts = Vec::new();
+    let mut confirmed = Vec::new();
+    for frame in frames {
+        match frame {
+            Frame::Message(FromEngine::Transcript(t)) => texts.push((t.range(), t.text())),
+            Frame::Message(FromEngine::Confirmed { up_to, .. }) => confirmed.push(up_to.get()),
+            _ => {}
+        }
+    }
+    (texts, confirmed)
+}
+
+/// The engine answers only the audio after the context, from where the
+/// context ends, though the context holds speech too.
+#[test]
+fn context_is_never_answered() {
+    let mut input = hello();
+    input.extend(context(1_000, SampleRate::SPEECH, vec![1_000; 1_024]));
+    input.extend(audio(2_024, SampleRate::SPEECH, vec![1_000; 1_600]));
+    input.extend(flush());
+    let (result, frames) = run_on(&input);
+    result.unwrap();
+    assert_eq!(
+        answers(&frames),
+        (vec![(range(2_024, 3_624), "1600 loud")], vec![3_624])
+    );
+}
+
+/// The detector starts where the context does and hears all of it: the
+/// speech it finds at the end of the context runs on into the audio.
+#[test]
+fn the_detector_hears_the_context() {
+    let detector = FakeModels::default()
+        .detector(SampleIndex::new(1_000))
+        .unwrap();
+    let mut samples = vec![0_i16; 100];
+    samples.extend([1_000; 50]);
+    let chunk =
+        AudioChunk::new(TRACK, SampleIndex::new(1_000), SampleRate::SPEECH, samples).unwrap();
+    let mut track = Track::after(&chunk, live(), detector).unwrap();
+    assert_eq!(track.chunker.next_sample(), SampleIndex::new(1_150));
+    assert_eq!(
+        track.detector.accept(&[0.0]).segments,
+        [range(1_100, 1_150)]
+    );
+}
+
+/// Context that the next audio doesn't follow on from, that isn't at
+/// 16 kHz, or that comes while the track's stream is open breaks the
+/// protocol.
+#[test]
+fn context_that_doesnt_fit_is_refused() {
+    let speech = SampleRate::SPEECH;
+    let refused = |frames: &[Vec<u8>], want: &str| {
+        let mut input = hello();
+        input.extend(frames.concat());
+        let (result, _) = run_on(&input);
+        assert!(
+            matches!(result, Err(EngineError::Protocol(what)) if what == want),
+            "{want}: {result:?}"
+        );
+    };
+    refused(
+        &[
+            context(0, speech, vec![0; 512]),
+            audio(513, speech, vec![0]),
+        ],
+        "audio doesn't follow on",
+    );
+    refused(
+        &[context(0, SampleRate::new(8_000).unwrap(), vec![0; 512])],
+        "audio not at 16 kHz",
+    );
+    refused(
+        &[
+            audio(0, speech, vec![0; 512]),
+            context(512, speech, vec![0]),
+        ],
+        "context for an open stream",
+    );
 }
