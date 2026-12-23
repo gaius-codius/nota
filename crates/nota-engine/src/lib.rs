@@ -151,10 +151,10 @@ mod tests {
 
     #[test]
     fn errors_say_what_went_wrong() {
-        let version = EngineError::Version(ProtocolVersion::new(5));
+        let version = EngineError::Version(ProtocolVersion::new(6));
         assert_eq!(
             version.to_string(),
-            "the recorder speaks protocol v5, this engine v4"
+            "the recorder speaks protocol v6, this engine v5"
         );
         assert_eq!(
             EngineError::Protocol("second hello").to_string(),

@@ -85,10 +85,29 @@ pub trait Models {
     fn boost(&mut self, hotwords: &[Hotword]) -> Result<Option<Vec<Hotword>>, EngineError>;
 }
 
-/// One track's state: its detector and chunker.
+/// One track's open stream: its detector and chunker.
 struct Track<D> {
     detector: D,
     chunker: Chunker,
+}
+
+impl<D: Detector> Track<D> {
+    /// A stream cut as `chunking` says, whose first audio follows
+    /// `context`, which its `detector`, started where the context does,
+    /// hears now. What it says of the context is dropped: an earlier
+    /// engine has dealt with that audio, and the chunker, which starts at
+    /// its end, never sees it.
+    fn after(
+        context: &AudioChunk,
+        chunking: ChunkerConfig,
+        mut detector: D,
+    ) -> Result<Self, EngineError> {
+        detector.accept(&speech_samples(context)?);
+        Ok(Self {
+            detector,
+            chunker: Chunker::new(chunking, context.range().end()),
+        })
+    }
 }
 
 /// Runs the protocol on `input` and `output` until `input` ends, cutting
@@ -100,8 +119,10 @@ struct Track<D> {
 /// Every chunk is answered with its text (if any) and then a
 /// [`FromEngine::Confirmed`] up to its end; a hotwords list, by a
 /// boosting engine, with the terms it left out
-/// ([`FromEngine::LeftOut`]). When `input` ends, every track
-/// still open is transcribed as if flushed, so the tail's text isn't lost.
+/// ([`FromEngine::LeftOut`]). A [`ToEngine::Context`] is never answered:
+/// it only sets up the detector for the audio after it. When `input` ends,
+/// every track still open is transcribed as if flushed, so the tail's text
+/// isn't lost.
 ///
 /// # Errors
 ///
@@ -143,6 +164,15 @@ pub fn run<M: Models>(
                     finish(&mut output, models.transcriber(), id, track)?;
                 }
             }
+            Frame::Message(ToEngine::Context(context)) => {
+                let std::collections::btree_map::Entry::Vacant(entry) =
+                    tracks.entry(context.track())
+                else {
+                    return Err(EngineError::Protocol("context for an open stream"));
+                };
+                let detector = models.detector(context.range().start())?;
+                entry.insert(Track::after(&context, chunking, detector)?);
+            }
             Frame::Message(ToEngine::Hotwords(hotwords)) => {
                 // Told before any audio decoded with the list, so the
                 // recorder knows which terms never had a chance.
@@ -175,19 +205,25 @@ fn accept<D: Detector>(
     track: &mut Track<D>,
     chunk: &AudioChunk,
 ) -> Result<Vec<Chunk>, EngineError> {
-    if chunk.rate() != SampleRate::SPEECH {
-        return Err(EngineError::Protocol("audio not at 16 kHz"));
-    }
+    let samples = speech_samples(chunk)?;
     if chunk.range().start() != track.chunker.next_sample() {
         return Err(EngineError::Protocol("audio doesn't follow on"));
     }
-    let samples: Vec<f32> = chunk
-        .samples()
-        .iter()
-        .map(|&s| f32::from(s) / 32_768.0)
-        .collect();
     let labels = track.detector.accept(&samples);
     Ok(track.chunker.push(&samples, &labels))
+}
+
+/// The audio of `chunk` as the models take it, in -1..1.
+///
+/// # Errors
+///
+/// [`EngineError::Protocol`] if it isn't at 16 kHz.
+fn speech_samples(chunk: &AudioChunk) -> Result<Vec<f32>, EngineError> {
+    if chunk.rate() != SampleRate::SPEECH {
+        return Err(EngineError::Protocol("audio not at 16 kHz"));
+    }
+    let samples = chunk.samples().iter();
+    Ok(samples.map(|&s| f32::from(s) / 32_768.0).collect())
 }
 
 /// Transcribes `chunks` and reports each, in order.

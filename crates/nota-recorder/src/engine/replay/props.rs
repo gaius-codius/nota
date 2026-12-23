@@ -14,13 +14,16 @@
 //!   so every sample's text is released at most once, and in order;
 //! - every sample pushed is sent to each engine at most once, in order and
 //!   unchanged, and to the next engine after a restart unless confirmed or
-//!   dropped; a sample confirmed or dropped is never sent again;
+//!   dropped; a sample confirmed or dropped is never sent as audio again;
+//! - an engine that starts partway through a stream is sent, just before
+//!   its first audio, everything confirmed of that stream since it began or
+//!   audio was last dropped, unchanged, as context; no other engine is;
 //! - the count of unconfirmed samples is what's still held.
 //!
 //! A failure proptest finds is saved in `proptest-regressions/` and replayed
 //! on every run; commit that file with the fix.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use nota_core::messages::{AudioChunk, ToEngine, Transcript};
 use nota_core::protocol::MAX_AUDIO_SAMPLES;
@@ -163,6 +166,8 @@ struct Model {
     /// Where the next audio sent to it must start, unless a flush comes
     /// first: the engine takes each stream's audio only without gaps.
     follows: Option<u64>,
+    /// Where each stream flushed ended: audio from there on is another's.
+    stream_ends: BTreeSet<u64>,
     /// Text accepted and not yet released.
     text: Vec<Transcript>,
     /// Where the last text released ended.
@@ -236,6 +241,26 @@ impl Model {
         base.saturating_add_signed(delta)
     }
 
+    /// The context due before the audio about to be sent: if the engine has
+    /// none of the stream the oldest audio held is in, everything of that
+    /// stream confirmed just before it. The runs here are too short to
+    /// reach the context's limit.
+    fn context(&self) -> Option<(u64, u64)> {
+        if self.follows.is_some() {
+            return None;
+        }
+        let first = self.held.iter().position(|h| *h == Held::Pushed)?;
+        let end = u64::try_from(first).unwrap();
+        let mut start = end;
+        while start > 0
+            && !self.stream_ends.contains(&start)
+            && self.at(start - 1) == Held::Confirmed
+        {
+            start -= 1;
+        }
+        (start < end).then_some((start, end))
+    }
+
     /// The engine has died: nothing is sent to the next one yet.
     fn restart(&mut self) {
         self.engine.clear();
@@ -287,9 +312,21 @@ fn drop_ranges(model: &mut Model, dropped: &[SampleRange]) -> Result<(), TestCas
 
 fn send(replay: &mut Replay, model: &mut Model) -> Result<(), TestCaseError> {
     let mut last = None;
+    let mut context = model.context();
     for message in replay.take_unsent(SessionTime::ZERO) {
         match message {
+            ToEngine::Context(chunk) => {
+                let range = (chunk.range().start().get(), chunk.range().end().get());
+                prop_assert_eq!(chunk.track(), TRACK);
+                prop_assert_eq!(context.take(), Some(range), "the wrong context");
+                for (i, &s) in (range.0..range.1).zip(chunk.samples()) {
+                    prop_assert_eq!(model.at(i), Held::Confirmed, "context {} not confirmed", i);
+                    prop_assert_eq!(s, sample(i), "sample {} changed", i);
+                }
+                model.follows = Some(range.1);
+            }
             ToEngine::Audio(chunk) => {
+                prop_assert_eq!(context, None, "audio sent without its context");
                 let range = chunk.range();
                 prop_assert_eq!(chunk.track(), TRACK);
                 prop_assert!(chunk.samples().len() <= MAX_AUDIO_SAMPLES);
@@ -420,7 +457,10 @@ fn run(steps: &[Step]) -> Result<(), TestCaseError> {
                 }
                 model.next = start + len;
             }
-            Step::Flush => replay.push_flush(),
+            Step::Flush => {
+                replay.push_flush();
+                model.stream_ends.insert(model.next);
+            }
             Step::Send => send(&mut replay, &mut model)?,
             Step::Restart => {
                 replay.reset_sent();

@@ -9,7 +9,9 @@
 //! that holds the sample value `V`, as an engine might abort on some input;
 //! with `--on-poison hang` it goes silent instead.
 //!
-//! `K` (`--after`, default 0) counts the audio frames received.
+//! `K` (`--after`, default 0) counts the audio frames received. Context
+//! isn't one: every mode takes it unanswered, exits 3 if the track's stream
+//! is already open, and then expects the audio that follows on from it.
 //!
 //! | Mode | Behaviour |
 //! |---|---|
@@ -229,6 +231,17 @@ impl<W: Write> Engine<W> {
                 self.answer(track, end_of(&self.tracks, track))?;
                 // As the real engine: the next audio may start anywhere.
                 self.tracks.remove(&track);
+            }
+            ToEngine::Context(chunk) => {
+                if self.tracks.contains_key(&chunk.track()) {
+                    return Ok(Step::Exit(EXIT_GAP));
+                }
+                let next = Some(chunk.range().end());
+                let track = Track {
+                    next,
+                    pending: None,
+                };
+                self.tracks.insert(chunk.track(), track);
             }
             ToEngine::Audio(chunk) => {
                 self.audio_frames += 1;

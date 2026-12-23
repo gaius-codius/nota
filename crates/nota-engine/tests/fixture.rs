@@ -8,7 +8,7 @@
 #![cfg(test)]
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use nota_core::messages::{AudioChunk, FromEngine, ProtocolVersion, ToEngine};
 use nota_core::protocol::{Frame, FrameReader, encode};
@@ -79,22 +79,26 @@ fn distance(a: &[String], b: &[String]) -> usize {
     row[b.len()]
 }
 
-#[test]
-fn the_fixture_transcribes() {
-    let Some((paths, wav)) = test_models() else {
-        return;
-    };
+/// The fixture's samples.
+fn read_wav(wav: &Path) -> Vec<i16> {
     let wave = sherpa_onnx::Wave::read(wav.to_str().unwrap()).unwrap();
     assert_eq!(wave.sample_rate(), 16_000);
     #[expect(
         clippy::cast_possible_truncation,
         reason = "the wave's samples are 16-bit values scaled by 1/32768, clamped back into range"
     )]
-    let samples: Vec<i16> = wave
-        .samples()
+    wave.samples()
         .iter()
         .map(|&s| (s * 32_768.0).clamp(-32_768.0, 32_767.0) as i16)
-        .collect();
+        .collect()
+}
+
+#[test]
+fn the_fixture_transcribes() {
+    let Some((paths, wav)) = test_models() else {
+        return;
+    };
+    let samples = read_wav(&wav);
 
     // As the recorder sends it: 100 ms at a time, from a non-zero position.
     let track = TrackId::new(0);
@@ -170,4 +174,83 @@ fn the_fixture_transcribes() {
     let errors = distance(&heard, &said);
     // At most one word in twenty wrong.
     assert!(errors * 20 <= said.len(), "{errors} errors: {heard:?}");
+}
+
+/// The words of the first text a new engine gives for `audio`, which starts
+/// at `at` and is sent 100 ms at a time, given `context`.
+fn first_heard(
+    paths: &ModelPaths,
+    context: Option<AudioChunk>,
+    at: SampleIndex,
+    audio: &[i16],
+) -> Vec<String> {
+    let track = TrackId::new(0);
+    let mut messages: Vec<ToEngine> = context.map(ToEngine::Context).into_iter().collect();
+    for (k, part) in audio.chunks(1_600).enumerate() {
+        let at = SampleIndex::new(at.get() + k as u64 * 1_600);
+        let chunk = AudioChunk::new(track, at, SampleRate::SPEECH, part.to_vec()).unwrap();
+        messages.push(ToEngine::Audio(chunk));
+    }
+    messages.push(ToEngine::Flush { track });
+    let mut input = encode::<ToEngine>(&Frame::Hello(ProtocolVersion::CURRENT)).unwrap();
+    for message in messages {
+        input.extend(encode(&Frame::Message(message)).unwrap());
+    }
+    let mut output = Vec::new();
+    child::run(
+        &input[..],
+        &mut output,
+        ChunkerConfig::live(SampleRate::SPEECH),
+        || SherpaModels::load(paths),
+    )
+    .unwrap();
+    let mut reader = FrameReader::new(&output[..]);
+    while let Some(frame) = reader.read_frame::<FromEngine>().unwrap() {
+        if let Frame::Message(FromEngine::Transcript(t)) = frame {
+            return words(t.text());
+        }
+    }
+    panic!("no text");
+}
+
+/// 45 s into speech without a pause, the context is only its last 30 s,
+/// and starts inside a word. A word too short to be found on its own is
+/// still heard after it.
+#[test]
+fn a_short_word_is_heard_after_context_that_starts_mid_speech() {
+    let Some((paths, wav)) = test_models() else {
+        return;
+    };
+    let fixture = read_wav(&wav);
+    assert_eq!(
+        fixture.len(),
+        282_000,
+        "the fixture changed: find its words"
+    );
+    // The second sentence, and its word "water", 0.2 s long.
+    let sentence = &fixture[87_680..149_440];
+    let word = &sentence[8_000..11_200];
+    // Speech, a cut in the middle of 0.1 s of silence, the word, a pause,
+    // and speech enough that the next cut is in that pause.
+    let mut stream: Vec<i16> = sentence.iter().cycle().take(45 * 16_000).copied().collect();
+    stream.resize(stream.len() + 800, 0);
+    let cut = stream.len();
+    let mut rest = vec![0; 800];
+    rest.extend(word);
+    rest.resize(rest.len() + 24_000, 0);
+    rest.extend(sentence.iter().cycle().take(10 * 16_000));
+
+    let from = (cut - 480_000).next_multiple_of(512);
+    let context = AudioChunk::new(
+        TrackId::new(0),
+        SampleIndex::new(from as u64),
+        SampleRate::SPEECH,
+        stream[from..].to_vec(),
+    );
+    assert!(context.is_some());
+    let at = SampleIndex::new(cut as u64);
+    assert_eq!(first_heard(&paths, context, at, &rest), ["water"]);
+    // Without it the word is lost: otherwise this shows nothing.
+    let cold = first_heard(&paths, None, at, &rest);
+    assert!(!cold.is_empty() && cold[0] != "water", "{cold:?}");
 }

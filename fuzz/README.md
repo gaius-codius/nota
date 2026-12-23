@@ -97,10 +97,11 @@ frame it accepts:
   log-probability field reads as a value or the one unknown encoding,
   never another NaN, or the frame is refused
 
-Seeds are any encoded frames. `make_seeds` writes three into
+Seeds are any encoded frames. `make_seeds` writes four into
 `in-protocol/` with `nota_core::protocol::encode`: `hello`, the handshake
 at the current protocol version; `hotwords`, a hotwords message with two
-hotwords (`amlodipine`, `varicose veins`); and `transcript`, a transcript
+hotwords (`amlodipine`, `varicose veins`); `context`, two samples of
+context for a restarted engine; and `transcript`, a transcript
 with two words, the first with the log-probability −0.5 and the second
 unknown, so a run reaches the word fields from the start. It writes them
 afresh on every run, so they never fall behind the protocol's version:
