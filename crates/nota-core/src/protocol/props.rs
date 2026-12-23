@@ -106,6 +106,7 @@ fn to_engine() -> impl Strategy<Value = Frame<ToEngine>> {
             .prop_map(|hotwords| Frame::Message(ToEngine::Hotwords(hotwords))),
         any::<u16>().prop_map(|v| Frame::Hello(ProtocolVersion::new(v))),
         any_chunk().prop_map(|chunk| Frame::Message(ToEngine::Audio(chunk))),
+        any_chunk().prop_map(|chunk| Frame::Message(ToEngine::Context(chunk))),
         any::<u32>().prop_map(|track| Frame::Message(ToEngine::Flush {
             track: TrackId::new(track)
         })),
