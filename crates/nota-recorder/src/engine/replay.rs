@@ -46,13 +46,13 @@ const CONTEXT_LEN: SampleCount = SampleCount::new(16_000 * 30);
 
 /// The last of the confirmed audio in the stream the engine is working on.
 /// The next engine's speech detector hears it first, so that speech it
-/// joins partway is still found, and its cuts fall as they would have.
+/// joins partway is still found, and its cuts fall where they would have,
+/// or, once the stream is longer than [`CONTEXT_LEN`], mostly so.
 #[derive(Debug)]
 struct Context {
-    /// The sample after the last one held.
-    end: SampleIndex,
-    /// The audio up to `end`. Its first sample is a whole number of
-    /// [`CONTEXT_STEP`]s after the one the stream's detector started at.
+    /// The audio up to the first unconfirmed sample. It starts a whole
+    /// number of [`CONTEXT_STEP`]s after the sample the stream's detector
+    /// started at.
     samples: VecDeque<i16>,
 }
 
@@ -65,7 +65,6 @@ impl Context {
             .unwrap_or(usize::MAX)
             .min(chunk.samples().len());
         self.samples.extend(&chunk.samples()[..count]);
-        self.end = up_to.min(chunk.range().end());
         let step = CONTEXT_STEP.get();
         let over = (self.samples.len() as u64).saturating_sub(CONTEXT_LEN.get()) / step * step;
         self.samples.drain(..usize::try_from(over).unwrap_or(0));
@@ -77,15 +76,14 @@ impl Context {
         self.samples.clear();
     }
 
-    /// The message that gives it to an engine about to be sent `next`, or
-    /// `None` if there is none or `next` doesn't follow on from it.
+    /// The message that gives it to an engine about to be sent `next`, the
+    /// first unconfirmed audio, or `None` if there is none.
     fn before(&self, next: &AudioChunk) -> Option<ToEngine> {
-        if self.samples.is_empty() || self.end != next.range().start() {
+        if self.samples.is_empty() {
             return None;
         }
-        let start = self
-            .end
-            .saturating_sub(SampleCount::new(self.samples.len() as u64));
+        let len = SampleCount::new(self.samples.len() as u64);
+        let start = next.range().start().saturating_sub(len);
         let samples = self.samples.iter().copied().collect();
         AudioChunk::new(next.track(), start, SampleRate::SPEECH, samples).map(ToEngine::Context)
     }
@@ -98,9 +96,9 @@ pub(super) struct Replay {
     entries: VecDeque<Entry>,
     /// The confirmed audio just before `entries`, for the next engine.
     context: Context,
-    /// The current engine has been sent audio since the last flush it was
-    /// sent, so its detector has the stream's context already.
-    streaming: bool,
+    /// The current engine has been sent some of the track's audio, so it
+    /// has had the context if there was any.
+    started: bool,
     /// Transcripts waiting for their confirmation, in order.
     held: Vec<Transcript>,
     /// The sample after the last audio pushed.
@@ -124,10 +122,9 @@ impl Replay {
             track,
             entries: VecDeque::new(),
             context: Context {
-                end: SampleIndex::new(0),
                 samples: VecDeque::new(),
             },
-            streaming: false,
+            started: false,
             held: Vec::new(),
             next: None,
             unconfirmed: SampleCount::ZERO,
@@ -250,8 +247,8 @@ impl Replay {
     }
 
     /// Everything not yet sent to the current engine, in order, marked as
-    /// sent at `now`. If that starts partway through a stream the engine
-    /// hasn't been sent any of, the stream's context comes first.
+    /// sent at `now`. If that starts partway through a stream, for an
+    /// engine sent nothing yet, the stream's context comes first.
     pub(super) fn take_unsent(&mut self, now: SessionTime) -> Vec<ToEngine> {
         let mut out = Vec::new();
         for (k, entry) in self.entries.iter_mut().enumerate() {
@@ -260,15 +257,14 @@ impl Replay {
                     *sent_at = Some(now);
                     // Only for the first entry: a flush before the audio
                     // means it starts a stream of its own.
-                    if k == 0 && !self.streaming {
+                    if k == 0 && !self.started {
                         out.extend(self.context.before(chunk));
                     }
-                    self.streaming = true;
+                    self.started = true;
                     out.push(ToEngine::Audio(chunk.clone()));
                 }
                 Entry::Flush { sent } if !*sent => {
                     *sent = true;
-                    self.streaming = false;
                     out.push(ToEngine::Flush { track: self.track });
                 }
                 Entry::Audio { .. } | Entry::Flush { .. } => {}
@@ -281,7 +277,7 @@ impl Replay {
     /// it didn't confirm is dropped.
     pub(super) fn reset_sent(&mut self) {
         self.held.clear();
-        self.streaming = false;
+        self.started = false;
         for entry in &mut self.entries {
             match entry {
                 Entry::Audio { sent_at, .. } => *sent_at = None,
@@ -604,7 +600,8 @@ mod tests {
     /// still starts on the stream's own step, and it fits a frame.
     #[test]
     fn a_long_context_starts_on_the_streams_step() {
-        let (len, step) = (CONTEXT_LEN.get(), CONTEXT_STEP.get());
+        // 30 s, in steps of the detector's window.
+        let (len, step) = (480_000, 512);
         let first = 7;
         let mut replay = Replay::new(TRACK);
         let total = usize::try_from(len + 2 * step).unwrap();

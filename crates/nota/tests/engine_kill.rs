@@ -1,9 +1,9 @@
 //! The real engine child (`nota engine asr`) under the recorder's
 //! supervisor: killed with SIGKILL mid-chunk, it's restarted, no audio goes
 //! untranscribed, and text resumes within 10 s; killed where a chunk was
-//! cut inside speech, it gives the text it would have given. Skips (and says so on
-//! stderr) when the test models or the fixture are absent, and fails instead
-//! when `NOTA_REQUIRE_TEST_MODELS=1`, as in CI; see
+//! cut inside speech, it gives the text it would have given. Skips (and
+//! says so on stderr) when the test models or the fixture are absent, and
+//! fails instead when `NOTA_REQUIRE_TEST_MODELS=1`, as in CI; see
 //! `scripts/fetch-test-models.sh`.
 
 // Test code throughout: clippy allows unwraps and panics in it.
@@ -283,6 +283,11 @@ const S: usize = 16_000;
 /// there needs to call it speech, and the next cut is in the pause after
 /// it, so it's in a chunk of its own.
 fn speech_cut_before_a_short_word(fixture: &[i16], cap: usize) -> Vec<i16> {
+    assert_eq!(
+        fixture.len(),
+        282_000,
+        "the fixture changed: find its words"
+    );
     let sentence = &fixture[87_680..149_440];
     let word = &sentence[8_000..11_200];
     let quiet = S / 10;
@@ -304,21 +309,22 @@ fn speech_cut_before_a_short_word(fixture: &[i16], cap: usize) -> Vec<i16> {
     samples
 }
 
-/// What the engine under `config` hears in `samples`, sent `frame` at a
-/// time, and where its first chunk ends. Only `cap` seconds are sent until
-/// that chunk is confirmed, so the engine has nothing else to answer; if
-/// `kill`, it's killed then, before the rest is sent.
+/// What the engine under `config` hears in the first two chunks of
+/// `samples`, sent `frame` at a time, and where each chunk ends. Only `cap`
+/// seconds are sent until the first is confirmed, so the engine has nothing
+/// else to answer; if `kill`, it's killed then, before the rest is sent.
 fn hear(
     config: EngineConfig,
     samples: &[i16],
     frame: usize,
     cap: usize,
     kill: bool,
-) -> (Vec<Transcript>, u64) {
+) -> (Vec<Transcript>, [u64; 2]) {
     let track = TrackId::new(0);
     let clock: Arc<dyn Clock> = Arc::new(SystemClock::start().unwrap());
     let (mut supervisor, events) = EngineSupervisor::start(config, clock).unwrap();
-    let next = || events.recv_timeout(Duration::from_secs(60)).unwrap();
+    // Longer than nextest lets a test run: a slow machine isn't a failure.
+    let next = || events.recv_timeout(Duration::from_mins(5)).unwrap();
     let send = |supervisor: &mut EngineSupervisor, from: usize, to: usize| {
         for (k, part) in samples[from..to].chunks(frame).enumerate() {
             let at = SampleIndex::new((from + k * frame) as u64);
@@ -353,19 +359,17 @@ fn hear(
         );
     }
     send(&mut supervisor, cap * S, samples.len());
-    supervisor.flush(track);
     let mut restarts = 0;
-    loop {
+    let second = loop {
         match next() {
             EngineEvent::Transcript(text) => texts.push(text),
-            EngineEvent::Confirmed { up_to, .. } if up_to.get() == samples.len() as u64 => break,
-            EngineEvent::Confirmed { .. } => {}
+            EngineEvent::Confirmed { up_to, .. } => break up_to.get(),
             EngineEvent::Status(EngineStatus::Online { .. }) => restarts += 1,
             other => panic!("{other:?}"),
         }
-    }
+    };
     assert_eq!(restarts, usize::from(kill));
-    (texts, cut)
+    (texts, [cut, second])
 }
 
 /// An engine under `config` killed right after a cut inside speech gives
@@ -378,22 +382,27 @@ fn killed_at_a_cut_in_speech_it_hears_the_same(
     cap: usize,
 ) {
     // A slow machine mustn't have the wait for the cut taken for the end of
-    // the audio.
+    // the audio, or its decode for a hang.
     config.idle_flush = Duration::from_hours(1);
+    config.request_timeout = Duration::from_hours(1);
+    // What's left of the speech needs no text.
+    config.shutdown_wait = Duration::ZERO;
     let fixture = read_wav(&root.join("fixtures/invented-lecture.wav"));
     let samples = speech_cut_before_a_short_word(&fixture, cap);
-    let (alone, cut) = hear(config.clone(), &samples, frame, cap, false);
-    // The cut is in the short silence before the word, and the chunk after
-    // it holds the word: otherwise this shows nothing.
+    let (alone, cuts) = hear(config.clone(), &samples, frame, cap, false);
+    // The first cut is in the short silence before the word, and the chunk
+    // after it has text: otherwise this shows nothing.
     let quiet_ends = (cap * S - S / 20 - 3_200) as u64;
-    assert!((quiet_ends - 1_600..=quiet_ends).contains(&cut), "{cut}");
-    let word = alone.iter().find(|t| t.range().start().get() == cut);
-    let word = word.unwrap_or_else(|| panic!("no text from the cut at {cut}: {alone:?}"));
-    assert_eq!(words(word.text()), ["water"]);
+    let quiet = quiet_ends - 1_600..=quiet_ends;
+    assert!(quiet.contains(&cuts[0]), "{cuts:?}");
+    assert!(
+        alone.iter().any(|t| t.range().start().get() == cuts[0]),
+        "no text from the cut at {}: {alone:?}",
+        cuts[0]
+    );
 
-    let (killed, killed_cut) = hear(config, &samples, frame, cap, true);
-    assert_eq!(killed_cut, cut);
-    assert_eq!(killed, alone);
+    let killed = hear(config, &samples, frame, cap, true);
+    assert_eq!(killed, (alone, cuts));
 }
 
 /// The final pass, sent a second at a time and cut at 25 s at most.

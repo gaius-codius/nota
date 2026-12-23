@@ -120,8 +120,9 @@ impl<D: Detector> Track<D> {
 /// [`FromEngine::Confirmed`] up to its end; a hotwords list, by a
 /// boosting engine, with the terms it left out
 /// ([`FromEngine::LeftOut`]). A [`ToEngine::Context`] is never answered:
-/// it only sets up the detector for the audio after it. When `input` ends, every track
-/// still open is transcribed as if flushed, so the tail's text isn't lost.
+/// it only sets up the detector for the audio after it. When `input` ends,
+/// every track still open is transcribed as if flushed, so the tail's text
+/// isn't lost.
 ///
 /// # Errors
 ///

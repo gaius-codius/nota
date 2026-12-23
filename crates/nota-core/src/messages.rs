@@ -65,9 +65,10 @@ pub enum ToEngine {
     Hotwords(Vec<Hotword>),
     /// Audio an earlier engine confirmed, which ends where the track's next
     /// [`ToEngine::Audio`] starts. A restarted engine is sent it before
-    /// that audio, so its speech detector starts there as it would have
-    /// carried on. Only the detector hears it: the engine never sends text
-    /// for it or confirms it. It starts a whole number of
+    /// that audio, so its speech detector starts there close to as it would
+    /// have carried on: with only part of the stream it can still cut a
+    /// little differently. Only the detector hears it: the engine never
+    /// sends text for it or confirms it. It starts a whole number of
     /// [`CONTEXT_STEP`]s after its stream does, and the track has no
     /// stream open in the engine when it comes.
     Context(AudioChunk),
