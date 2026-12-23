@@ -179,14 +179,12 @@ kill -0 "$TERMINAL" 2> /dev/null || die "nota record stopped at once: $(tail -c 
 RECORDER=$(pgrep -P "$TERMINAL" -x nota || true)
 [[ -n $RECORDER ]] || die "no nota under the terminal"
 
-# Each track's speech starts and ends with its playback (in ms since start).
-BEGAN=("$(now_ms)")
+# Each track's speech ends at the end of its playback (in ms since start).
 ENDED=()
 pw-play --target "$MIC" "$SPOKEN" &
 PLAYERS+=($!)
 if [[ $TRACKS -eq 2 ]]; then
   sleep "$(awk -v ms="$OFFSET_MS" 'BEGIN { printf "%.3f", ms / 1000 }')"
-  BEGAN+=("$(now_ms)")
   pw-play --target "${SINKS[1]}" "$SPOKEN" &
   PLAYERS+=($!)
 fi
@@ -264,7 +262,10 @@ for t in $(seq 0 $((TRACKS - 1))); do
   last_end=$(awk -F'\t' '{ if ($4 > max) max = $4 } END { print max + 0 }' <<< "$texts")
   short=$((ENDED[t] - last_end))
   first_start=$(awk -F'\t' '{ print $3 }' <<< "$texts" | sort -n | head -1)
-  late=$((first_start - BEGAN[t]))
+  # Counted back from the end: a player on a busy machine can take seconds
+  # to start playing, and nothing is lost meanwhile.
+  began=$(awk -v end="${ENDED[t]}" -v s="$spoken_s" 'BEGIN { printf "%.0f", end - s * 1000 }')
+  late=$((first_start - began))
   m=$(grep -c . <<< "$latencies" || true)
   at() { sed -n "$1p" <<< "$2"; }
   if [[ $m -gt 0 ]]; then
