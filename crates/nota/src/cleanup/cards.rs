@@ -33,9 +33,8 @@
 //! yes then changed is left out as above.
 //!
 //! **Unsure yeses** (#412). So is one the gate refused only because the
-//! decider wasn't sure enough of it ([`Refusal::UnsureYes`]). The ranking
-//! puts it after the yeses with a higher probability, so over the cap these
-//! are the first to go unasked.
+//! decider wasn't sure enough of it ([`Refusal::UnsureYes`]). It's ranked by
+//! its probability as the rest are, so it comes after any surer yes.
 //!
 //! **One card for one place.** The gate places none of the yeses it
 //! refuses, so two can be on overlapping words: the lookup's "samples now"

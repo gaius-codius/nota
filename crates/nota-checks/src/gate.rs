@@ -22,7 +22,7 @@
 //!    doesn't read words twice beside it, nor beside any fix placed before
 //!    it ([`Rejection::ReadsTwice`]);
 //!
-//! and last, once every other rule has let it through:
+//! and last, in this order, once rules 1 to 5 have let it through:
 //!
 //! 6. its heard words aren't all known ones ([`HeardWords::AllKnown`]),
 //!    unless it changes nothing ([`Rejection::KnownWords`]);

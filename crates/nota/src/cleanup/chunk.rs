@@ -523,8 +523,10 @@ fn gate_yeses(
 }
 
 /// Whether what the decider `said` on `offer` is a yes sure enough to change
-/// its words. One on a listed mishearing (an alias, a pack's or a learned
-/// pair's) isn't held to the bar.
+/// its words. One the lookup matched by an alias, a pack's or a learned
+/// pair's, isn't held to the bar: its words are a listed mishearing. The
+/// lookup matches none under five letters, so the hotword diff's offer on
+/// those is held to it, listed or not.
 fn sure_enough(offer: &Offer, said: &Result<Said, Decided>) -> Yes {
     if offer.found == Found::Alias {
         return Yes::Sure;

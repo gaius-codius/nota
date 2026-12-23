@@ -3301,8 +3301,8 @@ fn an_unsure_hotword_yes_is_a_card() {
     );
 }
 
-/// Acceptance (#412): a yes at the bar is applied, and so is one the decider
-/// gave no probability, as a cloud decider's.
+/// Acceptance (#412): a yes at the bar is applied, and so is one with no
+/// probability (the CLI deciders give none).
 #[test]
 fn a_yes_at_the_bar_or_with_no_probability_is_applied() {
     for (name, yes) in [("bar-at", Some(0.85)), ("bar-none", None)] {
@@ -3327,6 +3327,21 @@ fn an_unsure_yes_on_a_listed_mishearing_is_applied() {
         );
         assert_eq!(fixture.shown(), ["start amlodipine daily"]);
     }
+}
+
+/// A learned term matched by its sound on other words than the pair's is a
+/// scored candidate like any other, so an unsure yes on it is a card.
+#[test]
+fn an_unsure_yes_on_a_learned_term_scored_elsewhere_is_a_card() {
+    let fixture = Fixture::new("unsure-learned", &[AMLODIPINE], &["semaglutide"]);
+    learn(&fixture, "am lodi pin", "amlodipine");
+    run_saying_yes_at(&fixture, "amylo diping", "amlodipine", Some(0.8));
+    assert_eq!(fixture.proposals()[0].proposed.origin, Origin::Learned);
+    let unsure = Some(Refusal::UnsureYes);
+    assert_eq!(
+        refusals(&fixture),
+        [("amylo diping".to_owned(), unsure, Outcome::Card)]
+    );
 }
 
 /// Acceptance (#412): cards for unsure yeses share the cap with the rest,
