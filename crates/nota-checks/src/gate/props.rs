@@ -228,6 +228,7 @@ fn cases(places: bool) -> impl Strategy<Value = Case> {
                     replacement,
                     at,
                     words: HeardWords::Suspect,
+                    yes: Yes::Sure,
                 }
             });
         (Just(chunk), offered, prop::collection::vec(proposal, 0..5)).prop_map(
@@ -262,6 +263,7 @@ pub(crate) fn any_text_case() -> impl Strategy<Value = Case> {
                     replacement,
                     at: None,
                     words: HeardWords::Suspect,
+                    yes: Yes::Sure,
                 },
                 false,
             )
@@ -274,6 +276,7 @@ pub(crate) fn any_text_case() -> impl Strategy<Value = Case> {
                     replacement,
                     at: None,
                     words: HeardWords::Suspect,
+                    yes: Yes::Sure,
                 },
                 true,
             )
@@ -403,6 +406,7 @@ fn any_repeat_case() -> impl Strategy<Value = Case> {
                     .then(|| chunk.find(heard).map(|i| i..i + heard.len()))
                     .flatten(),
                 words: HeardWords::Suspect,
+                yes: Yes::Sure,
             })
             .collect();
         Case {
@@ -468,6 +472,7 @@ fn any_doubled_case() -> impl Strategy<Value = Case> {
                 replacement: (*replacement).to_owned(),
                 at: None,
                 words: HeardWords::Suspect,
+                yes: Yes::Sure,
             })
             .collect();
         Case {
@@ -527,6 +532,7 @@ fn any_held_case() -> impl Strategy<Value = Case> {
                     replacement: term.to_owned(),
                     at: None,
                     words: HeardWords::Suspect,
+                    yes: Yes::Sure,
                 })
                 .collect(),
         }
@@ -1139,15 +1145,16 @@ fn rule_index(rule: Rejection) -> usize {
         Rejection::ReadsTwice => 7,
         Rejection::TermHeard => 8,
         Rejection::KnownWords => 9,
+        Rejection::UnsureYes => 10,
     }
 }
 
 /// What 1024 of `strategy`'s cases reached: how many proposals were applied,
 /// how many of those in a chunk with a character of more than one byte
 /// before the fix, and which rules refused one.
-fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize, [bool; 10]) {
+fn reached(strategy: &impl Strategy<Value = Case>) -> (usize, usize, [bool; 11]) {
     let mut runner = TestRunner::deterministic();
-    let (mut applied, mut multibyte, mut seen) = (0, 0, [false; 10]);
+    let (mut applied, mut multibyte, mut seen) = (0, 0, [false; 11]);
     // 1024, not 512: rule 5's inner part (#321) refuses one more of the
     // vocabulary's proposals, which left 512 cases one applied fix short.
     for _ in 0..1024 {
@@ -1176,14 +1183,17 @@ fn the_cases_reach_every_verdict() {
     let (applied, _, seen) = reached(&any_case());
     // 46 of 1024 cases' proposals are applied with this seed.
     assert!(applied >= 30, "{applied} applied"); // check-bound
-    // Every rule but two: TooLong, which the short vocabulary can't reach
-    // and a unit test covers, and KnownWords, which these cases never ask
-    // for (`the_known_cases_stop_fixes_and_free_their_words` reaches it).
+    // Every rule but three: TooLong, which the short vocabulary can't reach
+    // and a unit test covers, and KnownWords and UnsureYes, which these
+    // cases never ask for (`the_known_cases_stop_fixes_and_free_their_words`
+    // and `the_unsure_cases_stop_fixes_and_free_their_words` reach them).
     // ReadsTwice is reached by a replacement that
     // doubles a word ("kelvin-kelvin"); the repeat cases reach it beside
     // other fixes (`the_repeat_cases_reach_fixes_side_by_side_and_read_twice`).
-    let all_but_two = [true, true, false, true, true, true, true, true, true, false];
-    assert_eq!(seen, all_but_two); // check-bound
+    let all_but_three = [
+        true, true, false, true, true, true, true, true, true, false, false,
+    ];
+    assert_eq!(seen, all_but_three); // check-bound
 }
 
 /// The any-text cases apply fixes, some after a character of more than one
@@ -1420,6 +1430,7 @@ proptest! {
             replacement: word.clone(),
             at: None,
             words: HeardWords::Suspect,
+            yes: Yes::Sure,
         };
         let offered = [Offered { window: proposal.heard.clone(), term: term.to_owned() }];
         let gated = gate(&proposal.heard, &offered, std::slice::from_ref(&proposal));
@@ -1454,16 +1465,41 @@ fn any_known_earlier_case() -> impl Strategy<Value = (Case, Vec<Earlier>)> {
         .prop_map(|((case, earlier), known)| (put_twice(case, known), earlier))
 }
 
-/// What `gate` decides on each of `case`'s proposals by the contract,
-/// from its answers where no words are known: each proposal is put to it
-/// with those before it that weren't refused as known, and refused as known
-/// if it's applied there and changes its words.
-fn decided_with_known(case: &Case, gate: impl Fn(&[Proposal]) -> Gated) -> Vec<Decision> {
+/// `case` with the proposals `unsure` says a yes the model wasn't sure of.
+fn some_unsure(mut case: Case, unsure: Vec<bool>) -> Case {
+    for (proposal, _) in case.proposals.iter_mut().zip(unsure).filter(|(_, u)| *u) {
+        proposal.yes = Yes::Unsure;
+    }
+    case
+}
+
+/// A known case ([`any_known_case`]) with some of its yeses unsure, on known
+/// words and on suspect ones.
+fn any_unsure_case() -> impl Strategy<Value = Case> {
+    (any_known_case(), prop::collection::vec(any::<bool>(), 8))
+        .prop_map(|(case, unsure)| some_unsure(case, unsure))
+}
+
+/// The same with places named and earlier fixes in place
+/// ([`any_known_earlier_case`]).
+fn any_unsure_earlier_case() -> impl Strategy<Value = (Case, Vec<Earlier>)> {
+    let unsure = prop::collection::vec(any::<bool>(), 12);
+    (any_known_earlier_case(), unsure)
+        .prop_map(|((case, earlier), unsure)| (some_unsure(case, unsure), earlier))
+}
+
+/// What `gate` decides on each of `case`'s proposals by the contract, from
+/// its answers where no words are known and every yes is sure: each proposal
+/// is put to it with those before it that rules 6 and 7 didn't refuse. If
+/// it's applied there and changes its words, it's refused as known where its
+/// words are, or else as unsure where its yes is.
+fn decided_with_checks(case: &Case, gate: impl Fn(&[Proposal]) -> Gated) -> Vec<Decision> {
     let mut kept: Vec<Proposal> = Vec::new();
     let mut want = Vec::new();
     for proposal in &case.proposals {
         let suspect = Proposal {
             words: HeardWords::Suspect,
+            yes: Yes::Sure,
             ..proposal.clone()
         };
         let mut asked = kept.clone();
@@ -1473,11 +1509,14 @@ fn decided_with_known(case: &Case, gate: impl Fn(&[Proposal]) -> Gated) -> Vec<D
         let changes = decision
             .applied()
             .is_some_and(|f| f.heard() != f.replacement());
-        if proposal.words == HeardWords::AllKnown && changes {
-            want.push(Decision::rejected(
-                Rejection::KnownWords,
-                decision.similarity(),
-            ));
+        let rule = match (proposal.words, proposal.yes) {
+            _ if !changes => None,
+            (HeardWords::AllKnown, _) => Some(Rejection::KnownWords),
+            (HeardWords::Suspect, Yes::Unsure) => Some(Rejection::UnsureYes),
+            (HeardWords::Suspect, Yes::Sure) => None,
+        };
+        if let Some(rule) = rule {
+            want.push(Decision::rejected(rule, decision.similarity()));
         } else {
             kept.push(suspect);
             want.push(decision);
@@ -1494,9 +1533,33 @@ proptest! {
     #[test]
     fn known_words_stop_only_their_own_fix(case in any_known_case()) {
         let gated = gate(&case.chunk, &case.offered, &case.proposals);
-        let want = decided_with_known(&case, |asked| gate(&case.chunk, &case.offered, asked));
+        let want = decided_with_checks(&case, |asked| gate(&case.chunk, &case.offered, asked));
         prop_assert_eq!(gated.decisions(), want);
         prop_assert_eq!(problems(&case, &gated), Vec::<String>::new());
+    }
+
+    /// So does an unsure yes, which is named as unsure only where its words
+    /// aren't all known.
+    #[test]
+    fn an_unsure_yes_stops_only_its_own_fix(case in any_unsure_case()) {
+        let gated = gate(&case.chunk, &case.offered, &case.proposals);
+        let want = decided_with_checks(&case, |asked| gate(&case.chunk, &case.offered, asked));
+        prop_assert_eq!(gated.decisions(), want);
+        prop_assert_eq!(problems(&case, &gated), Vec::<String>::new());
+    }
+
+    /// The same holds of an unsure yes where the proposals name their places
+    /// and earlier fixes are in place.
+    #[test]
+    fn an_unsure_yes_stops_only_its_own_fix_beside_earlier_ones(
+        (case, earlier) in any_unsure_earlier_case()
+    ) {
+        let changed = Changed::new(&case.chunk, earlier.clone()).unwrap();
+        let gated = gate_changed(&changed, &case.offered, &case.proposals);
+        let want =
+            decided_with_checks(&case, |asked| gate_changed(&changed, &case.offered, asked));
+        prop_assert_eq!(gated.decisions(), want);
+        prop_assert_eq!(earlier_problems(&case, &earlier, &gated), Vec::<String>::new());
     }
 
     /// The same holds where the proposals name their places and earlier
@@ -1508,19 +1571,19 @@ proptest! {
         let changed = Changed::new(&case.chunk, earlier.clone()).unwrap();
         let gated = gate_changed(&changed, &case.offered, &case.proposals);
         let want =
-            decided_with_known(&case, |asked| gate_changed(&changed, &case.offered, asked));
+            decided_with_checks(&case, |asked| gate_changed(&changed, &case.offered, asked));
         prop_assert_eq!(gated.decisions(), want);
         prop_assert_eq!(earlier_problems(&case, &earlier, &gated), Vec::<String>::new());
     }
 }
 
-/// How many of `gated`'s proposals were stopped for their known words, and
-/// how many applied where `plain`, the same with no words known, had them
+/// How many of `gated`'s proposals `rule` stopped, and how many applied
+/// where `plain`, the same with nothing for that rule to stop, had them
 /// already changed.
-fn stopped_and_freed(gated: &Gated, plain: &Gated) -> (usize, usize) {
+fn stopped_and_freed(rule: Rejection, gated: &Gated, plain: &Gated) -> (usize, usize) {
     let (mut stopped, mut freed) = (0, 0);
     for (decision, was) in gated.decisions().iter().zip(plain.decisions()) {
-        stopped += usize::from(decision.rejection() == Some(Rejection::KnownWords));
+        stopped += usize::from(decision.rejection() == Some(rule));
         freed += usize::from(
             decision.applied().is_some() && was.rejection() == Some(Rejection::AlreadyChanged),
         );
@@ -1548,7 +1611,7 @@ fn the_known_cases_stop_fixes_and_free_their_words() {
         let case = any_known_case().new_tree(&mut runner).unwrap().current();
         let gated = gate(&case.chunk, &case.offered, &case.proposals);
         let plain = gate(&case.chunk, &case.offered, &all_suspect(&case).proposals);
-        let (s, f) = stopped_and_freed(&gated, &plain);
+        let (s, f) = stopped_and_freed(Rejection::KnownWords, &gated, &plain);
         stopped += s;
         freed += f;
     }
@@ -1573,11 +1636,66 @@ fn the_known_cases_beside_earlier_fixes_stop_and_free_too() {
         }
         let changed = Changed::new(&case.chunk, earlier).unwrap();
         let ask = |case: &Case| gate_changed(&changed, &case.offered, &case.proposals);
-        let (s, f) = stopped_and_freed(&ask(&case), &ask(&all_suspect(&case)));
+        let plain = ask(&all_suspect(&case));
+        let (s, f) = stopped_and_freed(Rejection::KnownWords, &ask(&case), &plain);
         stopped += s;
         freed += f;
     }
     // 104 stopped and 35 freed with this seed.
     assert!(stopped >= 70, "{stopped} stopped"); // check-bound
     assert!(freed >= 20, "{freed} freed"); // check-bound
+}
+
+/// `case` with every yes sure.
+fn all_sure(case: &Case) -> Case {
+    let mut sure = case.clone();
+    for proposal in &mut sure.proposals {
+        proposal.yes = Yes::Sure;
+    }
+    sure
+}
+
+/// The unsure cases refuse proposals for their unsure yes, some of them in
+/// the way of another that is applied, so their property isn't passing on
+/// cases where the rule never matters.
+#[test]
+fn the_unsure_cases_stop_fixes_and_free_their_words() {
+    let mut runner = TestRunner::deterministic();
+    let (mut stopped, mut freed) = (0, 0);
+    for _ in 0..1024 {
+        let case = any_unsure_case().new_tree(&mut runner).unwrap().current();
+        let gated = gate(&case.chunk, &case.offered, &case.proposals);
+        let plain = gate(&case.chunk, &case.offered, &all_sure(&case).proposals);
+        let (s, f) = stopped_and_freed(Rejection::UnsureYes, &gated, &plain);
+        stopped += s;
+        freed += f;
+    }
+    // 200 stopped and 37 freed with this seed.
+    assert!(stopped >= 130, "{stopped} stopped"); // check-bound
+    assert!(freed >= 25, "{freed} freed"); // check-bound
+}
+
+/// So do the unsure cases with earlier fixes, among them ones with an
+/// earlier fix in place.
+#[test]
+fn the_unsure_cases_beside_earlier_fixes_stop_and_free_too() {
+    let mut runner = TestRunner::deterministic();
+    let (mut stopped, mut freed) = (0, 0);
+    for _ in 0..1024 {
+        let (case, earlier) = any_unsure_earlier_case()
+            .new_tree(&mut runner)
+            .unwrap()
+            .current();
+        if earlier.is_empty() {
+            continue;
+        }
+        let changed = Changed::new(&case.chunk, earlier).unwrap();
+        let ask = |case: &Case| gate_changed(&changed, &case.offered, &case.proposals);
+        let (s, f) = stopped_and_freed(Rejection::UnsureYes, &ask(&case), &ask(&all_sure(&case)));
+        stopped += s;
+        freed += f;
+    }
+    // 54 stopped and 7 freed with this seed.
+    assert!(stopped >= 35, "{stopped} stopped"); // check-bound
+    assert!(freed >= 4, "{freed} freed"); // check-bound
 }

@@ -659,3 +659,45 @@ fn a_yes_is_judged_by_its_own_offer() {
         "{stopped:?}"
     );
 }
+
+/// `offer` as the hotword diff would give it, so a yes on it is held to the
+/// bar.
+fn held_to_the_bar(offer: Offer) -> Offer {
+    Offer {
+        found: Found::Hotword,
+        ..offer
+    }
+}
+
+/// A yes with the probability `p`.
+fn yes_at(p: f64) -> Said {
+    Said {
+        answer: Answer::Yes,
+        yes: Probability::new(p),
+    }
+}
+
+/// Acceptance (#412): an unsure yes doesn't hold its words: another yes on
+/// words that overlap them is applied, whichever comes first, and only the
+/// unsure one is refused.
+#[test]
+fn an_unsure_yes_lets_another_on_its_words_through() {
+    let c = chunk("take a bloody pinne daily", &[]);
+    let short = held_to_the_bar(offer(&c, "bloody", 0, "blood"));
+    let long = held_to_the_bar(offer(&c, "a bloody pinne", 0, "amlodipine"));
+    let stopped = (span(2, 2), "blood", "refused");
+    let applied = (span(1, 3), "amlodipine", "applied");
+    let (unsure, sure) = (yes_at(0.84), yes_at(0.85));
+    for (offers, said, want) in [
+        (
+            [short.clone(), long.clone()],
+            [unsure, sure],
+            [stopped, applied],
+        ),
+        ([long, short], [sure, unsure], [applied, stopped]),
+    ] {
+        let answers = Answers::Given(said.to_vec());
+        let settled = settle(&c, &offers, &offers, &answers, &Before::NONE, &context());
+        assert_eq!(summary(&settled), want);
+    }
+}

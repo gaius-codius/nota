@@ -51,6 +51,11 @@
 //! refused yes. A candidate found by an alias, a pack's or a learned pair's,
 //! is exempt ([`heard_as`]): its words are a listed mishearing.
 //!
+//! **No fix on an unsure yes** (#412): the gate refuses a yes the decider
+//! gave a probability below [`YES_MIN`], and it's ranked as a card the same
+//! way. A yes with no probability isn't held to the bar, and neither is a
+//! candidate found by an alias.
+//!
 //! **C3, the similarity pre-check** (on unless the settings turn it off;
 //! test 3 adopted it, #168): a candidate C1 scores
 //! below the gate's minimum is rejected and logged without being asked
@@ -94,7 +99,8 @@ use std::time::Duration;
 use nota_checks::{
     Bar, Candidate as Found, English, HeardWords, HotwordCandidate, HotwordList, KEEP, KEEP_RARE,
     LOW_LOG_PROB_PERCENT, Language, Lookup, LowLogProb, MAX_CANDIDATES, Matched, PreCheck,
-    RARE_ZIPF, SIMILARITY_MIN, Signal, Skipped, Term, heard_words, hotword_candidates, precheck,
+    RARE_ZIPF, SIMILARITY_MIN, Signal, Skipped, Term, YES_MIN, heard_words, hotword_candidates,
+    precheck,
 };
 use nota_core::decide::{Candidate, DecideError, Decider, Question, QuestionError};
 use nota_core::messages::{Hotword, MAX_HOTWORDS};
@@ -473,8 +479,8 @@ fn stored(e: &StoreError) -> JobEnd {
 
 /// The thresholds a proposal records, as `name=value` pairs: the gate's,
 /// the lookup's, the least Zipf of a known word (the gate's, for a yes on
-/// known words), the card cap's, and whether the pre-check ran (with its
-/// low log-probability share).
+/// known words), the least probability of a yes it applies, the card cap's,
+/// and whether the pre-check ran (with its low log-probability share).
 pub(crate) fn thresholds(precheck: Precheck) -> String {
     let precheck = match precheck {
         Precheck::Off => "precheck=off".to_owned(),
@@ -482,7 +488,8 @@ pub(crate) fn thresholds(precheck: Precheck) -> String {
     };
     format!(
         "similarity_min={SIMILARITY_MIN};keep={KEEP};keep_rare={KEEP_RARE};\
-         max_candidates={MAX_CANDIDATES};known_zipf={RARE_ZIPF};card_every_s={};{precheck}",
+         max_candidates={MAX_CANDIDATES};known_zipf={RARE_ZIPF};yes_min={YES_MIN};\
+         card_every_s={};{precheck}",
         cards::CARD_EVERY.as_secs()
     )
 }

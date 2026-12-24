@@ -18,6 +18,7 @@ fn propose(heard: &str, replacement: &str) -> Proposal {
         replacement: replacement.to_owned(),
         at: None,
         words: HeardWords::Suspect,
+        yes: Yes::Sure,
     }
 }
 
@@ -1364,4 +1365,105 @@ fn a_yes_that_changes_nothing_is_let_through_on_known_words() {
     assert!(same.applied().is_some(), "{same:?}");
     let capital = one("the inhaler", &offered, on_known("inhaler", "Inhaler"));
     assert_eq!(capital.rejection(), Some(Rejection::KnownWords));
+}
+
+/// A yes the model wasn't sure of, to replace `heard` with `replacement`.
+fn unsure(heard: &str, replacement: &str) -> Proposal {
+    Proposal {
+        yes: Yes::Unsure,
+        ..propose(heard, replacement)
+    }
+}
+
+/// The bar is the least probability that's enough: just below it a yes is
+/// unsure, and a yes with no probability has nothing to judge it by.
+#[test]
+fn a_yes_is_sure_from_the_bar_up() {
+    let given = [
+        None,
+        Some(1.0),
+        Some(0.85),
+        Some(0.85_f64.next_down()),
+        Some(0.0),
+    ]
+    .map(Yes::given);
+    let want = [Yes::Sure, Yes::Sure, Yes::Sure, Yes::Unsure, Yes::Unsure];
+    assert_eq!(given, want);
+}
+
+/// An unsure yes is refused, with its score, and the text stays; the same
+/// yes is applied when the model is sure.
+#[test]
+fn an_unsure_yes_is_refused() {
+    let offered = [offer("amylo diping", "amlodipine")];
+    let text = "take amylo diping";
+    let gated = gate(text, &offered, &[unsure("amylo diping", "amlodipine")]);
+    let score = Some(score("amylo diping", "amlodipine"));
+    assert_eq!(
+        gated.decisions(),
+        [Decision::rejected(Rejection::UnsureYes, score)]
+    );
+    assert_eq!(gated.text(), text);
+    let gated = gate(text, &offered, &[propose("amylo diping", "amlodipine")]);
+    assert_eq!(gated.text(), "take amlodipine");
+}
+
+/// An unsure yes takes no place: another yes on words that overlap its own
+/// is applied, whichever comes first.
+#[test]
+fn an_unsure_yes_leaves_its_words_free() {
+    let offered = [
+        offer("bloody pine", "amlodipine"),
+        offer("a bloody pine", "amlodipine"),
+    ];
+    let stopped = unsure("bloody pine", "amlodipine");
+    let sure = propose("a bloody pine", "amlodipine");
+    for proposals in [[stopped.clone(), sure.clone()], [sure, stopped]] {
+        let gated = gate("take a bloody pine", &offered, &proposals);
+        assert_eq!(gated.text(), "take amlodipine", "{gated:?}");
+    }
+}
+
+/// Every other rule comes first, known words too, so a yes one of them
+/// refuses keeps that rule's name though the model wasn't sure of it.
+#[test]
+fn another_rule_is_named_before_an_unsure_yes() {
+    let known = Proposal {
+        yes: Yes::Unsure,
+        ..on_known("nailer", "inhaler")
+    };
+    for (chunk, proposal, rule) in [
+        (
+            "the table",
+            unsure("table", "amlodipine"),
+            Rejection::Dissimilar,
+        ),
+        (
+            "a mass extinction",
+            unsure("a mass extinction", "mass extinction"),
+            Rejection::TermHeard,
+        ),
+        (
+            "type to diabetes",
+            unsure("to diabetes", "type 2 diabetes"),
+            Rejection::ReadsTwice,
+        ),
+        ("the nailer", known, Rejection::KnownWords),
+    ] {
+        let offered = [offer(&proposal.heard, &proposal.replacement)];
+        let decision = one(chunk, &offered, proposal);
+        assert_eq!(decision.rejection(), Some(rule), "{chunk}");
+    }
+}
+
+/// An unsure yes that would leave the words exactly as they are changes
+/// nothing, so there's nothing to check; one that changes only their case
+/// does.
+#[test]
+fn an_unsure_yes_that_changes_nothing_is_let_through() {
+    let offered = [offer("inhaler", "inhaler")];
+    let same = one("the inhaler", &offered, unsure("inhaler", "inhaler"));
+    assert!(same.applied().is_some(), "{same:?}");
+    let capital = one("the inhaler", &offered, unsure("inhaler", "Inhaler"));
+    assert_eq!(capital.rejection(), Some(Rejection::UnsureYes));
 }

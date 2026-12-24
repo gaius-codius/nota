@@ -18,8 +18,9 @@
 //! text wouldn't change or its words are already reviewed or changed,
 //! which are rejected and logged. A yes on words that are all known
 //! ([`Offer::heard`]) is one the gate refuses ([`Refusal::KnownWords`]),
-//! and its words stay free for another yes. Fixes the gate places in the same words
-//! become one change.
+//! and so is one the decider wasn't sure enough of ([`Refusal::UnsureYes`]);
+//! the words of both stay free for another yes. Fixes the gate places in the
+//! same words become one change.
 //!
 //! **Earlier runs' fixes are in place** (#322). A chunk an earlier run
 //! changed is gated with that run's applied changes placed already, so a
@@ -43,7 +44,7 @@ use std::ops::Range;
 
 use nota_checks::{
     Changed, Decision as GateDecision, Earlier, HeardWords, Offered, Proposal, Rejection, Skipped,
-    gate_changed,
+    Yes, gate_changed,
 };
 use nota_core::LogProb;
 use nota_core::decide::{Answer, Decision as Said, Probability};
@@ -377,6 +378,7 @@ const fn refusal(rule: Rejection) -> Refusal {
         Rejection::ReadsTwice => Refusal::ReadsTwice,
         Rejection::TermHeard => Refusal::TermHeard,
         Rejection::KnownWords => Refusal::KnownWords,
+        Rejection::UnsureYes => Refusal::UnsureYes,
     }
 }
 
@@ -493,6 +495,7 @@ fn gate_yeses(
             // that's the occurrence the beam changed.
             at: Some(asked[i].span.clone()),
             words: asked[i].heard,
+            yes: sure_enough(&asked[i], &said[i]),
         })
         .collect();
     let offered: Vec<Offered> = offered.iter().map(Offer::offered).collect();
@@ -517,6 +520,19 @@ fn gate_yeses(
         verdicts[i] = Some(Verdict::of(decision));
     }
     verdicts
+}
+
+/// Whether what the decider `said` on `offer` is a yes sure enough to change
+/// its words. One the lookup matched by an alias, a pack's or a learned
+/// pair's, isn't held to the bar: its words are a listed mishearing. The
+/// lookup matches none under five letters, so the hotword diff's offer on
+/// those is held to it, listed or not.
+fn sure_enough(offer: &Offer, said: &Result<Said, Decided>) -> Yes {
+    if offer.found == Found::Alias {
+        return Yes::Sure;
+    }
+    let yes = said.as_ref().ok().and_then(|said| said.yes);
+    Yes::given(yes.map(Probability::get))
 }
 
 /// `chunk`'s text with the changes applied in it, read between its

@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use nota_core::decide::Probability;
 use nota_core::recorder::{Cause, DeviceChange, EngineState, Mark, Note};
 use nota_core::{
     Drift, EpochAnchor, EpochId, FakeClock, SampleIndex, SampleRange, SampleRate, TrackId,
@@ -1034,6 +1035,41 @@ fn a_yes_on_known_words_says_why_it_is_or_isnt_a_card() {
     assert_eq!(
         why(&known, TermOutcome::ToCheck, None, &fixes),
         "the decider said yes, but the words heard are all known words"
+    );
+}
+
+/// A yes the decider wasn't sure enough of says so on its card. Not shown,
+/// it says why: for want of room, or because a fix or another card took its
+/// words.
+#[test]
+fn an_unsure_yes_says_why_it_is_or_isnt_a_card() {
+    let fixture = Fixture::placed("why-unsure");
+    let fix = fixture.proposals()[0].clone();
+    let unsure = Proposal {
+        decided: Decided::Refused {
+            yes: Probability::new(0.7),
+            rule: Refusal::UnsureYes,
+            similarity: Some(0.9),
+        },
+        ..fix.clone()
+    };
+    let card = Proposal {
+        outcome: Outcome::Card,
+        ..unsure.clone()
+    };
+    let says = |stands, others: &[Proposal]| why(&unsure, stands, None, others);
+    assert_eq!(
+        says(TermOutcome::ToCheck, &[]),
+        "the decider said yes, but it wasn't sure enough"
+    );
+    assert_eq!(says(TermOutcome::OverCap, &[]), "past the card cap");
+    assert_eq!(
+        says(TermOutcome::OverCap, &[fix]),
+        "another fix took these words"
+    );
+    assert_eq!(
+        says(TermOutcome::OverCap, &[card]),
+        "another card asks about these words"
     );
 }
 
