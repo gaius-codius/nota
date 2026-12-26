@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use nota_checks::{
-    English, HeardWords, Lookup, Matched, Offered, Proposal, Term, gate, repeats_after,
+    English, HeardWords, Lookup, Matched, Offered, Proposal, Term, Yes, gate, repeats_after,
     repeats_before,
 };
 use serde_json::Value;
@@ -360,6 +360,7 @@ fn revised_on_yes(lookup: &Lookup<'_>, text: &str) -> String {
             replacement: c.term().to_owned(),
             at: Some(c.span()),
             words: HeardWords::Suspect,
+            yes: Yes::Sure,
         })
         .collect();
     gate(text, &offered, &yeses).text().to_owned()

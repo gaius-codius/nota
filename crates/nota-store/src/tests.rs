@@ -563,7 +563,7 @@ pub(crate) fn refused(conn: &Connection, sql: &str) -> bool {
     }
 }
 
-/// An empty library at `path` as version `version` (2 to 19) made it, and a
+/// An empty library at `path` as version `version` (2 to 20) made it, and a
 /// plain connection to it for filling it in by hand.
 pub(crate) fn library_at(path: &Path, version: usize) -> Connection {
     let steps = [
@@ -585,6 +585,7 @@ pub(crate) fn library_at(path: &Path, version: usize) -> Connection {
         schema::V17,
         schema::V18,
         schema::V19,
+        schema::V20,
     ];
     let conn = raw(path);
     for step in &steps[..version - 1] {

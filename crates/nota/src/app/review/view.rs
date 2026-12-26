@@ -793,6 +793,7 @@ pub(super) const fn refusal_words(rule: Refusal) -> &'static str {
         Refusal::ReadsTwice => "it would read words twice",
         Refusal::TermHeard => "the term is already there",
         Refusal::KnownWords => "the words heard are all known words",
+        Refusal::UnsureYes => "it wasn't sure enough",
     }
 }
 

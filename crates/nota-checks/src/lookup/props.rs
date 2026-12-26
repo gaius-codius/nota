@@ -21,7 +21,7 @@ use proptest::test_runner::TestRunner;
 use super::*;
 use crate::gate::props::plain_holds;
 use crate::language::english;
-use crate::{Offered, Proposal, Rejection, gate, heard_words};
+use crate::{Offered, Proposal, Rejection, Yes, gate, heard_words};
 
 /// Terms the lists are drawn from: one and several words, a digit.
 const TERMS: [&str; 13] = [
@@ -415,6 +415,7 @@ fn yeses(found: &[Candidate]) -> Vec<Proposal> {
             replacement: c.term().to_owned(),
             at: Some(c.span()),
             words: HeardWords::Suspect,
+            yes: Yes::Sure,
         })
         .collect()
 }
