@@ -356,7 +356,8 @@ fn the_ballast_is_made_when_the_recording_ends_not_while_it_runs() {
 
 /// With a latency log, each track's lag behind its stream is sampled while
 /// recording and written with the log: how many samples, the lag's
-/// quantiles, and its highest in each minute.
+/// quantiles, and its highest in each minute. A recording that missed
+/// nothing logs no problem, though each track opened its first epoch.
 #[test]
 fn the_latency_log_says_how_far_each_tracks_durable_position_ran_behind() {
     let tmp = TestDir::new("lag-log");
@@ -375,6 +376,13 @@ fn the_latency_log_says_how_far_each_tracks_durable_position_ran_behind() {
     let status = nota.exits().expect("nota didn't stop");
     assert!(status.success(), "{status:?}: {}", nota.output());
     let written = std::fs::read_to_string(&log).unwrap();
+    // There's no engine, so the log holds only problems and the lag.
+    let problems: Vec<&str> = written
+        .lines()
+        .skip(1)
+        .filter(|l| !l.starts_with("lag"))
+        .collect();
+    assert_eq!(problems, [""; 0]);
     for track in [0, 1] {
         let line = written
             .lines()

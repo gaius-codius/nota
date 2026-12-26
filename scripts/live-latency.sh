@@ -32,11 +32,16 @@
 #     (drawn - chunk start <= 15 s);
 #   - every text was drawn, nothing kept text from the screen (a dropped
 #     transcript, text after the screen closed, skipped audio, the engine
-#     offline, a new epoch, a failed stream), no gap over 1 s between texts once speech has started (a
-#     chunk with speech that never showed), and the last text reaches to
-#     within 2 s of the end of its speech;
+#     offline, a stream that broke off into a new epoch or failed; a
+#     track's first epoch and one that only corrects drift show no audio
+#     missing, and aren't logged), the first text starts within 2 s of the
+#     start of its speech, no gap over 1 s between texts after it (a chunk
+#     with speech that never showed), and the last text reaches to within
+#     2 s of the end of its speech;
 #   - nota exits 0 after the SIGHUP (everything published), and the default
 #     sink is unchanged (the sinks are created at the lowest priority).
+# Losses under 4 ms, too far apart for the recorder to tell from the device's
+# drift, aren't seen (LOSS_MIN and LOSS_BUILT_UP in nota-core's drift.rs).
 # In continuous speech there's no pause to cut at early: the chunker cuts
 # once a chunk reaches the cap, so a chunk's end is already some seconds old
 # when it's cut. That's what the cap-plus-5 s bound is for; the latency is
@@ -234,8 +239,10 @@ if [[ -n $problems ]]; then
 fi
 
 # Per track: texts, latency median / p95 / max (drawn - end), the oldest
-# text (drawn - start), chunk lengths, gaps between texts, and how far the
-# last text falls short of the end of the speech, in ms.
+# text (drawn - start), chunk lengths, gaps between texts, how long after
+# the start of the speech the first text starts (negative when its chunk
+# takes in silence before it), and how far the last text falls short of the
+# end of the speech, in ms.
 for t in $(seq 0 $((TRACKS - 1))); do
   texts=$(awk -F'\t' -v t="$t" 'NR > 1 && $1 == "text" && $2 == t' "$LOG")
   n=$(grep -c . <<< "$texts" || true)
@@ -254,6 +261,11 @@ for t in $(seq 0 $((TRACKS - 1))); do
     awk -F'\t' 'NR > 1 { g = $3 - end; if (g > max) max = g } { end = $4 } END { print max + 0 }')
   last_end=$(awk -F'\t' '{ if ($4 > max) max = $4 } END { print max + 0 }' <<< "$texts")
   short=$((ENDED[t] - last_end))
+  first_start=$(awk -F'\t' '{ print $3 }' <<< "$texts" | sort -n | head -1)
+  # Counted back from the end: a player on a busy machine can take seconds
+  # to start playing, and nothing is lost meanwhile.
+  began=$(awk -v end="${ENDED[t]}" -v s="$spoken_s" 'BEGIN { printf "%.0f", end - s * 1000 }')
+  late=$((first_start - began))
   m=$(grep -c . <<< "$latencies" || true)
   at() { sed -n "$1p" <<< "$2"; }
   if [[ $m -gt 0 ]]; then
@@ -267,13 +279,13 @@ for t in $(seq 0 $((TRACKS - 1))); do
   chunk_median=$(at $((n / 2 + 1)) "$chunks")
   chunk_max=$(tail -1 <<< "$chunks")
   verdict=pass
-  if [[ $undrawn -gt 0 || $m -eq 0 || $oldest -gt 15000 || $gap_max -gt 1000 || $short -gt 2000 ]] ||
+  if [[ $undrawn -gt 0 || $m -eq 0 || $oldest -gt 15000 || $gap_max -gt 1000 || $late -gt 2000 || $short -gt 2000 ]] ||
     [[ $SPEECH == ordinary && ($median -gt 3000 || $p95 -gt 5000) ]]; then
     verdict=FAIL
     status=1
   fi
   echo "track=$t texts=$n undrawn=$undrawn latency_ms min=$min median=$median p95=$p95" \
     "max=$max oldest_ms=$oldest chunk_ms median=$chunk_median max=$chunk_max" \
-    "gap_max_ms=$gap_max short_of_end_ms=$short $verdict"
+    "late_start_ms=$late gap_max_ms=$gap_max short_of_end_ms=$short $verdict"
 done
 exit $status
